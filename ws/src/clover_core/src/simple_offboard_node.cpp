@@ -509,7 +509,11 @@ private:
       response.x = transform.transform.translation.x;
       response.y = transform.transform.translation.y;
       response.z = transform.transform.translation.z;
-      tf2::getEulerYPR(transform.transform.rotation, response.yaw, response.pitch, response.roll);
+      double yaw, pitch, roll;
+      tf2::getEulerYPR(transform.transform.rotation, yaw, pitch, roll);
+      response.yaw = static_cast<float>(yaw);
+      response.pitch = static_cast<float>(pitch);
+      response.roll = static_cast<float>(roll);
     } catch (const tf2::TransformException & error) {
       RCLCPP_DEBUG(get_logger(), "%s", error.what());
     }
