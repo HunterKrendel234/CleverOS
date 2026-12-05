@@ -150,6 +150,7 @@ Create `.github/workflows/build-image.yml` and modular scripts under `image_buil
 
 ## 6. Coding Rules
 - Use modern ROS 2 Jazzy C++ `.hpp` headers only (e.g., `<cv_bridge/cv_bridge.hpp>`, `<tf2_geometry_msgs/tf2_geometry_msgs.hpp>`, `<image_transport/image_transport.hpp>`); legacy `.h` headers are removed in Jazzy.
+- For `ament_python` packages, never add `<buildtool_depend>ament_python</buildtool_depend>` in `package.xml` — only `<export><build_type>ament_python</build_type></export>`.
 - Always verify C++ compilation with `colcon build` and Python syntax/tests before marking a task complete.
 - Never use external CDN URLs in the Web UI; bundle all JS/CSS assets locally for offline AP operation.
 - Never leave placeholder stubs or `TODO`s in critical flight, Wi-Fi, 3D visualization, or image-builder scripts.
