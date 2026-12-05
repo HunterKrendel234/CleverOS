@@ -126,6 +126,26 @@ def _launch_camera(context, *args, **kwargs):
                 output="screen",
             )
         )
+        actions.append(
+            Node(
+                package="clover_peripherals",
+                executable="vl53l1x_node",
+                name="vl53l1x_node",
+                output="screen",
+                parameters=[config.get("rangefinder", {})],
+            )
+        )
+
+    if features.get("leds", False):
+        actions.append(
+            Node(
+                package="clover_peripherals",
+                executable="led_node",
+                name="led_node",
+                output="screen",
+                parameters=[config.get("led", {})],
+            )
+        )
 
     if features.get("vpe_publisher", False):
         vpe = dict(config.get("vpe_publisher", {}))

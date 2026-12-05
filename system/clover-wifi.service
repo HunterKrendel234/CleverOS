@@ -1,0 +1,14 @@
+[Unit]
+Description=Clover Wi-Fi client and hotspot manager
+Wants=NetworkManager.service
+After=NetworkManager.service local-fs.target
+Before=clover.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/clover-wifi-manager.py --config /etc/clover/wifi.ini --boot-config /boot/firmware/clover-wifi.ini --template /usr/share/clover/clover-wifi.ini
+RemainAfterExit=yes
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

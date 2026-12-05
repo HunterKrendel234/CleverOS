@@ -38,6 +38,30 @@ rangefinder_tf:
   pitch: 1.5707963268
   yaw: 0.0
 
+rangefinder:
+  i2c_bus: 1
+  i2c_address: 41
+  ranging_mode: 1
+  frame_id: rangefinder
+  topic: /rangefinder/range
+  publish_rate: 15.0
+  min_range: 0.03
+  max_range: 4.0
+  field_of_view: 0.471239
+  resolution: 0.001
+
+led:
+  led_count: 72
+  gpio_pin: 21
+  brightness: 64
+  hardware_enabled: true
+  blink_rate: 2.0
+  blink_fast_rate: 4.0
+  fade_period: 0.5
+  wipe_period: 0.5
+  flash_delay: 0.1
+  rainbow_period: 5.0
+
 camera_splitter:
   input_image_topic: /main_camera/image_raw_original
   input_camera_info_topic: /main_camera/camera_info_original

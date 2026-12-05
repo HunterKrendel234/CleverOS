@@ -1,0 +1,16 @@
+[Unit]
+Description=Clover periodic PX4 compass and level calibration
+Requires=clover.service
+After=clover.service
+
+[Service]
+Type=simple
+User=clover
+WorkingDirectory=/home/clover/clover_ws
+ExecStart=/usr/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec ros2 run clover_peripherals autocalib_node --ros-args --params-file /etc/clover/autocalib.yaml'
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=clover.service

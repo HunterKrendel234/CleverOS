@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""WS281x driver and Clover-compatible LED effects service."""
+
+from __future__ import annotations
+
+import math
+import time
+from typing import Any
+
+import rclpy
+from clover_msgs.msg import LedState
+from clover_msgs.srv import SetLEDEffect
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+
+
+Color = tuple[int, int, int]
+BLACK: Color = (0, 0, 0)
+EFFECTS = {
+    "fill",
+    "blink",
+    "blink_fast",
+    "fade",
+    "wipe",
+    "flash",
+    "rainbow",
+    "rainbow_fill",
+}
+
+
+class LedNode(Node):
+    def __init__(self) -> None:
+        super().__init__("led_node")
+        self._count = int(self.declare_parameter("led_count", 72).value)
+        self._pin = int(self.declare_parameter("gpio_pin", 21).value)
+        self._brightness = int(self.declare_parameter("brightness", 64).value)
+        self._hardware_enabled = bool(
+            self.declare_parameter("hardware_enabled", True).value
+        )
+        self._blink_rate = float(self.declare_parameter("blink_rate", 2.0).value)
+        self._blink_fast_rate = float(
+            self.declare_parameter("blink_fast_rate", self._blink_rate * 2.0).value
+        )
+        self._fade_period = float(self.declare_parameter("fade_period", 0.5).value)
+        self._wipe_period = float(self.declare_parameter("wipe_period", 0.5).value)
+        self._flash_delay = float(self.declare_parameter("flash_delay", 0.1).value)
+        self._rainbow_period = float(
+            self.declare_parameter("rainbow_period", 5.0).value
+        )
+        self._topic = str(self.declare_parameter("state_topic", "/led/state").value)
+        self._service_name = str(
+            self.declare_parameter("set_effect_service", "/led/set_effect").value
+        )
+        if self._count <= 0:
+            raise ValueError("led_count must be positive")
+        if not (0 <= self._brightness <= 255):
+            raise ValueError("brightness must be between 0 and 255")
+        for name, value in (
+            ("blink_rate", self._blink_rate),
+            ("blink_fast_rate", self._blink_fast_rate),
+            ("fade_period", self._fade_period),
+            ("wipe_period", self._wipe_period),
+            ("flash_delay", self._flash_delay),
+            ("rainbow_period", self._rainbow_period),
+        ):
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+
+        self._driver: Any | None = None
+        self._ws281x: Any | None = None
+        if self._hardware_enabled:
+            self._initialize_strip()
+        else:
+            self.get_logger().warning(
+                "WS281x hardware output is disabled; effects and /led/state remain active"
+            )
+
+        self._effect = "fill"
+        self._color: Color = BLACK
+        self._pixels: list[Color] = [BLACK] * self._count
+        self._effect_started = time.monotonic()
+        self._fade_from: list[Color] = list(self._pixels)
+        self._flash_restore: tuple[str, Color, list[Color]] | None = None
+        self._effect_complete = True
+        self._last_state: tuple[str, int, int, int, bool] | None = None
+        self._state_publisher = self.create_publisher(
+            LedState,
+            self._topic,
+            QoSProfile(
+                history=HistoryPolicy.KEEP_LAST,
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
+        )
+        self._service = self.create_service(
+            SetLEDEffect, self._service_name, self._set_effect
+        )
+        self._animation_timer = self.create_timer(0.05, self._animate)
+        self._heartbeat_timer = self.create_timer(0.5, self._publish_state)
+        self._write_pixels(self._pixels, force=True)
+        self.get_logger().info(
+            f"LED node ready: {self._count} LEDs, service {self._service_name}"
+        )
+
+    def _initialize_strip(self) -> None:
+        try:
+            import rpi_ws281x
+
+            self._ws281x = rpi_ws281x
+            self._driver = rpi_ws281x.PixelStrip(
+                self._count,
+                self._pin,
+                freq_hz=800000,
+                dma=10,
+                invert=False,
+                brightness=self._brightness,
+                channel=0,
+                strip_type=rpi_ws281x.WS2811_STRIP_GRB,
+            )
+            self._driver.begin()
+        except Exception as exc:
+            raise RuntimeError(
+                "Could not initialize the RPi WS281x strip; check GPIO, DMA, "
+                "permissions, and python3-rpi-ws281x"
+            ) from exc
+
+    @staticmethod
+    def _rgb(request: SetLEDEffect.Request) -> Color:
+        return int(request.r), int(request.g), int(request.b)
+
+    @staticmethod
+    def _rainbow(position: int) -> Color:
+        value = position % 255
+        third = 255 // 3
+        if value < third:
+            return value * 3, 255 - value * 3, 0
+        if value < third * 2:
+            value -= third
+            return 255 - value * 3, 0, value * 3
+        value -= third * 2
+        return 0, value * 3, 255 - value * 3
+
+    def _set_effect(self, request: SetLEDEffect.Request, response: SetLEDEffect.Response):
+        effect = request.effect.strip().lower() or "fill"
+        color = self._rgb(request)
+        if effect not in EFFECTS:
+            response.success = False
+            response.message = (
+                "Unknown effect. Available effects: " + ", ".join(sorted(EFFECTS))
+            )
+            return response
+        if effect not in {"fill", "flash"} and effect == self._effect and color == self._color:
+            response.success = True
+            response.message = "Effect already set"
+            return response
+
+        now = time.monotonic()
+        previous_effect = self._effect
+        if effect == "flash":
+            self._flash_restore = (self._effect, self._color, list(self._pixels))
+        self._effect = effect
+        self._color = color
+        self._effect_started = now
+        self._effect_complete = False
+        if effect == "fade":
+            self._fade_from = list(self._pixels)
+        if effect == "fill":
+            self._effect_complete = True
+            self._write_pixels([color] * self._count, force=True)
+        else:
+            self._animate(force=True)
+        response.success = True
+        response.message = f"LED effect set to {effect}"
+        if previous_effect != effect:
+            self.get_logger().info(f"LED effect changed: {previous_effect} -> {effect}")
+        return response
+
+    def _animate(self, force: bool = False) -> None:
+        if self._effect_complete and not force:
+            return
+        elapsed = max(0.0, time.monotonic() - self._effect_started)
+        if self._effect == "fill":
+            pixels = [self._color] * self._count
+        elif self._effect in {"blink", "blink_fast"}:
+            rate = self._blink_rate if self._effect == "blink" else self._blink_fast_rate
+            half_period = 0.5 / rate
+            visible = int(elapsed / half_period) % 2 == 0
+            pixels = [self._color if visible else BLACK] * self._count
+        elif self._effect == "fade":
+            passed = min(elapsed / self._fade_period, 1.0)
+            pixels = [
+                tuple(
+                    round(start[channel] * (1.0 - passed) + self._color[channel] * passed)
+                    for channel in range(3)
+                )
+                for start in self._fade_from
+            ]
+            if passed >= 1.0:
+                self._effect_complete = True
+        elif self._effect == "wipe":
+            count = min(self._count, max(1, int(elapsed / self._wipe_period * self._count) + 1))
+            pixels = [self._color if index < count else BLACK for index in range(self._count)]
+            if count >= self._count:
+                self._effect_complete = True
+        elif self._effect == "rainbow_fill":
+            position = int(elapsed / self._rainbow_period * 255) % 255
+            color = self._rainbow(position)
+            pixels = [color] * self._count
+        elif self._effect == "rainbow":
+            offset = int(elapsed / self._rainbow_period * 255)
+            pixels = [
+                self._rainbow(round(offset + 255.0 * index / self._count))
+                for index in range(self._count)
+            ]
+        elif self._effect == "flash":
+            phase = int(elapsed / self._flash_delay)
+            if phase >= 5:
+                self._restore_flash_effect()
+                return
+            visible = phase % 2 == 1
+            pixels = [self._color if visible else BLACK] * self._count
+        else:
+            return
+        self._write_pixels(pixels, force=force)
+
+    def _restore_flash_effect(self) -> None:
+        restore = self._flash_restore
+        self._flash_restore = None
+        if restore is None:
+            self._effect = "fill"
+            self._color = BLACK
+            self._effect_complete = True
+            self._write_pixels([BLACK] * self._count, force=True)
+            return
+        self._effect, self._color, pixels = restore
+        self._effect_started = time.monotonic()
+        self._effect_complete = self._effect in {"fill", "wipe", "fade"}
+        if self._effect == "fill":
+            pixels = [self._color] * self._count
+        self._write_pixels(pixels, force=True)
+
+    def _write_pixels(self, pixels: list[Color], force: bool = False) -> None:
+        if len(pixels) != self._count:
+            raise ValueError("pixel buffer length must match led_count")
+        changed = force or pixels != self._pixels
+        self._pixels = pixels
+        if changed and self._driver is not None and self._ws281x is not None:
+            for index, (red, green, blue) in enumerate(pixels):
+                self._driver.setPixelColor(
+                    index, self._ws281x.Color(red, green, blue)
+                )
+            self._driver.show()
+        if changed:
+            self._publish_state()
+
+    def _publish_state(self) -> None:
+        if not self._pixels:
+            average = BLACK
+        else:
+            average = tuple(
+                round(sum(pixel[channel] for pixel in self._pixels) / self._count)
+                for channel in range(3)
+            )
+        state = (
+            self._effect,
+            average[0],
+            average[1],
+            average[2],
+            any(pixel != BLACK for pixel in self._pixels),
+        )
+        message = LedState()
+        message.effect = state[0]
+        message.r, message.g, message.b = state[1], state[2], state[3]
+        message.active = state[4]
+        self._state_publisher.publish(message)
+        self._last_state = state
+
+    def destroy_node(self) -> bool:
+        try:
+            self._write_pixels([BLACK] * self._count, force=True)
+        except Exception as exc:
+            self.get_logger().warning(f"Could not clear the LED strip: {exc}")
+        return super().destroy_node()
+
+
+def main(args: list[str] | None = None) -> None:
+    rclpy.init(args=args)
+    node = LedNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Configure NetworkManager in client mode or a recoverable Clover hotspot."""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import logging
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+LOG = logging.getLogger("clover-wifi-manager")
+AP_PROFILE = "clover-hotspot"
+CLIENT_PROFILE = "clover-client"
+
+
+def run(command: list[str], timeout: float = 20.0, check: bool = True) -> subprocess.CompletedProcess[str]:
+    LOG.debug("Running: %s", " ".join(command[:3]))
+    result = subprocess.run(command, text=True, capture_output=True, timeout=timeout, check=False)
+    if check and result.returncode:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f"command failed: {command[0]}")
+    return result
+
+
+def ensure_config(config_path: Path, boot_config: Path, template: Path) -> Path:
+    boot_config.parent.mkdir(parents=True, exist_ok=True)
+    if not boot_config.exists():
+        source = config_path if config_path.is_file() else template
+        if source.is_file():
+            boot_config.write_bytes(source.read_bytes())
+        else:
+            boot_config.write_text("[wifi]\nssid=\npsk=\n", encoding="utf-8")
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    if config_path.resolve(strict=False) != boot_config.resolve(strict=False):
+        if config_path.is_symlink() or config_path.exists():
+            config_path.unlink()
+        config_path.symlink_to(boot_config)
+    return boot_config
+
+
+def read_credentials(path: Path) -> tuple[str, str]:
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read(path, encoding="utf-8")
+    return parser.get("wifi", "ssid", fallback="").strip(), parser.get("wifi", "psk", fallback="").strip()
+
+
+def wifi_interface() -> str:
+    result = run(["nmcli", "-t", "-f", "DEVICE,TYPE", "device", "status"])
+    for line in result.stdout.splitlines():
+        device, separator, kind = line.partition(":")
+        if separator and kind.strip() == "wifi" and device.strip() != "--":
+            return device.strip()
+    raise RuntimeError("NetworkManager reports no Wi-Fi interface")
+
+
+def profile_exists(name: str) -> bool:
+    return name in run(["nmcli", "-t", "-f", "NAME", "connection", "show"], check=False).stdout.splitlines()
+
+
+def ensure_ap_profile(interface: str, suffix: str) -> None:
+    if not profile_exists(AP_PROFILE):
+        run(["nmcli", "connection", "add", "type", "wifi", "ifname", interface, "con-name", AP_PROFILE, "autoconnect", "yes"])
+    run([
+        "nmcli", "connection", "modify", AP_PROFILE,
+        "connection.interface-name", interface,
+        "connection.autoconnect", "yes",
+        "802-11-wireless.mode", "ap",
+        "802-11-wireless.ssid", f"clover-{suffix}",
+        "802-11-wireless.band", "bg",
+        "802-11-wireless.channel", "6",
+        "wifi-sec.key-mgmt", "wpa-psk",
+        "wifi-sec.psk", "cloverwifi",
+        "ipv4.method", "shared",
+        "ipv4.addresses", "192.168.11.1/24",
+        "ipv6.method", "ignore",
+    ])
+    if profile_exists(CLIENT_PROFILE):
+        run(["nmcli", "connection", "modify", CLIENT_PROFILE, "connection.autoconnect", "no"])
+
+
+def serial_suffix(interface: str) -> str:
+    serial_file = Path("/proc/device-tree/serial-number")
+    if serial_file.exists():
+        serial = serial_file.read_bytes().decode("ascii", errors="ignore").strip("\x00\n ")
+        hexchars = "".join(re.findall(r"[0-9a-fA-F]", serial))
+        if hexchars:
+            return hexchars[-4:].upper().zfill(4)
+    try:
+        mac = run(["nmcli", "-g", "GENERAL.HWADDR", "device", "show", interface], check=False).stdout.strip()
+        hexchars = "".join(re.findall(r"[0-9a-fA-F]", mac))
+        if hexchars:
+            return hexchars[-4:].upper()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    machine_id = Path("/etc/machine-id").read_text(encoding="ascii").strip()
+    return "".join(re.findall(r"[0-9a-fA-F]", machine_id))[-4:].upper().zfill(4)
+
+
+def start_ap(interface: str) -> None:
+    suffix = serial_suffix(interface)
+    ensure_ap_profile(interface, suffix)
+    run(["nmcli", "--wait", "20", "connection", "up", AP_PROFILE, "ifname", interface], timeout=23.0)
+    LOG.info("Clover hotspot active as clover-%s at 192.168.11.1/24", suffix)
+
+
+def start_client(interface: str, ssid: str, psk: str) -> bool:
+    try:
+        if not profile_exists(CLIENT_PROFILE):
+            run(["nmcli", "connection", "add", "type", "wifi", "ifname", interface, "con-name", CLIENT_PROFILE, "ssid", ssid, "autoconnect", "no"])
+        run([
+            "nmcli", "connection", "modify", CLIENT_PROFILE,
+            "connection.interface-name", interface,
+            "connection.autoconnect", "yes",
+            "802-11-wireless.mode", "infrastructure",
+            "802-11-wireless.ssid", ssid,
+            "wifi-sec.key-mgmt", "wpa-psk",
+            "wifi-sec.psk", psk,
+            "ipv4.method", "auto",
+            "ipv6.method", "auto",
+        ])
+        if profile_exists(AP_PROFILE):
+            run(["nmcli", "connection", "modify", AP_PROFILE, "connection.autoconnect", "no"])
+        run(["nmcli", "--wait", "30", "connection", "up", CLIENT_PROFILE, "ifname", interface], timeout=30.0)
+        active = run(["nmcli", "-t", "-f", "NAME,DEVICE", "connection", "show", "--active"]).stdout
+        if any(line == f"{CLIENT_PROFILE}:{interface}" for line in active.splitlines()):
+            return True
+        LOG.warning("NetworkManager did not report the configured Wi-Fi profile as active")
+        return False
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        LOG.warning("Wi-Fi client connection failed within 30 seconds: %s", exc)
+        return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("/etc/clover/wifi.ini"))
+    parser.add_argument("--boot-config", type=Path, default=Path("/boot/firmware/clover-wifi.ini"))
+    parser.add_argument("--template", type=Path, default=Path("/usr/share/clover/clover-wifi.ini"))
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s: %(message)s")
+    try:
+        config_path = ensure_config(args.config, args.boot_config, args.template)
+        ssid, psk = read_credentials(config_path)
+        interface = wifi_interface()
+        if ssid and psk and start_client(interface, ssid, psk):
+            LOG.info("Connected to configured Wi-Fi network %r", ssid)
+            return 0
+        if not ssid or not psk:
+            LOG.warning("SSID and PSK must both be set; using Clover hotspot mode")
+        start_ap(interface)
+        return 0
+    except (OSError, RuntimeError, subprocess.SubprocessError, configparser.Error) as exc:
+        LOG.error("Could not configure Wi-Fi: %s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

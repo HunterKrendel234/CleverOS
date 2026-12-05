@@ -105,13 +105,15 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
 ### 3.4. Auto-Calibration Service (`clover-autocalib.service`)
 - Systemd service triggered after `clover.service` is active.
 - **Workflow:**
-  1. Wait **30 seconds** after core ROS 2 + MAVROS nodes have started and MAVROS reports `connected == true`.
-  2. Safety guard: verify drone is **disarmed** (`armed == false`). If armed, abort calibration and log warning.
-  3. Immediately set LED strip to fast orange blinking via `/led/set_effect` (`effect: "blink_fast"`, `r: 255, g: 100, b: 0`).
-  4. Trigger PX4 fast gyroscope and quick compass calibration via `/mavros/cmd/command` (`MAV_CMD_PREFLIGHT_CALIBRATION`, command ID 241):
-     - Make calibration parameters configurable in `/etc/clover/autocalib.yaml` (default: `param1: 1.0` for gyro, `param2: 2.0` for PX4 quick mag/compass calibration, `timeout_sec: 45`).
-     - Monitor MAVROS `/mavros/statustext/recv` for calibration completion or failure messages.
-  5. When calibration finishes (or on timeout/failure), stop orange blinking and restore idle LED state (soft green on success, brief red flash on error, then normal mode).
+  1. Wait until MAVROS reports `connected == true`, then wait **30 seconds** before the first calibration check.
+  2. After that initial delay, check whether the drone is disarmed (`armed == false`) every **120 seconds**. If it is armed, skip that cycle without blinking LEDs and wait for the next 120-second check.
+  3. Only when the FCU is connected and the drone is disarmed, start fast orange LED blinking via `/led/set_effect` (`effect: "blink_fast"`, `r: 255, g: 100, b: 0`).
+  4. Trigger PX4 compass and level horizon calibration through `/mavros/cmd/command` using `MAV_CMD_PREFLIGHT_CALIBRATION` (command ID 241):
+     - Configure parameters in `/etc/clover/autocalib.yaml`; defaults are `param2: 2.0` for quick compass calibration, `param5: 2.0` for level horizon calibration, and `timeout_sec: 45`.
+     - Support sending compass and level horizon calibration as sequential command calls when PX4 requires separate calls.
+     - Monitor `/mavros/statustext/recv` for calibration completion or failure, with the configured timeout.
+  5. When calibration finishes, fails, or times out, stop orange blinking and restore the normal LED state (soft green on success, brief red flash on error, then the prior/idle state).
+- After startup, calibration runs periodically every **120 seconds** while the vehicle is disarmed and the FCU remains connected.
 
 ## 4. Automated GitHub Actions Image Builder
 Create `.github/workflows/build-image.yml` and modular scripts under `image_builder/`:

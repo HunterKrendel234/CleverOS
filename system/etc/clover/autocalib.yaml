@@ -1,0 +1,26 @@
+autocalib_node:
+  ros__parameters:
+    startup_delay_sec: 30.0
+    interval_sec: 120.0
+    state_timeout_sec: 5.0
+    timeout_sec: 45.0
+    command_id: 241
+    param2: 2.0
+    param5: 2.0
+    sequential_commands: true
+    success_phrases:
+      - "calibration done"
+      - "calibration complete"
+      - "calibration completed"
+      - "calibration successful"
+    failure_phrases:
+      - "calibration failed"
+      - "calibration error"
+      - "calibration cancelled"
+      - "calibration aborted"
+    idle_effect: "fill"
+    idle_r: 0
+    idle_g: 64
+    idle_b: 0
+    success_indicator_sec: 1.0
+    failure_indicator_sec: 0.7

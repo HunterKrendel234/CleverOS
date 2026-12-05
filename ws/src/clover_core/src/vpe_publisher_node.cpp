@@ -11,7 +11,7 @@
 #include <std_srvs/srv/trigger.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
 #include <tf2/LinearMath/Transform.hpp>
-#include <tf2/geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2/utils.hpp>
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/qos.hpp>
