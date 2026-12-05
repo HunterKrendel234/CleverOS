@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10151e">
+  <title>CloverOS · Полётная станция</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/layout.css">
+  <script defer src="/assets/vendor/three.min.js"></script>
+  <script defer src="/assets/vendor/OrbitControls.js"></script>
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="CloverOS — обзор">
+        <span class="brand-mark">C</span><span><b>CloverOS</b><small>ПОЛЁТНАЯ СТАНЦИЯ</small></span>
+      </a>
+      <nav class="navigation" aria-label="Разделы">
+        <button class="nav-item active" data-page="overview"><span class="nav-icon">◫</span>Обзор</button>
+        <button class="nav-item" data-page="topics"><span class="nav-icon">⌘</span>Топики</button>
+        <button class="nav-item" data-page="images"><span class="nav-icon">▣</span>Изображения</button>
+        <button class="nav-item" data-page="visualization"><span class="nav-icon">◇</span>3D визуализация</button>
+        <button class="nav-item" data-page="terminal"><span class="nav-icon">›_</span>Терминал</button>
+        <a class="nav-item docs-link" href="/docs/" target="_blank" rel="noopener"><span class="nav-icon">⌕</span>Документация <span class="external">↗</span></a>
+      </nav>
+      <div class="sidebar-bottom"><span class="live-dot" id="backend-dot"></span><span id="backend-label">Подключение к ROS 2</span></div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div><p class="eyebrow">CLOVER 4 · ROS 2 JAZZY</p><h1 id="page-title">Обзор</h1></div>
+        <div class="topbar-right"><span class="connection-pill"><i class="live-dot" id="status-dot"></i><span id="fcu-label">Ожидание FCU</span></span><span class="clock" id="clock">--:--:--</span></div>
+      </header>
+
+      <section class="page active" id="page-overview">
+        <div class="stream-tabs" data-stream-group="overview">
+          <button class="stream-tab active" data-topic="/main_camera/image_raw">main</button>
+          <button class="stream-tab" data-topic="/main_camera/image_raw_throttled">HD</button>
+          <button class="stream-tab" data-topic="/aruco_detect/debug">aruco detect debug</button>
+        </div>
+        <div class="overview-grid">
+          <article class="panel video-panel">
+            <div class="panel-heading"><div><span class="eyebrow">КАМЕРА</span><h2 id="overview-stream-name">main</h2></div><span class="stream-live"><i></i> LIVE</span></div>
+            <div class="video-frame"><img id="overview-stream" alt="Поток камеры Clover"><div class="video-empty" id="overview-empty">Ожидание видеопотока</div></div>
+            <a class="open-stream" id="overview-open" href="#" target="_blank" rel="noopener">Открыть в отдельном окне <span>↗</span></a>
+          </article>
+          <article class="panel map-preview-panel" id="map-preview-panel">
+            <div class="panel-heading"><div><span class="eyebrow">АРУКО</span><h2 id="map-title">Карта меток</h2></div><span class="badge" id="map-enabled-badge">ВЫКЛ</span></div>
+            <div class="map-preview"><img id="map-preview" src="/api/aruco_map.svg" alt="Предпросмотр карты ArUco"><div class="map-disabled" id="map-disabled">Карта ArUco отключена</div></div>
+            <div class="map-meta" id="map-meta">Ожидание карты</div>
+          </article>
+        </div>
+
+        <div class="critical-banner" id="critical-banner" role="alert" aria-live="assertive" hidden>
+          <div class="critical-mark">!</div><div class="critical-content"><span class="eyebrow">ТРЕБУЕТСЯ ВНИМАНИЕ</span><div id="critical-list"></div></div>
+        </div>
+
+        <div class="status-bar" aria-label="Состояние системы">
+          <div class="status-block"><span class="status-icon wifi-icon">⌁</span><div><span class="status-label">WI-FI</span><strong id="wifi-main">—</strong><small id="wifi-detail">Ожидание сети</small></div></div>
+          <div class="status-block"><span class="status-icon aruco-icon">▦</span><div><span class="status-label">АРУКО КАРТА</span><strong id="aruco-main">—</strong><small id="aruco-detail">—</small></div></div>
+          <div class="status-block"><span class="status-icon battery-icon">▰</span><div><span class="status-label">БАТАРЕЯ</span><strong id="battery-main">—</strong><small id="battery-detail">—</small></div></div>
+          <div class="status-block"><span class="status-icon range-icon">⌖</span><div><span class="status-label">ДАЛЬНОМЕР</span><strong id="range-main">—</strong><small id="range-detail">—</small></div></div>
+          <div class="status-block"><span class="status-icon cpu-icon">▤</span><div><span class="status-label">RASPBERRY PI</span><strong id="cpu-main">—</strong><small id="cpu-detail">CPU —</small></div></div>
+        </div>
+      </section>
+
+      <section class="page" id="page-topics">
+        <div class="page-intro"><div><p class="eyebrow">ROS GRAPH</p><h2>Активные топики</h2></div><label class="check-label"><input id="hide-mavlink" type="checkbox" checked>Скрыть MAVLink топики</label></div>
+        <div class="panel topic-panel"><div class="topic-table-head"><span>ИМЯ</span><span>ТИП</span><span>СОСТОЯНИЕ</span></div><div id="topic-list"><p class="empty-state">Ожидание списка топиков ROS 2</p></div></div>
+      </section>
+
+      <section class="page" id="page-images">
+        <div class="stream-tabs" data-stream-group="images">
+          <button class="stream-tab active" data-topic="/main_camera/image_raw">main</button>
+          <button class="stream-tab" data-topic="/main_camera/image_raw_throttled">HD</button>
+          <button class="stream-tab" data-topic="/aruco_detect/debug">aruco detect debug</button>
+          <button class="stream-tab" data-topic="/optical_flow/debug">optical flow</button>
+        </div>
+        <article class="panel large-video-panel"><div class="panel-heading"><div><span class="eyebrow">ВИДЕОПОТОК</span><h2 id="images-stream-name">main</h2></div><span class="stream-live"><i></i> LIVE</span></div><div class="video-frame large"><img id="images-stream" alt="Выбранный поток изображений"><div class="video-empty" id="images-empty">Ожидание видеопотока</div></div><a class="open-stream" id="images-open" href="#" target="_blank" rel="noopener">Открыть в новой вкладке <span>↗</span></a></article>
+      </section>
+
+      <section class="page" id="page-visualization">
+        <div class="page-intro"><div><p class="eyebrow">LIVE TELEMETRY</p><h2>3D визуализация</h2></div><div class="legend"><span><i class="legend-drone"></i>Аппарат</span><span><i class="legend-target"></i>Цель</span><span><i class="legend-ground"></i>Проекция</span></div></div>
+        <div class="panel scene-panel"><div id="scene-container"><div class="scene-loading" id="scene-message">Загрузка 3D сцены…</div></div><div class="scene-hud"><span><b id="scene-altitude">0.00 м</b><small>ВЫСОТА</small></span><span><b id="scene-speed">0.00 м/с</b><small>СКОРОСТЬ</small></span><span><b id="scene-frame">—</b><small>СИСТЕМА КООРДИНАТ</small></span></div></div>
+      </section>
+
+      <section class="page terminal-page" id="page-terminal"><div class="page-intro"><div><p class="eyebrow">REMOTE CONSOLE</p><h2>Терминал</h2></div><a class="open-stream" href="/terminal/" target="_blank" rel="noopener">Открыть отдельно ↗</a></div><div class="panel terminal-panel"><iframe src="/terminal/" title="Веб-терминал Clover" loading="lazy"></iframe></div></section>
+      <footer class="main-footer"><span>CloverOS · локальная панель управления</span><span>ROS 2 Jazzy</span></footer>
+    </main>
+  </div>
+</body>
+</html>

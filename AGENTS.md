@@ -75,6 +75,7 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
     - **Батарея:** Battery percentage & voltage from `/mavros/battery`.
     - **Дальномер:** Laser rangefinder distance formatted strictly as `0.00 м` from `/rangefinder/range`.
     - **Raspberry Pi:** CPU temperature (`°C`) and CPU load (`%`).
+  - **Critical Error Alert Banner:** When the backend reports active `critical_errors`, show a high-visibility red alert banner pinned immediately above the Overview status bar. Display each Russian title with concise system or raw PX4 detail. Persistent hardware alerts clear automatically after their underlying condition resolves; transient MAVROS statustext alerts have a dismiss button.
 - **Tab: Топики (Topics):**
   - Lists active ROS 2 topics with message types and expandable live message preview.
   - Checkbox at the top: **"Скрыть MAVLink топики"** — **checked by default**, hiding `/mavros/*` topics.
@@ -123,9 +124,9 @@ Create `.github/workflows/build-image.yml` and modular scripts under `image_buil
   2. Expand image partition, mount loop device + `/boot/firmware`, set up ARM64 chroot (`qemu-user-static` on `ubuntu-latest`, or run natively on `ubuntu-24.04-arm`).
   3. Apply Raspberry Pi `config.txt` / `cmdline.txt` (enable UART0 for PX4, disable serial console on AMA0, enable I2C, SPI, CSI camera).
   4. Strip bloat (`snapd`, `ModemManager`, etc.) and configure `systemd-zram-generator`.
-  5. Install ROS 2 Jazzy base, `mavros` + GeographicLib datasets, `camera_ros`, `web_video_server`, `rmw-cyclonedds-cpp`, `nginx`, `ttyd`, `network-manager`, Python 3.12 dependencies.
+  5. Install ROS 2 Jazzy base, `mavros` + GeographicLib datasets, `camera_ros`, `web_video_server`, `rmw-cyclonedds-cpp`, `nginx`, `ttyd`, `network-manager`, `python3-aiohttp`, `python3-yaml`, and other Python 3.12 dependencies.
   6. Copy our ROS 2 workspace (`/home/clover/clover_ws`), install `rosdep` deps, build with `colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release`, clean `build/` and `log/` artifacts to save space.
-  7. Install web dashboard (with bundled offline Three.js), copy/build local GitBook docs from `reference/clover/docs`, install `/boot/firmware/clover-wifi.ini`, systemd units (`clover-wifi.service`, `clover.service`, `clover-web.service`, `clover-autocalib.service`), and user `clover` (password `clover`, passwordless sudo, groups `dialout,i2c,spi,gpio,video`).
+  7. Install web dashboard (with bundled offline Three.js), copy/build local GitBook docs from `reference/clover/docs`, install `/boot/firmware/clover-wifi.ini`, systemd units (`clover-wifi.service`, `clover.service`, `clover-web-backend.service`, `clover-web.service`, `clover-autocalib.service`), and user `clover` (password `clover`, passwordless sudo, groups `dialout,i2c,spi,gpio,video`).
   8. Clean apt caches, shrink `.img` with `pishrink.sh`, compress with `xz -T0 -6`, generate `.sha256`.
   9. Automatically create/update a **GitHub Release** with the single `.img.xz` and `.sha256` file attached.
 

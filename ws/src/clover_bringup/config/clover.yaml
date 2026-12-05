@@ -113,6 +113,13 @@ vpe_publisher:
   force_init_timeout: 5.0
   force_init_duration: 5.0
 
+clover_web:
+  host: 127.0.0.1
+  port: 8000
+  status_rate_hz: 2.0
+  telemetry_rate_hz: 20.0
+  stale_timeout_sec: 3.0
+
 simple_offboard:
   local_frame: map
   fcu_frame: base_link

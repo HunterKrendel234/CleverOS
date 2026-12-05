@@ -1,0 +1,165 @@
+"""Tests for map rendering, alert rules, and websocket payload formatting."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import unittest
+
+from clover_web.backend import build_status_payload, critical_alerts
+from clover_web.critical import (
+    CriticalErrorStore,
+    hardware_alert,
+    is_critical_statustext,
+    sensor_timeout_alerts,
+)
+from clover_web.map_data import load_map_info, parse_map_text, render_map_svg
+from clover_web.telemetry import telemetry_3d_payload
+from clover_web.transforms import FrameTransforms
+
+
+class MapTests(unittest.TestCase):
+    def test_map_rows_preserve_full_pose_and_size(self) -> None:
+        markers = parse_map_text(
+            "# id length x y z yaw pitch roll\n"
+            "7 0.25 1.0 2.0 3.0 1.57079632679 0.2 -0.1 # target marker\n"
+            "8 0.33 -1 0 0 0 0 0\n"
+        )
+        self.assertEqual(len(markers), 2)
+        self.assertEqual(markers[0].marker_id, 7)
+        self.assertAlmostEqual(markers[0].length, 0.25)
+        self.assertAlmostEqual(markers[0].yaw, math.pi / 2.0)
+        self.assertAlmostEqual(markers[0].pitch, 0.2)
+        self.assertAlmostEqual(markers[0].roll, -0.1)
+
+    def test_svg_draws_each_rotated_marker_and_id(self) -> None:
+        info = {
+            "filename": "test.txt",
+            "markers": [marker.to_dict() for marker in parse_map_text("3 0.2 0 0 0 0.7 0 0")],
+        }
+        svg = render_map_svg(info)
+        self.assertIn('data-marker-id="3"', svg)
+        self.assertIn(">3</text>", svg)
+        self.assertIn("<polygon", svg)
+        self.assertIn("test.txt", svg)
+
+    def test_map_info_rejects_path_escape(self) -> None:
+        with self.assertRaises(ValueError):
+            load_map_info({"aruco_map": {"map_file": "../secret.txt"}}, Path("."))
+
+
+class CriticalAlertTests(unittest.TestCase):
+    def test_statustext_error_severity_and_keywords(self) -> None:
+        self.assertTrue(is_critical_statustext(3, "generic failure"))
+        self.assertTrue(is_critical_statustext(6, "Preflight Fail: EKF variance"))
+        self.assertFalse(is_critical_statustext(6, "GPS position received"))
+
+    def test_transient_alerts_are_dismissible(self) -> None:
+        store = CriticalErrorStore()
+        code = store.add_statustext(6, "Preflight Fail: Compass not calibrated")
+        self.assertIsNotNone(code)
+        alert = store.snapshot()[0]
+        self.assertTrue(alert["dismissible"])
+        self.assertIn("Compass not calibrated", alert["detail"])
+        self.assertTrue(store.dismiss(str(code)))
+        self.assertEqual(store.snapshot(), [])
+
+    def test_battery_and_cpu_alerts_are_persistent(self) -> None:
+        snapshot = {
+            "battery": {"available": True, "percentage": 0.12, "voltage": 13.1, "cell_voltage": []},
+            "persistent_errors": [],
+            "transient_errors": [],
+        }
+        alerts = critical_alerts(snapshot, {"temperature_c": 91.2, "load_pct": 95.0})
+        self.assertEqual({alert["code"] for alert in alerts}, {"battery_critical", "cpu_overheating"})
+        self.assertTrue(all(not alert["dismissible"] for alert in alerts))
+
+    def test_sensor_loss_is_delayed_and_resolves_after_recovery(self) -> None:
+        healthy_start = sensor_timeout_alerts(
+            fcu_age=1.0,
+            fcu_received=False,
+            fcu_connected=False,
+            camera_age=1.0,
+            camera_enabled=True,
+            range_age=1.0,
+            range_enabled=True,
+        )
+        self.assertEqual(healthy_start, [])
+        disconnected = sensor_timeout_alerts(
+            fcu_age=0.1,
+            fcu_received=True,
+            fcu_connected=False,
+            camera_age=4.0,
+            camera_enabled=True,
+            range_age=4.0,
+            range_enabled=True,
+        )
+        self.assertEqual(
+            {alert["code"] for alert in disconnected},
+            {"fcu_disconnected", "camera_lost", "rangefinder_lost"},
+        )
+        recovered = sensor_timeout_alerts(
+            fcu_age=0.1,
+            fcu_received=True,
+            fcu_connected=True,
+            camera_age=0.1,
+            camera_enabled=True,
+            range_age=0.1,
+            range_enabled=True,
+        )
+        self.assertEqual(recovered, [])
+
+
+class PayloadTests(unittest.TestCase):
+    def test_status_payload_formats_sensor_status_and_includes_alerts(self) -> None:
+        payload = build_status_payload(
+            {
+                "timestamp": 123.0,
+                "fcu": {"connected": True, "armed": False},
+                "battery": {"available": True, "percentage": 0.82, "voltage": 15.4},
+                "rangefinder": {"enabled": True, "valid": True, "range_m": 1.236},
+                "topics": [{"name": "/mavros/state", "type": "mavros_msgs/msg/State"}],
+                "persistent_errors": [hardware_alert("camera_lost", "Нет сигнала с камеры", "no frame")],
+                "transient_errors": [],
+            },
+            wifi={"mode": "ap", "clients": ["192.168.11.20"], "ssid": "clover-1234"},
+            map_info={"enabled": True, "filename": "map.txt", "marker_size_m": 0.33, "marker_count": 4, "dictionary": 2},
+            cpu={"temperature_c": 58.2, "load_pct": 31.0},
+        )
+        self.assertEqual(payload["rangefinder"]["formatted"], "1.24 м")
+        self.assertEqual(payload["battery"]["percentage"], 82.0)
+        self.assertEqual(payload["wifi"]["clients"], ["192.168.11.20"])
+        self.assertTrue(payload["fcu"]["connected"])
+        self.assertEqual(payload["aruco_map"]["marker_count"], 4)
+        self.assertEqual(payload["critical_errors"][0]["code"], "camera_lost")
+
+    def test_3d_payload_uses_range_then_pose_altitude_and_formats_speed(self) -> None:
+        snapshot = {
+            "timestamp": 5.0,
+            "pose": {"frame_id": "aruco_map", "x": 1.0, "y": 2.0, "z": 3.5, "roll": 0.1, "pitch": -0.2, "yaw": 0.3},
+            "rangefinder": {"valid": True, "range_m": 1.25},
+            "velocity": {"vx": 0.3, "vy": 0.4},
+            "led": {"effect": "fill", "r": 255, "g": 30, "b": 10, "active": True},
+            "target": {"active": True, "marker_id": 9, "frame_id": "aruco_9", "position_in_map": {"x": 4.0, "y": 5.0, "z": 1.0}},
+        }
+        payload = telemetry_3d_payload(snapshot)
+        self.assertEqual(payload["position"]["z"], 1.25)
+        self.assertAlmostEqual(payload["speed_m_s"], 0.5)
+        self.assertEqual(payload["target"]["marker_id"], 9)
+        self.assertEqual(payload["led"]["r"], 255)
+        snapshot["rangefinder"]["valid"] = False
+        self.assertEqual(telemetry_3d_payload(snapshot)["position"]["z"], 3.5)
+
+
+class TransformTests(unittest.TestCase):
+    def test_tf_graph_applies_translation_and_inverse(self) -> None:
+        transforms = FrameTransforms()
+        transforms.update("aruco_map", "map", (2.0, -1.0, 0.5), (0.0, 0.0, 0.0, 1.0))
+        point = transforms.transform_point("map", "aruco_map", (1.0, 3.0, 0.0))
+        self.assertEqual(point, (3.0, 2.0, 0.5))
+        inverse = transforms.transform_point("aruco_map", "map", point)
+        self.assertEqual(inverse, (1.0, 3.0, 0.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

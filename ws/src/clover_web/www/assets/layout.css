@@ -1,0 +1,8 @@
+.nav-item{font-family:inherit;font-size:13px;font-weight:500}
+.stream-tab{font-family:inherit;font-size:11px;font-weight:500}
+.topic-active{font-family:inherit;font-size:10px}
+.critical-banner{position:sticky;bottom:calc(var(--status-bar-height,78px) + 10px);z-index:4}
+.topic-row-wrap{border-bottom:1px solid #222e3b}
+.topic-row-wrap .topic-row{border-bottom:0}
+.topic-preview{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;padding:12px;border:1px solid #283746;border-radius:7px;background:#0d141c;color:#b9ccdb;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+.topic-preview[hidden]{display:none}
