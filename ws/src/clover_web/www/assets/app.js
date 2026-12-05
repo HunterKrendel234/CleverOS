@@ -10,7 +10,7 @@
   };
   const streamUrl = (topic) => `/stream/stream?topic=${encodeURIComponent(topic)}&type=mjpeg`;
   const byId = (id) => document.getElementById(id);
-  const state = { status: null, telemetry: null, topicTimer: null, topicSignature: null, three: null, mapMarkers: [] };
+  const state = { status: null, telemetry: null, topicTimer: null, topicSignature: null, three: null, calibrationThree: null, mapMarkers: [] };
   const statusBar = document.querySelector(".status-bar");
   if (statusBar && window.ResizeObserver) {
     new ResizeObserver((entries) => {
@@ -22,7 +22,7 @@
   function navigate(page) {
     document.querySelectorAll(".nav-item[data-page]").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
     document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `page-${page}`));
-    const titles = { overview: "Обзор", topics: "Топики", images: "Изображения", visualization: "3D визуализация", terminal: "Терминал" };
+    const titles = { overview: "Обзор", topics: "Топики", images: "Изображения", visualization: "3D визуализация", calibration: "Калибровка", terminal: "Терминал" };
     byId("page-title").textContent = titles[page] || "CloverOS";
     if (page === "images") {
       const selected = document.querySelector('[data-stream-group="images"] .stream-tab.active');
@@ -33,6 +33,7 @@
       byId("images-stream").dataset.loaded = "false";
     }
     if (page === "visualization") requestAnimationFrame(resizeScene);
+    if (page === "calibration") requestAnimationFrame(resizeCalibrationScene);
   }
 
   document.querySelectorAll(".nav-item[data-page]").forEach((item) => item.addEventListener("click", () => navigate(item.dataset.page)));
@@ -122,7 +123,90 @@
     byId("cpu-detail").textContent = Number.isFinite(cpu.load_pct) ? `CPU ${cpu.load_pct.toFixed(0)}%` : "CPU —";
     renderCritical(data.critical_errors || []);
     renderTopics(data.topics || []);
+    renderCalibrationStatus(data.calibration || {}, fcu);
   }
+
+  function renderCalibrationStatus(calibration = {}, fcu = {}) {
+    const connected = Boolean(calibration.connected ?? fcu.connected);
+    const armed = Boolean(calibration.armed ?? fcu.armed);
+    const calibrating = calibration.state === "calibrating";
+    const paused = Boolean(calibration.paused) || calibration.state === "paused";
+    const fcuBadge = byId("calibration-fcu-badge");
+    fcuBadge.replaceChildren();
+    const dot = document.createElement("i");
+    dot.className = `live-dot ${connected ? "online" : "offline"}`;
+    fcuBadge.append(dot, document.createTextNode(connected ? "FCU подключён" : "Нет связи с FCU"));
+
+    const armBadge = byId("calibration-arm-badge");
+    armBadge.textContent = armed ? "ARMED" : "DISARMED";
+    armBadge.classList.toggle("on", !armed && connected);
+    armBadge.classList.toggle("armed", armed);
+    const stateLabels = {
+      waiting_boot: "Ожидание запуска",
+      idle: "Ожидание",
+      calibrating: "Идёт калибровка",
+      paused: "Пауза",
+      armed: "Заармлен",
+      disconnected: "Нет связи",
+    };
+    const stateBadge = byId("calibration-state-badge");
+    stateBadge.textContent = stateLabels[calibration.state] || "Ожидание запуска";
+    stateBadge.classList.toggle("on", calibration.state === "idle");
+    stateBadge.classList.toggle("working", calibrating);
+    const seconds = Number(calibration.seconds_until_next);
+    const hasCountdown = calibration.seconds_until_next !== null
+      && calibration.seconds_until_next !== undefined
+      && Number.isFinite(seconds);
+    let countdown;
+    if (calibrating) countdown = "Идёт калибровка...";
+    else if (paused) countdown = "Пауза";
+    else if (armed) countdown = "Заармлен";
+    else if (hasCountdown) {
+      const total = Math.max(0, Math.ceil(seconds));
+      const clock = `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+      countdown = `До следующей автокалибровки: ${clock}`;
+    } else countdown = connected ? "Ожидание таймера" : "Нет связи с FCU";
+    byId("calibration-countdown").textContent = countdown;
+    byId("calibration-last-result").textContent = calibration.last_result || "Пока нет данных";
+    byId("calibration-trigger").disabled = !connected || armed || calibrating;
+    byId("calibration-pause").textContent = paused ? "Возобновить автокалибровку" : "Остановить автокалибровку";
+  }
+
+  async function sendCalibrationAction(path, body) {
+    const feedback = byId("calibration-feedback");
+    feedback.textContent = "Отправка команды…";
+    feedback.classList.remove("error");
+    try {
+      const options = { method: "POST" };
+      if (body !== undefined) {
+        options.headers = { "Content-Type": "application/json" };
+        options.body = JSON.stringify(body);
+      }
+      const response = await fetch(path, options);
+      const result = await response.json();
+      feedback.textContent = result.message || (result.success ? "Команда выполнена" : "Команда отклонена");
+      feedback.classList.toggle("error", !response.ok || !result.success);
+      if (result.success && path.endsWith("/pause") && state.status) {
+        const calibration = state.status.calibration || {};
+        state.status.calibration = {
+          ...calibration,
+          paused: result.paused,
+          state: result.paused ? "paused" : "idle",
+          seconds_until_next: result.paused ? calibration.seconds_until_next : calibration.interval_sec,
+        };
+        renderCalibrationStatus(state.status.calibration, state.status.fcu || {});
+      }
+    } catch (_error) {
+      feedback.textContent = "Нет ответа от сервера калибровки";
+      feedback.classList.add("error");
+    }
+  }
+
+  byId("calibration-trigger").addEventListener("click", () => sendCalibrationAction("/api/calibration/trigger"));
+  byId("calibration-pause").addEventListener("click", () => {
+    const paused = Boolean(state.status?.calibration?.paused);
+    sendCalibrationAction("/api/calibration/pause", { paused: !paused });
+  });
 
   function renderCritical(alerts) {
     const banner = byId("critical-banner");
@@ -374,6 +458,11 @@
         controls.update();
         renderer.render(scene, camera);
       }
+      const calibrationScene = state.calibrationThree;
+      if (!document.hidden && calibrationScene && byId("page-calibration").classList.contains("active")) {
+        calibrationScene.drone.quaternion.slerp(calibrationScene.targetQuaternion, 0.16);
+        calibrationScene.renderer.render(calibrationScene.scene, calibrationScene.camera);
+      }
     };
     resize();
     draw();
@@ -383,6 +472,84 @@
     if (!state.three) return;
     const { camera, renderer } = state.three;
     const box = byId("scene-container").getBoundingClientRect();
+    if (box.width < 5 || box.height < 5) return;
+    camera.aspect = box.width / box.height;
+    camera.updateProjectionMatrix();
+    renderer.setSize(box.width, box.height, false);
+  }
+
+  function initCalibrationScene() {
+    const container = byId("calibration-scene-container");
+    if (!window.THREE) {
+      byId("calibration-scene-message").textContent = "Локальная библиотека 3D сцены недоступна";
+      return;
+    }
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x101720);
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 40);
+    camera.up.set(0, 0, 1);
+    camera.position.set(2.8, -3.4, 2.5);
+    camera.lookAt(0, 0, 0);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "low-power" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    container.append(renderer.domElement);
+    scene.add(new THREE.HemisphereLight(0xc9e3ff, 0x253243, 1.7));
+    const key = new THREE.DirectionalLight(0xffffff, 1.2);
+    key.position.set(-3, -4, 7);
+    scene.add(key);
+
+    const horizon = new THREE.Mesh(
+      new THREE.RingGeometry(0.82, 0.835, 96),
+      new THREE.MeshBasicMaterial({ color: 0x415767, side: THREE.DoubleSide, transparent: true, opacity: 0.7 }),
+    );
+    horizon.position.z = -0.16;
+    scene.add(horizon);
+
+    const drone = new THREE.Group();
+    scene.add(drone);
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(0.34, 0.25, 0.095),
+      new THREE.MeshStandardMaterial({ color: 0xc3d2df, metalness: 0.24, roughness: 0.48 }),
+    );
+    drone.add(body);
+    const armMaterial = new THREE.LineBasicMaterial({ color: 0x91a4b7 });
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+      const armGeometry = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0), new THREE.Vector3(sx * 0.32, sy * 0.32, 0),
+      ]);
+      drone.add(new THREE.Line(armGeometry, armMaterial));
+      const rotor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.095, 0.095, 0.025, 20),
+        new THREE.MeshStandardMaterial({ color: 0x677b8e, metalness: 0.15, roughness: 0.42 }),
+      );
+      rotor.rotation.x = Math.PI / 2;
+      rotor.position.set(sx * 0.32, sy * 0.32, 0.025);
+      drone.add(rotor);
+    }
+    const nose = new THREE.Mesh(
+      new THREE.ConeGeometry(0.065, 0.15, 16),
+      new THREE.MeshStandardMaterial({ color: 0x5edbc9, emissive: 0x123a34 }),
+    );
+    nose.rotation.z = -Math.PI / 2;
+    nose.position.set(0.2, 0, 0.04);
+    drone.add(nose);
+    drone.add(new THREE.AxesHelper(0.62));
+    state.calibrationThree = {
+      scene,
+      camera,
+      renderer,
+      drone,
+      targetQuaternion: new THREE.Quaternion(),
+    };
+    byId("calibration-scene-message").classList.add("hidden");
+    resizeCalibrationScene();
+  }
+
+  function resizeCalibrationScene() {
+    if (!state.calibrationThree) return;
+    const { camera, renderer } = state.calibrationThree;
+    const box = byId("calibration-scene-container").getBoundingClientRect();
     if (box.width < 5 || box.height < 5) return;
     camera.aspect = box.width / box.height;
     camera.updateProjectionMatrix();
@@ -424,6 +591,15 @@
 
   function updateScene(data) {
     state.telemetry = data;
+    const roll = Number(data.roll || 0);
+    const pitch = Number(data.pitch || 0);
+    const yaw = Number(data.yaw || 0);
+    byId("calibration-roll").textContent = `${(roll * 180 / Math.PI).toFixed(1)}°`;
+    byId("calibration-pitch").textContent = `${(pitch * 180 / Math.PI).toFixed(1)}°`;
+    byId("calibration-yaw").textContent = `${(yaw * 180 / Math.PI).toFixed(1)}°`;
+    if (state.calibrationThree) {
+      state.calibrationThree.targetQuaternion.setFromEuler(new THREE.Euler(roll, pitch, yaw, "ZYX"));
+    }
     byId("scene-altitude").textContent = `${Number(data.position?.z || 0).toFixed(2)} м`;
     byId("scene-speed").textContent = `${Number(data.speed_m_s || 0).toFixed(2)} м/с`;
     byId("scene-frame").textContent = data.frame_id || "ожидание";
@@ -480,7 +656,7 @@
     }
   }
 
-  try { initScene(); } catch (error) {
+  try { initScene(); initCalibrationScene(); } catch (error) {
     console.error("Unable to initialize dashboard 3D scene", error);
     byId("scene-message").textContent = "Не удалось запустить 3D визуализацию";
   }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import math
 from pathlib import Path
@@ -144,6 +145,66 @@ def create_app(
             raise web.HTTPNotFound(text="ROS topic is not currently active")
         return web.json_response(preview)
 
+    async def await_ros_future(future: Any, timeout_sec: float = 6.0) -> Any:
+        """Await an rclpy future without blocking aiohttp's event loop."""
+        loop = asyncio.get_running_loop()
+        result = loop.create_future()
+
+        def completed(ros_future: Any) -> None:
+            def finish() -> None:
+                if result.done():
+                    return
+                try:
+                    result.set_result(ros_future.result())
+                except Exception as exc:  # surfaced as a JSON service error below
+                    result.set_exception(exc)
+
+            loop.call_soon_threadsafe(finish)
+
+        future.add_done_callback(completed)
+        return await asyncio.wait_for(result, timeout=timeout_sec)
+
+    async def calibration_trigger(_request: web.Request) -> web.Response:
+        future = node.calibration_trigger_future()
+        if future is None:
+            return web.json_response({"success": False, "message": "Сервис калибровки недоступен"})
+        try:
+            response = await await_ros_future(future)
+            return web.json_response({"success": bool(response.success), "message": str(response.message)})
+        except asyncio.TimeoutError:
+            return web.json_response({"success": False, "message": "Истекло время ожидания ответа автокалибровки"})
+        except Exception as exc:
+            LOG.warning("Calibration trigger service failed: %s", exc)
+            return web.json_response({"success": False, "message": "Не удалось вызвать сервис калибровки"})
+
+    async def calibration_pause(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except (json.JSONDecodeError, web.HTTPBadRequest):
+            raise web.HTTPBadRequest(text="JSON body is required")
+        if not isinstance(body, dict) or not isinstance(body.get("paused"), bool):
+            raise web.HTTPBadRequest(text="JSON field 'paused' must be a boolean")
+        paused = body["paused"]
+        future = node.calibration_pause_future(paused)
+        if future is None:
+            return web.json_response(
+                {"success": False, "paused": bool(node.snapshot().get("calibration", {}).get("paused", False)), "message": "Сервис автокалибровки недоступен"}
+            )
+        try:
+            response = await await_ros_future(future)
+            return web.json_response(
+                {"success": bool(response.success), "paused": paused if response.success else bool(node.snapshot().get("calibration", {}).get("paused", False)), "message": str(response.message)}
+            )
+        except asyncio.TimeoutError:
+            return web.json_response(
+                {"success": False, "paused": bool(node.snapshot().get("calibration", {}).get("paused", False)), "message": "Истекло время ожидания ответа автокалибровки"}
+            )
+        except Exception as exc:
+            LOG.warning("Calibration pause service failed: %s", exc)
+            return web.json_response(
+                {"success": False, "paused": bool(node.snapshot().get("calibration", {}).get("paused", False)), "message": "Не удалось вызвать сервис автокалибровки"}
+            )
+
     async def status_ws(request: web.Request) -> web.WebSocketResponse:
         socket = web.WebSocketResponse(heartbeat=10.0, max_msg_size=4096)
         await socket.prepare(request)
@@ -178,6 +239,8 @@ def create_app(
     app.router.add_get("/api/aruco_map.json", map_json)
     app.router.add_get("/api/aruco_map.svg", map_svg)
     app.router.add_post("/api/errors/{code}/dismiss", dismiss_alert)
+    app.router.add_post("/api/calibration/trigger", calibration_trigger)
+    app.router.add_post("/api/calibration/pause", calibration_pause)
     app.router.add_get("/api/topic-preview", topic_preview)
     app.router.add_get("/api/ws/status", status_ws)
     app.router.add_get("/api/ws/3d", telemetry_ws)

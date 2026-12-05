@@ -79,6 +79,19 @@ def status_payload(
         },
         "cpu": cpu,
         "topics": snapshot.get("topics", []),
+        "calibration": snapshot.get(
+            "calibration",
+            {
+                "state": "waiting_boot",
+                "paused": False,
+                "seconds_until_next": None,
+                "interval_sec": 120.0,
+                "armed": False,
+                "connected": False,
+                "last_result": "",
+                "last_completed_ts": None,
+            },
+        ),
         "critical_errors": critical_errors,
     }
 

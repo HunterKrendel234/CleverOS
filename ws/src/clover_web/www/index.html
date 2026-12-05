@@ -22,6 +22,7 @@
         <button class="nav-item" data-page="topics"><span class="nav-icon">⌘</span>Топики</button>
         <button class="nav-item" data-page="images"><span class="nav-icon">▣</span>Изображения</button>
         <button class="nav-item" data-page="visualization"><span class="nav-icon">◇</span>3D визуализация</button>
+        <button class="nav-item" data-page="calibration"><span class="nav-icon">◉</span>Калибровка</button>
         <button class="nav-item" data-page="terminal"><span class="nav-icon">›_</span>Терминал</button>
         <a class="nav-item docs-link" href="/docs/" target="_blank" rel="noopener"><span class="nav-icon">⌕</span>Документация <span class="external">↗</span></a>
       </nav>
@@ -84,6 +85,36 @@
       <section class="page" id="page-visualization">
         <div class="page-intro"><div><p class="eyebrow">LIVE TELEMETRY</p><h2>3D визуализация</h2></div><div class="legend"><span><i class="legend-drone"></i>Аппарат</span><span><i class="legend-target"></i>Цель</span><span><i class="legend-ground"></i>Проекция</span></div></div>
         <div class="panel scene-panel"><div id="scene-container"><div class="scene-loading" id="scene-message">Загрузка 3D сцены…</div></div><div class="scene-hud"><span><b id="scene-altitude">0.00 м</b><small>ВЫСОТА</small></span><span><b id="scene-speed">0.00 м/с</b><small>СКОРОСТЬ</small></span><span><b id="scene-frame">—</b><small>СИСТЕМА КООРДИНАТ</small></span></div></div>
+      </section>
+
+      <section class="page" id="page-calibration">
+        <div class="page-intro"><div><p class="eyebrow">FLIGHT CONTROLLER</p><h2>Калибровка</h2></div><span class="calibration-connection" id="calibration-fcu-badge"><i class="live-dot offline"></i>Нет связи с FCU</span></div>
+        <div class="calibration-grid">
+          <article class="panel calibration-scene-panel">
+            <div class="panel-heading"><div><span class="eyebrow">ATTITUDE REFERENCE</span><h2>Положение аппарата</h2></div><span class="badge">3D</span></div>
+            <div id="calibration-scene-container"><div class="scene-loading" id="calibration-scene-message">Загрузка модели…</div></div>
+          </article>
+          <div class="calibration-side">
+            <article class="panel calibration-card">
+              <div class="panel-heading"><div><span class="eyebrow">LIVE ATTITUDE</span><h2>Ориентация</h2></div><span class="badge" id="calibration-arm-badge">DISARMED</span></div>
+              <div class="attitude-grid">
+                <div><span>Крен (Roll)</span><strong id="calibration-roll">0.0°</strong></div>
+                <div><span>Тангаж (Pitch)</span><strong id="calibration-pitch">0.0°</strong></div>
+                <div><span>Рысканье (Yaw)</span><strong id="calibration-yaw">0.0°</strong></div>
+              </div>
+            </article>
+            <article class="panel calibration-card auto-calibration-card">
+              <div class="panel-heading"><div><span class="eyebrow">AUTOMATIC SCHEDULE</span><h2>Автокалибровка</h2></div><span class="badge" id="calibration-state-badge">Ожидание запуска</span></div>
+              <div class="calibration-countdown" id="calibration-countdown">До следующей автокалибровки: --:--</div>
+              <div class="calibration-result"><span>Последний результат</span><strong id="calibration-last-result">Пока нет данных</strong></div>
+              <div class="calibration-actions">
+                <button class="calibration-button primary" id="calibration-trigger" type="button" disabled>Провести калибровку</button>
+                <button class="calibration-button secondary" id="calibration-pause" type="button">Остановить автокалибровку</button>
+              </div>
+              <p class="calibration-feedback" id="calibration-feedback" aria-live="polite"></p>
+            </article>
+          </div>
+        </div>
       </section>
 
       <section class="page terminal-page" id="page-terminal"><div class="page-intro"><div><p class="eyebrow">REMOTE CONSOLE</p><h2>Терминал</h2></div><a class="open-stream" href="/terminal/" target="_blank" rel="noopener">Открыть отдельно ↗</a></div><div class="panel terminal-panel"><iframe src="/terminal/" title="Веб-терминал Clover" loading="lazy"></iframe></div></section>

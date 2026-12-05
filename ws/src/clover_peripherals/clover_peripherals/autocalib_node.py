@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+import json
 from typing import Any
 
 import rclpy
@@ -12,6 +13,8 @@ from clover_msgs.srv import SetLEDEffect
 from mavros_msgs.msg import State, StatusText
 from mavros_msgs.srv import CommandLong
 from rclpy.node import Node
+from std_msgs.msg import String
+from std_srvs.srv import SetBool, Trigger
 from rclpy.qos import (
     DurabilityPolicy,
     HistoryPolicy,
@@ -19,6 +22,8 @@ from rclpy.qos import (
     ReliabilityPolicy,
     qos_profile_sensor_data,
 )
+
+from .calibration_schedule import CalibrationSchedule, calibration_state
 
 
 class AutoCalibNode(Node):
@@ -73,12 +78,19 @@ class AutoCalibNode(Node):
         self._led_state_sub = self.create_subscription(LedState, "/led/state", self._on_led_state, latched)
         self._led_client = self.create_client(SetLEDEffect, "/led/set_effect")
         self._command_client = self.create_client(CommandLong, "/mavros/cmd/command")
+        self._status_pub = self.create_publisher(String, "/autocalib/status", latched)
+        self._trigger_service = self.create_service(Trigger, "/autocalib/trigger", self._on_trigger)
+        self._pause_service = self.create_service(SetBool, "/autocalib/set_paused", self._on_set_paused)
 
         self._connected = False
         self._armed = False
+        self._ever_connected = False
         self._state_received_at: float | None = None
-        self._next_check: float | None = None
+        self._schedule = CalibrationSchedule(self._initial_delay, self._interval)
         self._phase = "waiting"
+        self._manual_calibration = False
+        self._last_result = ""
+        self._last_completed_ts: float | None = None
         self._future: Any | None = None
         self._deadline = 0.0
         self._status_result: bool | None = None
@@ -88,24 +100,75 @@ class AutoCalibNode(Node):
         self._restore_led_snapshot: tuple[str, int, int, int, bool] | None = None
         self._restore_at = 0.0
         self._timer = self.create_timer(0.1, self._tick)
+        self._status_timer = self.create_timer(1.0, lambda: self._publish_status(force=True))
         self.get_logger().info("Periodic PX4 calibration ready; waiting for MAVROS FCU connection")
+        self._publish_status(force=True)
 
     def _on_state(self, message: State) -> None:
         now = time.monotonic()
-        was_connected = self._connected
+        was_connected = self._state_is_fresh(now)
+        was_raw_connected = self._connected
+        was_armed = self._armed
         self._connected = bool(message.connected)
         self._armed = bool(message.armed)
         self._state_received_at = now
         if self._connected and not was_connected:
-            self._next_check = now + self._initial_delay
+            self._ever_connected = True
+            self._schedule.connect(now)
             self.get_logger().info(
                 f"FCU connected; first disarmed calibration check in {self._initial_delay:g} seconds"
             )
-        elif not self._connected and was_connected:
-            self._next_check = None
+        elif not self._connected:
+            self._schedule.disconnect()
             if self._phase not in {"waiting", "restore_indicator", "restoring_led"}:
                 self.get_logger().warning("FCU disconnected during calibration; aborting safely")
                 self._finish(False, "FCU disconnected")
+        if was_raw_connected != self._connected or was_armed != self._armed:
+            self._publish_status(force=True)
+
+    def _on_trigger(self, _request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
+        now = time.monotonic()
+        if not self._state_is_fresh(now):
+            response.success = False
+            response.message = "Нет связи с полётным контроллером"
+        elif self._armed:
+            response.success = False
+            response.message = "Калибровка невозможна: дрон заармлен"
+        elif self._phase != "waiting":
+            response.success = False
+            response.message = "Калибровка уже выполняется"
+        elif not self._begin_calibration(now, manual=True):
+            response.success = False
+            response.message = "Не удалось запустить калибровку: сервис светодиодов или PX4 недоступен"
+        else:
+            self._schedule.manual_trigger(now)
+            response.success = True
+            response.message = "Калибровка запущена; таймер автокалибровки сброшен"
+        self._publish_status(force=True)
+        return response
+
+    def _on_set_paused(self, request: SetBool.Request, response: SetBool.Response) -> SetBool.Response:
+        now = time.monotonic()
+        if request.data:
+            self._schedule.pause(now)
+            if self._phase != "waiting":
+                self._cancel_calibration_for_pause()
+            response.success = True
+            response.message = "Автокалибровка приостановлена"
+        else:
+            self._schedule.resume(now)
+            response.success = True
+            response.message = "Автокалибровка возобновлена; таймер сброшен"
+        self._publish_status(force=True)
+        return response
+
+    def _cancel_calibration_for_pause(self) -> None:
+        self._future = None
+        self._status_result = None
+        self._manual_calibration = False
+        self._last_result = "Калибровка прервана: автокалибровка приостановлена"
+        self._restore_previous_led()
+        self._publish_status(force=True)
 
     def _on_led_state(self, message: LedState) -> None:
         self._prior_led = (
@@ -138,11 +201,11 @@ class AutoCalibNode(Node):
     def _tick(self) -> None:
         now = time.monotonic()
         if self._phase == "waiting":
-            if not self._connected or self._next_check is None or now < self._next_check:
+            if not self._schedule.due(now):
                 return
+            self._publish_status(force=True)
             # Anchor the next cycle before checking armed state, so armed cycles
             # are skipped cleanly and never cause a rapid retry or LED activity.
-            self._next_check = now + self._interval
             if not self._state_is_fresh(now):
                 self.get_logger().warning("Calibration skipped: MAVROS vehicle state is stale")
                 return
@@ -169,10 +232,15 @@ class AutoCalibNode(Node):
                     self._finish(False, "LED service is unavailable")
                 elif self._phase == "restoring_led":
                     self._phase = "waiting"
+                    self._restore_led_snapshot = None
+                    self._publish_status(force=True)
                 return
             if not self._future.done():
                 if now >= self._deadline:
-                    self._finish(False, "service call timed out")
+                    if self._phase == "restoring_led":
+                        self._restoration_failed("LED restore service call timed out")
+                    else:
+                        self._finish(False, "service call timed out")
                 return
             try:
                 response = self._future.result()
@@ -191,9 +259,14 @@ class AutoCalibNode(Node):
                 if self._phase == "restoring_led":
                     self._phase = "waiting"
                     self._future = None
+                    self._restore_led_snapshot = None
+                    self._publish_status(force=True)
                     return
             except Exception as exc:
-                self._finish(False, f"service call failed: {exc}")
+                if self._phase == "restoring_led":
+                    self._restoration_failed(f"LED restore service call failed: {exc}")
+                else:
+                    self._finish(False, f"service call failed: {exc}")
                 return
             self._future = None
             if self._phase == "starting_led":
@@ -210,21 +283,24 @@ class AutoCalibNode(Node):
         if self._phase == "restore_indicator" and now >= self._restore_at:
             self._restore_previous_led()
 
-    def _begin_calibration(self, now: float) -> None:
+    def _begin_calibration(self, now: float, *, manual: bool = False) -> bool:
         if not self._command_client.service_is_ready():
             self.get_logger().warning("Calibration skipped: /mavros/cmd/command is unavailable")
-            return
+            return False
         if not self._led_client.service_is_ready():
             self.get_logger().warning("Calibration skipped: /led/set_effect is unavailable")
-            return
+            return False
         self._commands = [(self._param2, 0.0), (0.0, self._param5)] if self._sequential else [(self._param2, self._param5)]
         self._stage = 0
         self._status_result = None
         self._restore_led_snapshot = self._prior_led
         self._future = self._set_led("blink_fast", (255, 100, 0))
         self._phase = "starting_led"
+        self._manual_calibration = manual
         self._deadline = now + 5.0
         self.get_logger().warning("Starting PX4 compass and level horizon calibration")
+        self._publish_status(force=True)
+        return True
 
     def _state_is_fresh(self, now: float) -> bool:
         return (
@@ -277,9 +353,14 @@ class AutoCalibNode(Node):
             return
         self._future = None
         self._status_result = None
+        self._manual_calibration = False
+        self._last_result = reason
+        self._last_completed_ts = time.time()
+        self._publish_status(force=True)
         self.get_logger().info(reason) if success else self.get_logger().error(reason)
         if not self._led_client.service_is_ready():
             self._phase = "waiting"
+            self._publish_status(force=True)
             return
         indicator = (0, 64, 0) if success else (255, 0, 0)
         self._future = self._set_led("fill" if success else "flash", indicator)
@@ -299,9 +380,47 @@ class AutoCalibNode(Node):
         self._future = self._set_led(effect, rgb)
         if self._future is None:
             self._phase = "waiting"
+            self._restore_led_snapshot = None
+            self._publish_status(force=True)
             return
         self._phase = "restoring_led"
         self._deadline = time.monotonic() + 5.0
+        self._publish_status(force=True)
+
+    def _restoration_failed(self, reason: str) -> None:
+        self.get_logger().warning(reason)
+        self._phase = "waiting"
+        self._future = None
+        self._restore_led_snapshot = None
+        self._publish_status(force=True)
+
+    def _public_state(self, now: float) -> str:
+        connected = self._state_is_fresh(now)
+        return calibration_state(
+            connected=connected,
+            armed=self._armed,
+            paused=self._schedule.paused,
+            calibrating=self._phase != "waiting",
+            waiting_boot=not self._ever_connected or self._schedule.startup_pending,
+        )
+
+    def _publish_status(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        connected = self._state_is_fresh(now)
+        payload = {
+            "state": self._public_state(now),
+            "paused": self._schedule.paused,
+            "seconds_until_next": self._schedule.seconds_until_next(now) if connected else None,
+            "interval_sec": self._interval,
+            "armed": self._armed,
+            "connected": connected,
+            "last_result": self._last_result,
+            "last_completed_ts": self._last_completed_ts,
+        }
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        message = String()
+        message.data = encoded
+        self._status_pub.publish(message)
 
 
 def main(args: list[str] | None = None) -> None:

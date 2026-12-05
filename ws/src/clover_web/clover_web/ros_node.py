@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import array
+import json
 import math
 import threading
 import time
@@ -23,6 +24,8 @@ from rclpy.qos import (
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.utilities import get_message
 from sensor_msgs.msg import BatteryState, Image, Range
+from std_msgs.msg import String
+from std_srvs.srv import SetBool, Trigger
 from tf2_msgs.msg import TFMessage
 
 from .critical import CriticalErrorStore, sensor_timeout_alerts
@@ -65,6 +68,16 @@ class DashboardNode(Node):
             "marker_id": -1,
             "position_in_map": None,
         }
+        self._calibration: dict[str, Any] = {
+            "state": "waiting_boot",
+            "paused": False,
+            "seconds_until_next": None,
+            "interval_sec": 120.0,
+            "armed": False,
+            "connected": False,
+            "last_result": "",
+            "last_completed_ts": None,
+        }
         self._last_camera_frame: float | None = None
         self._topics: list[dict[str, str]] = []
         self._previews: dict[str, dict[str, Any]] = {}
@@ -84,6 +97,7 @@ class DashboardNode(Node):
         )
         self.create_subscription(LedState, "/led/state", self._on_led, led_qos)
         self.create_subscription(NavTarget, "/simple_offboard/target", self._on_target, 10)
+        self.create_subscription(String, "/autocalib/status", self._on_calibration, led_qos)
         self.create_subscription(TFMessage, "/tf", self._on_tf, 100)
         self.create_subscription(
             TFMessage,
@@ -96,6 +110,8 @@ class DashboardNode(Node):
                 durability=DurabilityPolicy.TRANSIENT_LOCAL,
             ),
         )
+        self._calibration_trigger_client = self.create_client(Trigger, "/autocalib/trigger")
+        self._calibration_pause_client = self.create_client(SetBool, "/autocalib/set_paused")
         self._topic_timer = self.create_timer(1.0, self._refresh_topics)
         self._refresh_topics()
 
@@ -185,6 +201,47 @@ class DashboardNode(Node):
                 "marker_id": int(message.marker_id),
                 "position_in_map": {"x": float(point.x), "y": float(point.y), "z": float(point.z)},
             }
+
+    def _on_calibration(self, message: String) -> None:
+        try:
+            value = json.loads(message.data)
+        except (TypeError, json.JSONDecodeError):
+            self.get_logger().warning("Ignoring malformed /autocalib/status JSON")
+            return
+        if not isinstance(value, dict):
+            return
+        defaults = {
+            "state": "waiting_boot",
+            "paused": False,
+            "seconds_until_next": None,
+            "interval_sec": 120.0,
+            "armed": False,
+            "connected": False,
+            "last_result": "",
+            "last_completed_ts": None,
+        }
+        allowed_states = {"waiting_boot", "idle", "calibrating", "paused", "armed", "disconnected"}
+        parsed = {**defaults, **{key: value.get(key, default) for key, default in defaults.items()}}
+        if parsed["state"] not in allowed_states:
+            parsed["state"] = "waiting_boot"
+        parsed["paused"] = bool(parsed["paused"])
+        parsed["armed"] = bool(parsed["armed"])
+        parsed["connected"] = bool(parsed["connected"])
+        parsed["last_result"] = str(parsed["last_result"] or "")
+        with self._lock:
+            self._calibration = parsed
+
+    def calibration_trigger_future(self):
+        if not self._calibration_trigger_client.service_is_ready():
+            return None
+        return self._calibration_trigger_client.call_async(Trigger.Request())
+
+    def calibration_pause_future(self, paused: bool):
+        if not self._calibration_pause_client.service_is_ready():
+            return None
+        request = SetBool.Request()
+        request.data = bool(paused)
+        return self._calibration_pause_client.call_async(request)
 
     def _on_tf(self, message: TFMessage) -> None:
         with self._lock:
@@ -323,6 +380,7 @@ class DashboardNode(Node):
             velocity = copy.deepcopy(self._velocity)
             led = copy.deepcopy(self._led)
             target = copy.deepcopy(self._target)
+            calibration = copy.deepcopy(self._calibration)
             last_camera = self._last_camera_frame
             topics = copy.deepcopy(self._topics) if include_topics else []
             transforms = copy.deepcopy(self._transforms)
@@ -403,6 +461,7 @@ class DashboardNode(Node):
             "velocity": velocity_data,
             "led": led,
             "target": target,
+            "calibration": calibration,
             "camera_age_sec": camera_age,
             "topics": topics,
             "persistent_errors": persistent,

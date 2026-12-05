@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
-from clover_web.backend import build_status_payload, critical_alerts
+from aiohttp.test_utils import TestClient, TestServer
+
+from clover_web.backend import build_status_payload, create_app, critical_alerts
 from clover_web.critical import (
     CriticalErrorStore,
     hardware_alert,
@@ -116,6 +120,16 @@ class PayloadTests(unittest.TestCase):
             {
                 "timestamp": 123.0,
                 "fcu": {"connected": True, "armed": False},
+                "calibration": {
+                    "state": "idle",
+                    "paused": False,
+                    "seconds_until_next": 87,
+                    "interval_sec": 120,
+                    "armed": False,
+                    "connected": True,
+                    "last_result": "Калибровка выполнена",
+                    "last_completed_ts": 123.0,
+                },
                 "battery": {"available": True, "percentage": 0.82, "voltage": 15.4},
                 "rangefinder": {"enabled": True, "valid": True, "range_m": 1.236},
                 "topics": [{"name": "/mavros/state", "type": "mavros_msgs/msg/State"}],
@@ -132,6 +146,7 @@ class PayloadTests(unittest.TestCase):
         self.assertTrue(payload["fcu"]["connected"])
         self.assertEqual(payload["aruco_map"]["marker_count"], 4)
         self.assertEqual(payload["critical_errors"][0]["code"], "camera_lost")
+        self.assertEqual(payload["calibration"]["seconds_until_next"], 87)
 
     def test_3d_payload_uses_range_then_pose_altitude_and_formats_speed(self) -> None:
         snapshot = {
@@ -159,6 +174,108 @@ class TransformTests(unittest.TestCase):
         self.assertEqual(point, (3.0, 2.0, 0.5))
         inverse = transforms.transform_point("aruco_map", "map", point)
         self.assertEqual(inverse, (1.0, 3.0, 0.0))
+
+
+class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.node = _FakeDashboardNode()
+        app = create_app(
+            self.node,
+            {},
+            {"enabled": False, "filename": "", "markers": []},
+            cpu_metrics=_FakeReader({"temperature_c": 50.0, "load_pct": 10.0}),
+            wifi_reader=_FakeReader({"mode": "ap", "clients": []}),
+        )
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+
+    async def test_status_route_includes_calibration_snapshot(self) -> None:
+        response = await self.client.get("/api/status")
+        self.assertEqual(response.status, 200)
+        payload = await response.json()
+        self.assertEqual(payload["calibration"]["state"], "idle")
+        self.assertEqual(payload["calibration"]["seconds_until_next"], 42)
+
+    async def test_status_websocket_includes_calibration_snapshot(self) -> None:
+        socket = await self.client.ws_connect("/api/ws/status")
+        payload = await socket.receive_json(timeout=2.0)
+        self.assertEqual(payload["calibration"]["state"], "idle")
+        self.assertTrue(payload["calibration"]["connected"])
+        await socket.close()
+
+    async def test_trigger_route_returns_ros_service_result(self) -> None:
+        response = await self.client.post("/api/calibration/trigger")
+        self.assertEqual(response.status, 200)
+        payload = await response.json()
+        self.assertEqual(payload, {"success": True, "message": "Калибровка запущена"})
+        self.assertTrue(self.node.trigger_called)
+
+    async def test_pause_route_passes_requested_value_and_returns_state(self) -> None:
+        response = await self.client.post("/api/calibration/pause", json={"paused": True})
+        self.assertEqual(response.status, 200)
+        payload = await response.json()
+        self.assertEqual(payload, {"success": True, "paused": True, "message": "Автокалибровка приостановлена"})
+        self.assertEqual(self.node.pause_value, True)
+
+    async def test_pause_route_rejects_non_boolean_body(self) -> None:
+        response = await self.client.post("/api/calibration/pause", json={"paused": "yes"})
+        self.assertEqual(response.status, 400)
+
+
+class _FakeReader:
+    def __init__(self, value: dict) -> None:
+        self.value = value
+
+    def snapshot(self) -> dict:
+        return self.value
+
+
+class _FakeDashboardNode:
+    def __init__(self) -> None:
+        self.trigger_called = False
+        self.pause_value: bool | None = None
+
+    def snapshot(self, *, include_topics: bool = True) -> dict:
+        return {
+            "timestamp": 1.0,
+            "fcu": {"connected": True, "armed": False},
+            "battery": {"available": False},
+            "rangefinder": {"enabled": False, "valid": False, "range_m": None},
+            "calibration": {
+                "state": "idle",
+                "paused": False,
+                "seconds_until_next": 42,
+                "interval_sec": 120,
+                "armed": False,
+                "connected": True,
+                "last_result": "",
+                "last_completed_ts": None,
+            },
+            "topics": [],
+            "persistent_errors": [],
+            "transient_errors": [],
+        }
+
+    def calibration_trigger_future(self):
+        self.trigger_called = True
+        future = asyncio.get_running_loop().create_future()
+        future.set_result(SimpleNamespace(success=True, message="Калибровка запущена"))
+        return future
+
+    def calibration_pause_future(self, paused: bool):
+        self.pause_value = paused
+        future = asyncio.get_running_loop().create_future()
+        future.set_result(SimpleNamespace(success=True, message="Автокалибровка приостановлена"))
+        return future
+
+    def dismiss_error(self, _code: str) -> bool:
+        return False
+
+    def topic_preview(self, _name: str):
+        return None
 
 
 if __name__ == "__main__":

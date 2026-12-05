@@ -6,3 +6,27 @@
 .topic-row-wrap .topic-row{border-bottom:0}
 .topic-preview{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;padding:12px;border:1px solid #283746;border-radius:7px;background:#0d141c;color:#b9ccdb;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
 .topic-preview[hidden]{display:none}
+.calibration-connection{display:inline-flex;align-items:center;gap:9px;padding:8px 11px;border:1px solid #2a3848;border-radius:20px;background:#131c27;color:#aab8c8;font-size:11px}
+.calibration-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(320px,.85fr);gap:14px;align-items:stretch}
+.calibration-scene-panel{padding:16px;min-height:570px;background:radial-gradient(ellipse at 50% 45%,#1b2938,#101720 72%)}
+#calibration-scene-container{height:510px;position:relative;background:radial-gradient(ellipse at center,#182330 0,transparent 68%);border-radius:8px;overflow:hidden}
+#calibration-scene-container canvas{display:block;width:100%;height:100%}
+.calibration-side{display:flex;flex-direction:column;gap:14px;min-width:0}
+.calibration-card{padding:17px}
+.attitude-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.attitude-grid>div{min-width:0;padding:13px 10px;border:1px solid #293747;border-radius:8px;background:#101720}
+.attitude-grid span,.calibration-result span{display:block;color:#8492a5;font-size:9px;line-height:1.4}
+.attitude-grid strong{display:block;margin-top:8px;color:#e3edf6;font-size:20px;font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.badge.armed{background:#49232b;color:#ffadb2}.badge.working{background:#4b341d;color:#ffd095}
+.calibration-countdown{padding:14px 12px;border:1px solid #2c414a;border-radius:8px;background:#101a20;color:#aaf0dc;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.calibration-result{margin-top:14px;padding:12px;border-bottom:1px solid #263242}
+.calibration-result strong{display:block;margin-top:5px;color:#dce7f1;font-size:11px;line-height:1.5;overflow-wrap:anywhere;font-weight:500}
+.calibration-actions{display:grid;gap:8px;margin-top:15px}
+.calibration-button{min-height:40px;padding:10px 12px;border:1px solid #314151;border-radius:7px;color:#dce8f1;background:#182330;font-family:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .16s,border-color .16s,opacity .16s}
+.calibration-button.primary{border-color:#34766c;background:#1a403b;color:#b6f7e4}
+.calibration-button:hover:not(:disabled){border-color:#64cbbb;background:#214a45}
+.calibration-button:disabled{opacity:.42;cursor:not-allowed}
+.calibration-feedback{min-height:16px;margin:10px 1px 0;color:#91cdbd;font-size:10px;line-height:1.5}
+.calibration-feedback.error{color:#ff979d}
+@media(max-width:1100px){.calibration-grid{grid-template-columns:1fr}.calibration-scene-panel{min-height:450px}#calibration-scene-container{height:390px}}
+@media(max-width:760px){.calibration-grid{gap:10px}.calibration-scene-panel{padding:12px;min-height:365px}#calibration-scene-container{height:310px}.calibration-card{padding:13px}.attitude-grid{gap:5px}.attitude-grid>div{padding:10px 7px}.attitude-grid strong{font-size:16px}.calibration-connection{font-size:9px;padding:7px 8px}}

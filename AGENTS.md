@@ -61,9 +61,10 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
   2. `Топики` (Topics)
   3. `Изображения` (Images)
   4. `3D визуализация` (3D Visualization)
-  5. `Терминал` (Terminal — embedded `ttyd` iframe)
+  5. `Калибровка` (Calibration — live attitude, autocalibration status, and controls)
+  6. `Терминал` (Terminal — embedded `ttyd` iframe)
   - *Visual separator / positioned slightly lower in sidebar:*
-  6. `Документация` (Documentation — opens local static GitBook copied/built directly from `reference/clover/docs` and served locally at `/docs/`).
+  7. `Документация` (Documentation — opens local static GitBook copied/built directly from `reference/clover/docs` and served locally at `/docs/`).
 - **Tab: Обзор (Overview):**
   - **Top selector bar (3 switches):** `main` (`/main_camera/image_raw`), `HD` (`/main_camera/image_raw_throttled`), `aruco detect debug` (`/aruco_detect/debug`).
   - **Main workspace (2 columns, right of sidebar):**
@@ -103,6 +104,12 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
     - Directly underneath the drone on the map plane (`Z = 0`): render an **orange dot** at `(drone.x, drone.y, 0)` (optionally linked to the drone with a faint vertical dashed altitude line).
     - When the drone is moving (horizontal speed > `0.05 м/с`, computed from `/mavros/local_position/velocity_local` transformed to `aruco_map` or smoothed TF velocity): draw a **velocity vector arrow** originating from the orange ground dot along the movement direction `(vx, vy)`, proportional in length to speed, with a live floating label showing the speed in **`0.00 м/с`** (e.g., `0.85 м/с`).
 
+- **Tab: Калибровка (Calibration):**
+  - Show a lightweight Three.js viewport with only the quadcopter, its body X/Y/Z axes, and a subtle level horizon reference ring. Keep the renderer stopped while another dashboard tab is active. Rotate the model smoothly from live roll, pitch, and yaw on `/api/ws/3d`.
+  - Show roll, pitch, and yaw in degrees to one decimal place, the FCU connection badge, and the `ARMED` / `DISARMED` state.
+  - Show the automatic calibration state and `MM:SS` countdown; display pause, active calibration, and armed states explicitly. Include the last result and buttons to start a calibration or pause/resume automatic calibration.
+  - The UI calls `POST /api/calibration/trigger` and `POST /api/calibration/pause`. The backend subscribes to `/autocalib/status` and includes its parsed object in `/api/ws/status`.
+
 ### 3.4. Auto-Calibration Service (`clover-autocalib.service`)
 - Systemd service triggered after `clover.service` is active.
 - **Workflow:**
@@ -115,6 +122,10 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
      - Monitor `/mavros/statustext/recv` for calibration completion or failure, with the configured timeout.
   5. When calibration finishes, fails, or times out, stop orange blinking and restore the normal LED state (soft green on success, brief red flash on error, then the prior/idle state).
 - After startup, calibration runs periodically every **120 seconds** while the vehicle is disarmed and the FCU remains connected.
+- Publish `/autocalib/status` (`std_msgs/msg/String`) immediately on state changes and at 1 Hz with JSON fields `state`, `paused`, `seconds_until_next`, `interval_sec`, `armed`, `connected`, `last_result`, and `last_completed_ts`. Public states are `waiting_boot`, `idle`, `calibrating`, `paused`, `armed`, and `disconnected`.
+- Provide `/autocalib/trigger` (`std_srvs/srv/Trigger`) for an immediate compass plus level horizon calibration when connected and disarmed; reject requests while armed, disconnected, or already calibrating. A manual run restarts the 120-second periodic countdown.
+- Provide `/autocalib/set_paused` (`std_srvs/srv/SetBool`) to pause or resume automatic runs. Pausing freezes the schedule and restores the previous LED state if a calibration is active; resuming starts a fresh 120-second countdown.
+- The dashboard exposes these services through `POST /api/calibration/trigger` and `POST /api/calibration/pause`.
 
 ## 4. Automated GitHub Actions Image Builder
 Create `.github/workflows/build-image.yml` and modular scripts under `image_builder/`:
