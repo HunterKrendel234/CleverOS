@@ -175,7 +175,7 @@ private:
     }
     geometry_msgs::msg::PoseStamped zero;
     zero.header.frame_id = local_frame_id_;
-    zero.header.stamp = current.to_msg();
+    zero.header.stamp = current;
     zero.pose.orientation.w = 1.0;
     publisher_->publish(zero);
   }

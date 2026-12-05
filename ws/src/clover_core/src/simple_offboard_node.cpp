@@ -718,7 +718,7 @@ private:
 
     if (static_command && single_frame && same_yaw_frame) {
       target_tf_.header.frame_id = setpoint_position_.header.frame_id;
-      target_tf_.header.stamp = stamp.to_msg();
+      target_tf_.header.stamp = stamp;
       target_tf_.transform.translation.x = setpoint_position_.point.x;
       target_tf_.transform.translation.y = setpoint_position_.point.y;
       target_tf_.transform.translation.z = setpoint_position_.point.z;
@@ -736,13 +736,13 @@ private:
     if (setpoint_type_ == NONE) {
       return;
     }
-    position_raw_msg_.header.stamp = stamp.to_msg();
+    position_raw_msg_.header.stamp = stamp;
 
     if (setpoint_type_ == NAVIGATE || setpoint_type_ == NAVIGATE_GLOBAL ||
       setpoint_type_ == POSITION)
     {
-      setpoint_position_.header.stamp = stamp.to_msg();
-      setpoint_altitude_.header.stamp = stamp.to_msg();
+      setpoint_position_.header.stamp = stamp;
+      setpoint_altitude_.header.stamp = stamp;
       try {
         auto xy = tf_buffer_.transform(setpoint_position_, local_frame_, 50ms);
         setpoint_pose_local_.header = xy.header;
@@ -764,7 +764,7 @@ private:
     if (yaw_type_ == YAW_ANGLE) {
       try {
         QuaternionStamped quaternion;
-        quaternion.header.stamp = stamp.to_msg();
+        quaternion.header.stamp = stamp;
         quaternion.header.frame_id = yaw_frame_id_;
         tf2::Quaternion q;
         q.setRPY(0.0, 0.0, setpoint_yaw_);
@@ -789,7 +789,7 @@ private:
         std::min((stamp - rclcpp::Time(nav_start_.header.stamp,
         get_clock()->get_clock_type())).seconds() / route_time, 1.0);
       if (wait_armed_) {
-        nav_start_.header.stamp = stamp.to_msg();
+        nav_start_.header.stamp = stamp;
         passed = 0.0;
       }
       position_msg_.pose.position.x = start.x +
@@ -817,7 +817,7 @@ private:
     if (setpoint_type_ == POSITION || setpoint_type_ == NAVIGATE ||
       setpoint_type_ == NAVIGATE_GLOBAL)
     {
-      position_msg_.header.stamp = stamp.to_msg();
+      position_msg_.header.stamp = stamp;
       if (yaw_type_ == YAW_ANGLE || yaw_type_ == TOWARDS) {
         position_pub_->publish(position_msg_);
       } else {
@@ -850,7 +850,7 @@ private:
     }
 
     if (setpoint_type_ == VELOCITY) {
-      setpoint_velocity_.header.stamp = stamp.to_msg();
+      setpoint_velocity_.header.stamp = stamp;
       try {
         setpoint_velocity_local_ = tf_buffer_.transform(setpoint_velocity_, local_frame_, 50ms);
       } catch (const tf2::TransformException & error) {
@@ -871,21 +871,21 @@ private:
 
     if (setpoint_type_ == ATTITUDE) {
       PoseStamped attitude;
-      attitude.header.stamp = stamp.to_msg();
+      attitude.header.stamp = stamp;
       attitude.header.frame_id = local_frame_;
       tf2::Quaternion q;
       q.setRPY(setpoint_roll_, setpoint_pitch_, yaw_local_);
       attitude.pose.orientation = tf2::toMsg(q);
       attitude_pub_->publish(attitude);
       mavros_msgs::msg::Thrust thrust;
-      thrust.header.stamp = stamp.to_msg();
+      thrust.header.stamp = stamp;
       thrust.thrust = setpoint_thrust_;
       thrust_pub_->publish(thrust);
     }
 
     if (setpoint_type_ == RATES) {
       mavros_msgs::msg::AttitudeTarget attitude;
-      attitude.header.stamp = stamp.to_msg();
+      attitude.header.stamp = stamp;
       attitude.header.frame_id = fcu_frame_;
       attitude.type_mask = mavros_msgs::msg::AttitudeTarget::IGNORE_ATTITUDE;
       attitude.body_rate = setpoint_rates_;
@@ -970,7 +970,7 @@ private:
     target.position_in_map.z = NAN;
     PointStamped horizontal_target = setpoint_position_;
     PointStamped altitude_target = setpoint_altitude_;
-    const auto stamp = now().to_msg();
+    const auto stamp = now();
     horizontal_target.header.stamp = stamp;
     altitude_target.header.stamp = stamp;
     if (horizontal_target.header.frame_id.empty()) horizontal_target.header.frame_id = local_frame_;
@@ -1101,7 +1101,7 @@ private:
 
       if (request_type == NAVIGATE_GLOBAL) {
         auto pose_local = global_to_local(latitude, longitude);
-        pose_local.header.stamp = stamp.to_msg();
+        pose_local.header.stamp = stamp;
         const auto xy_in_request_frame = tf_buffer_.transform(pose_local, frame_id);
         x = static_cast<float>(xy_in_request_frame.pose.position.x);
         y = static_cast<float>(xy_in_request_frame.pose.position.y);
@@ -1143,7 +1143,7 @@ private:
       {
         PointStamped desired;
         desired.header.frame_id = frame_id;
-        desired.header.stamp = stamp.to_msg();
+        desired.header.stamp = stamp;
         desired.point.x = safe(x);
         desired.point.y = safe(y);
         desired.point.z = safe(z);
@@ -1167,7 +1167,7 @@ private:
       if (request_type == VELOCITY) {
         Vector3Stamped desired;
         desired.header.frame_id = frame_id;
-        desired.header.stamp = stamp.to_msg();
+        desired.header.stamp = stamp;
         desired.vector.x = safe(vx);
         desired.vector.y = safe(vy);
         desired.vector.z = safe(vz);
@@ -1190,7 +1190,7 @@ private:
           yaw_type_ = YAW_ANGLE;
           QuaternionStamped desired;
           desired.header.frame_id = frame_id;
-          desired.header.stamp = stamp.to_msg();
+          desired.header.stamp = stamp;
           tf2::Quaternion q;
           q.setRPY(0.0, 0.0, yaw);
           desired.quaternion = tf2::toMsg(q);
