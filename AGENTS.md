@@ -1,0 +1,153 @@
+# Clover 4 ROS 2 (RPi 4B 2GB) — Architecture & Engineering Specification
+
+## 1. Project Goal & Hardware Constraints
+We are building a clean, production-ready ROS 2 replacement for the CopterExpress Clover 4 v0.25 image.
+- **Target Hardware:** Raspberry Pi 4 Model B (**2 GB RAM**), Pi Camera (CSI), PX4 Flight Controller (UART `/dev/ttyAMA0` @ 921600), VL53L1X I2C rangefinder, WS281x LED strip.
+- **Target OS & Stack:** Ubuntu Server 24.04 LTS (arm64, headless), ROS 2 Jazzy Jalisco, Python 3.12, C++20, `rmw_cyclonedds_cpp`.
+- **Reference Codebase:** Original Clover 0.25 source code is located in `reference/clover/` (read-only). Use it as the source of truth for flight math, TF frames, PX4 OFFBOARD timing, service/topic contracts, and GitBook docs. Do NOT blindly port ROS 1 boilerplate; write idiomatic ROS 2 code.
+- **Strict RAM Budget (2 GB Total):**
+  - Target total RAM usage with full Clover stack + Web UI running: < 850 MB.
+  - No desktop environment, no `snapd`, no `ModemManager`, no heavy Node/React runtimes, and no heavy `rosbridge_server` on the Pi.
+  - Configure `systemd-zram-generator` (50% RAM, zstd) in the image.
+  - All high-rate CV/camera nodes MUST run as **C++ Composable Nodes** (`rclcpp_components` in a single `component_container_mt` with `use_intra_process_comms: true`) to ensure zero-copy image passing and low RAM/CPU overhead.
+  - Use `rclcpp::SensorDataQoS()` (BEST_EFFORT) for all MAVROS sensor topics and camera streams.
+
+## 2. Backward Compatibility with Clover 0.25
+User-facing API must remain compatible with Clover 0.25 flight scripts (adapted to ROS 2 interfaces):
+- **Core flight node (`simple_offboard`, C++):**
+  - Port exact math, TF2 transforms (`map` -> `aruco_map` -> `odom` -> `base_link` -> `main_camera_optical`, `body`, `navigate_target`, `terrain`), `NaN` argument handling, and PX4 OFFBOARD setpoint streaming from `reference/clover/clover/src/simple_offboard.cpp`.
+  - Services: `get_telemetry`, `navigate`, `navigate_global`, `set_position`, `set_velocity`, `set_attitude`, `set_rates`, `land`, `release`.
+  - **Telemetry extension for 3D UI:** Publish active navigation target on `/simple_offboard/target` (`clover_msgs/msg/NavTarget`: `bool active`, `string frame_id`, `int32 marker_id` [`-1` if not targeting a specific `aruco_<id>` frame], `geometry_msgs/Point position_in_map`) whenever `navigate` / `set_position` is active, and set `active: false` on `land` / `release` / disarm.
+- **Vision nodes (C++ Composable Nodes, OpenCV 4.x modern API):**
+  - `aruco_detect` & `aruco_map` (ported from `reference/clover/aruco_pose`, updated to modern `cv::aruco::ArucoDetector` / `cv::aruco::Board` API).
+  - `optical_flow` & `vpe_publisher` (ported from `reference/clover/clover/src/`).
+- **Peripherals (clean ROS 2 rewrite, Python 3.12):**
+  - `vl53l1x` publishing `sensor_msgs/msg/Range` on `/rangefinder/range`.
+  - `led` (WS281x) providing `/led/set_effect` (`fill`, `blink`, `blink_fast`, `fade`, `wipe`, `flash`, `rainbow`, `rainbow_fill`).
+    - **Required LED state topic:** `led_node` MUST publish its current active color and effect on `/led/state` (`clover_msgs/msg/LedState`: `string effect`, `uint8 r`, `uint8 g`, `uint8 b`, `bool active`) using `TransientLocal` QoS (on every change + 2 Hz heartbeat) so the Web 3D viewer always reflects the live LED color.
+  - `selfcheck.py` adapted for ROS 2 Jazzy.
+
+## 3. Custom Improvements & Features
+
+### 3.1. Camera Pipeline & 720p Throttled Topic
+- Capture from CSI camera using `camera_ros` (libcamera) at **1280x720**.
+- Inside the C++ composable container, implement a zero-copy splitter/throttler node (`camera_splitter_node`):
+  - `/main_camera/image_raw` + scaled `/main_camera/camera_info`: fast downscaled stream (default 320x240 @ 30 FPS, configurable in launch YAML) for `aruco_detect` and `optical_flow` to keep CPU load low on RPi 4B.
+  - `/main_camera/image_raw_throttled`: **1280x720 (720p) throttled to 5 FPS** (full HD slow stream, not downscaled).
+  - `/aruco_detect/debug`: debug overlay image when ArUco is active.
+  - `/optical_flow/debug`: optical flow debug image.
+
+### 3.2. Single `.ini` Wi-Fi Manager
+- Configuration file on FAT32 boot partition: `/boot/firmware/clover-wifi.ini` (symlinked to `/etc/clover/wifi.ini`) so users can edit Wi-Fi directly from any PC via SD card.
+- Format:
+  ```ini
+  [wifi]
+  ssid=
+  psk=
+  ```
+- Implement a systemd service `clover-wifi.service` (using NetworkManager/`nmcli`) running on boot:
+  - If `ssid` is empty: configure **Access Point (Hotspot) mode** with SSID `clover-XXXX` (last 4 hex chars of Pi serial/MAC), password `cloverwifi`, static IP `192.168.11.1/24` with DHCP.
+  - If `ssid` and `psk` are filled: connect in **Client (STA) mode** to that network (if connection fails after 30s, fall back to AP mode so the user is never locked out).
+
+### 3.3. Web Dashboard (Port 80)
+- **Tech Stack:** Ultra-lightweight and **100% offline-capable** (zero external CDN links, since the Pi often runs in Hotspot AP mode without internet):
+  - Static HTML5/CSS3/Vanilla JS + locally bundled `three.min.js` & `OrbitControls.js` served by `nginx`.
+  - Lightweight Python 3.12 (`aiohttp` + `rclpy`) daemon (`clover_web_backend`) serving REST APIs, a 2 Hz status WebSocket (`/api/ws/status`), and a smooth 15–20 Hz 3D telemetry WebSocket (`/api/ws/3d`).
+  - `web_video_server` (C++, port 8080, proxied under `/stream/`).
+  - `ttyd` (lightweight C web terminal, proxied under `/terminal/`).
+- **UI Design:** Clean, modern, dark-themed minimalist dashboard.
+- **Left Sidebar Navigation:**
+  1. `Обзор` (Overview)
+  2. `Топики` (Topics)
+  3. `Изображения` (Images)
+  4. `3D визуализация` (3D Visualization)
+  5. `Терминал` (Terminal — embedded `ttyd` iframe)
+  - *Visual separator / positioned slightly lower in sidebar:*
+  6. `Документация` (Documentation — opens local static GitBook copied/built directly from `reference/clover/docs` and served locally at `/docs/`).
+- **Tab: Обзор (Overview):**
+  - **Top selector bar (3 switches):** `main` (`/main_camera/image_raw`), `HD` (`/main_camera/image_raw_throttled`), `aruco detect debug` (`/aruco_detect/debug`).
+  - **Main workspace (2 columns, right of sidebar):**
+    - *Left column:* Live MJPEG video stream of the selected topic + button directly below the stream: **"Открыть в отдельном окне"** (opens raw stream URL in a new tab).
+    - *Right column:* If `aruco_detect` / `aruco_map` is disabled -> clean empty space. If enabled -> displays the visual preview image of the currently active ArUco map (auto-rendered SVG from the active map `.txt` file via `/api/aruco_map.svg`).
+  - **Bottom Status Bar (pinned across bottom of Overview):**
+    - **Wi-Fi:** Current mode (`Раздача` or `Клиент`). In AP mode -> displays IP addresses of all currently connected client devices (read from `iw` / DHCP leases). In Client mode -> displays the connected Wi-Fi SSID.
+    - **ArUco карта:** Status (`Вкл`/`Выкл`), active map filename (e.g., `map.txt`), marker size & key map parameters, and total number of markers.
+    - **Батарея:** Battery percentage & voltage from `/mavros/battery`.
+    - **Дальномер:** Laser rangefinder distance formatted strictly as `0.00 м` from `/rangefinder/range`.
+    - **Raspberry Pi:** CPU temperature (`°C`) and CPU load (`%`).
+- **Tab: Топики (Topics):**
+  - Lists active ROS 2 topics with message types and expandable live message preview.
+  - Checkbox at the top: **"Скрыть MAVLink топики"** — **checked by default**, hiding `/mavros/*` topics.
+- **Tab: Изображения (Images):**
+  - **4 stream switches:** `main`, `HD` (720p throttled), `aruco detect debug`, `optical flow` (`/optical_flow/debug`).
+  - Large stream viewport + button directly below: **"Открыть в новой вкладке"**.
+- **Tab: 3D визуализация (3D Visualization — Three.js, offline bundled):**
+  - Interactive 3D scene with smooth orbit/pan/zoom camera controls and a subtle ground grid.
+  - **ArUco Map in 3D World:** When `aruco_detect` / `aruco_map` is enabled, fetch the parsed active map JSON (`/api/aruco_map.json`) and render every marker at its exact `(x, y, z, yaw, pitch, roll)` pose and physical `length` as a **crisp wireframe square** (lines) with its **numeric marker ID label** (crisp canvas sprite/text) displayed on/at the marker.
+  - **Coordinate Axes (3 direction branches — X Red, Y Green, Z Blue):**
+    - Render a 3-axis triad at the **world origin** (`0, 0, 0` of `aruco_map` / `map`).
+    - Render a 3-axis triad attached directly to the **drone body**, rotating with the drone.
+  - **Drone Model & Pose:**
+    - Render a clean lightweight quadcopter mesh positioned relative to the ArUco map (`x, y` from `aruco_map` -> `base_link` TF or `/mavros/local_position/pose`).
+    - **Orientation (Roll, Pitch, Yaw):** Driven by the flight controller orientation topic (`/mavros/local_position/pose` or `/mavros/imu/data`, aligned to the map frame).
+    - **Altitude (`Z`):** Driven by the laser rangefinder topic (`/rangefinder/range`, with safe fallback to pose `Z` only when rangefinder data is missing/invalid).
+  - **LED Halo Ring Under the Drone:**
+    - Render a **thin circular ring** (subtle lightweight stroke/torus) horizontally just beneath the drone frame, following its position and tilt.
+    - Dynamically color the ring using the live RGB values from `/led/state` (including blinking/effect updates when active; dim neutral gray when LEDs are off).
+  - **Target Marker & Target Coordinate Highlighting:**
+    - Consumes `/simple_offboard/target` (and `navigate_target` TF fallback).
+    - If targeting an ArUco marker (matching `marker_id` or target coordinate coinciding with a map marker): highlight that marker's wireframe square with a **bright red outline** (красная обводка метки).
+    - If targeting a coordinate in the `aruco_map` world: render a **bright red target dot/marker** at the target `(x, y, z)` coordinates (and a subtle vertical drop line to the map plane for depth perception).
+  - **Ground Projection & Velocity Vector:**
+    - Directly underneath the drone on the map plane (`Z = 0`): render an **orange dot** at `(drone.x, drone.y, 0)` (optionally linked to the drone with a faint vertical dashed altitude line).
+    - When the drone is moving (horizontal speed > `0.05 м/с`, computed from `/mavros/local_position/velocity_local` transformed to `aruco_map` or smoothed TF velocity): draw a **velocity vector arrow** originating from the orange ground dot along the movement direction `(vx, vy)`, proportional in length to speed, with a live floating label showing the speed in **`0.00 м/с`** (e.g., `0.85 м/с`).
+
+### 3.4. Auto-Calibration Service (`clover-autocalib.service`)
+- Systemd service triggered after `clover.service` is active.
+- **Workflow:**
+  1. Wait **30 seconds** after core ROS 2 + MAVROS nodes have started and MAVROS reports `connected == true`.
+  2. Safety guard: verify drone is **disarmed** (`armed == false`). If armed, abort calibration and log warning.
+  3. Immediately set LED strip to fast orange blinking via `/led/set_effect` (`effect: "blink_fast"`, `r: 255, g: 100, b: 0`).
+  4. Trigger PX4 fast gyroscope and quick compass calibration via `/mavros/cmd/command` (`MAV_CMD_PREFLIGHT_CALIBRATION`, command ID 241):
+     - Make calibration parameters configurable in `/etc/clover/autocalib.yaml` (default: `param1: 1.0` for gyro, `param2: 2.0` for PX4 quick mag/compass calibration, `timeout_sec: 45`).
+     - Monitor MAVROS `/mavros/statustext/recv` for calibration completion or failure messages.
+  5. When calibration finishes (or on timeout/failure), stop orange blinking and restore idle LED state (soft green on success, brief red flash on error, then normal mode).
+
+## 4. Automated GitHub Actions Image Builder
+Create `.github/workflows/build-image.yml` and modular scripts under `image_builder/`:
+- **Trigger:** `workflow_dispatch` (manual run with input `release_tag`, e.g., `v1.0.0-ros2`) and `push` on tags `v*`.
+- **Pipeline (produces a single ready-to-flash `.img.xz`):**
+  1. Download official Ubuntu Server 24.04 LTS arm64 Raspberry Pi preinstalled image.
+  2. Expand image partition, mount loop device + `/boot/firmware`, set up ARM64 chroot (`qemu-user-static` on `ubuntu-latest`, or run natively on `ubuntu-24.04-arm`).
+  3. Apply Raspberry Pi `config.txt` / `cmdline.txt` (enable UART0 for PX4, disable serial console on AMA0, enable I2C, SPI, CSI camera).
+  4. Strip bloat (`snapd`, `ModemManager`, etc.) and configure `systemd-zram-generator`.
+  5. Install ROS 2 Jazzy base, `mavros` + GeographicLib datasets, `camera_ros`, `web_video_server`, `rmw-cyclonedds-cpp`, `nginx`, `ttyd`, `network-manager`, Python 3.12 dependencies.
+  6. Copy our ROS 2 workspace (`/home/clover/clover_ws`), install `rosdep` deps, build with `colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release`, clean `build/` and `log/` artifacts to save space.
+  7. Install web dashboard (with bundled offline Three.js), copy/build local GitBook docs from `reference/clover/docs`, install `/boot/firmware/clover-wifi.ini`, systemd units (`clover-wifi.service`, `clover.service`, `clover-web.service`, `clover-autocalib.service`), and user `clover` (password `clover`, passwordless sudo, groups `dialout,i2c,spi,gpio,video`).
+  8. Clean apt caches, shrink `.img` with `pishrink.sh`, compress with `xz -T0 -6`, generate `.sha256`.
+  9. Automatically create/update a **GitHub Release** with the single `.img.xz` and `.sha256` file attached.
+
+## 5. Repository Structure
+```text
+.
+├── AGENTS.md
+├── reference/clover/          # Read-only Clover 0.25 reference
+├── ws/src/
+│   ├── clover_msgs/           # All .msg and .srv interfaces (incl. LedState, NavTarget)
+│   ├── clover_core/           # simple_offboard, optical_flow, vpe_publisher, camera_splitter (C++ composable)
+│   ├── aruco_pose/            # aruco_detect, aruco_map (C++ composable, OpenCV 4.x)
+│   ├── clover_peripherals/    # vl53l1x, ws281x led (+ /led/state), selfcheck, autocalib node (Python 3.12)
+│   ├── clover_bringup/        # ROS 2 launch files, CycloneDDS config, default params, aruco maps
+│   └── clover_web/            # Static Web UI (offline Three.js) + lightweight Python backend
+├── system/                    # systemd units, nginx config, wifi manager script, config.txt
+├── image_builder/             # Modular chroot build scripts for RPi 4B image
+└── .github/workflows/
+    ├── ci-build-ws.yml        # Fast ROS 2 workspace CI build
+    └── build-image.yml        # One-click GitHub Actions Release image builder
+```
+
+## 6. Coding Rules
+- Always verify C++ compilation with `colcon build` and Python syntax/tests before marking a task complete.
+- Never use external CDN URLs in the Web UI; bundle all JS/CSS assets locally for offline AP operation.
+- Never leave placeholder stubs or `TODO`s in critical flight, Wi-Fi, 3D visualization, or image-builder scripts.
+- Keep launch files cleanly parameterized so ArUco, optical flow, LEDs, rangefinder, and web services can be toggled in one config file (`clover_bringup/config/clover.yaml`).

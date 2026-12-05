@@ -1,0 +1,19 @@
+# Референс Clover 0.25 (только локально для Codex)
+reference/
+
+# Локальные настройки Codex и артефакты сборки
+.codex/
+ws/build/
+ws/install/
+ws/log/
+
+# Образы SD-карт
+*.img
+*.img.xz
+*.img.zip
+*.sha256
+
+# Python / IDE
+__pycache__/
+*.pyc
+.venv/

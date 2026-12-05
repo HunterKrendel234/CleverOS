@@ -1,0 +1,28 @@
+# Shared runtime switches for the full CloverOS launch. Components for later
+# stages consume these same flags as their packages are added.
+features:
+  camera: true
+  aruco: true
+  optical_flow: true
+  leds: true
+  rangefinder: true
+  web: true
+
+camera_ros:
+  role: video
+  width: 1280
+  height: 720
+  format: BGR888
+  frame_id: main_camera_optical
+  FrameDurationLimits: [33333, 33333]
+
+camera_splitter:
+  input_image_topic: /main_camera/image_raw_original
+  input_camera_info_topic: /main_camera/camera_info_original
+  output_image_topic: /main_camera/image_raw
+  output_camera_info_topic: /main_camera/camera_info
+  throttled_image_topic: /main_camera/image_raw_throttled
+  output_width: 320
+  output_height: 240
+  output_fps: 30.0
+  throttled_fps: 5.0

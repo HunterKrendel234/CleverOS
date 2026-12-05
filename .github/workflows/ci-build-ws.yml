@@ -1,0 +1,56 @@
+name: ROS 2 Jazzy workspace
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container:
+      image: ros:jazzy-ros-base
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools and dependencies
+        shell: bash
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            libopencv-dev \
+            python3-colcon-common-extensions \
+            python3-rosdep
+          if [[ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]]; then
+            rosdep init
+          fi
+          rosdep update --rosdistro jazzy
+          rosdep install --from-paths ws/src --ignore-src --rosdistro jazzy -y
+
+      - name: Build workspace
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build \
+            --base-paths ws/src \
+            --build-base ws/build \
+            --install-base ws/install \
+            --log-base ws/log \
+            --event-handlers console_direct+
+
+      - name: Run package tests
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source ws/install/setup.bash
+          colcon test \
+            --base-paths ws/src \
+            --build-base ws/build \
+            --install-base ws/install \
+            --log-base ws/log \
+            --event-handlers console_direct+
+          colcon test-result --test-result-base ws/build --verbose

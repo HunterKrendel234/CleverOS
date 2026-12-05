@@ -1,0 +1,202 @@
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include <cv_bridge/cv_bridge.h>
+#include <opencv2/imgproc.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/region_of_interest.hpp>
+#include <std_msgs/msg/header.hpp>
+
+namespace clover_core
+{
+
+class CameraSplitterNode final : public rclcpp::Node
+{
+public:
+  explicit CameraSplitterNode(const rclcpp::NodeOptions & options)
+  : Node("camera_splitter_node", options)
+  {
+    const auto input_image_topic = declare_parameter<std::string>(
+      "input_image_topic", "/main_camera/image_raw_original");
+    const auto input_camera_info_topic = declare_parameter<std::string>(
+      "input_camera_info_topic", "/main_camera/camera_info_original");
+    const auto output_image_topic = declare_parameter<std::string>(
+      "output_image_topic", "/main_camera/image_raw");
+    const auto output_camera_info_topic = declare_parameter<std::string>(
+      "output_camera_info_topic", "/main_camera/camera_info");
+    const auto throttled_image_topic = declare_parameter<std::string>(
+      "throttled_image_topic", "/main_camera/image_raw_throttled");
+    output_width_ = declare_parameter<int>("output_width", 320);
+    output_height_ = declare_parameter<int>("output_height", 240);
+    output_fps_ = declare_parameter<double>("output_fps", 30.0);
+    throttled_fps_ = declare_parameter<double>("throttled_fps", 5.0);
+
+    if (output_width_ <= 0 || output_height_ <= 0) {
+      throw std::invalid_argument("output_width and output_height must be positive");
+    }
+    if (!std::isfinite(output_fps_) || output_fps_ <= 0.0 ||
+      !std::isfinite(throttled_fps_) || throttled_fps_ <= 0.0)
+    {
+      throw std::invalid_argument("output_fps and throttled_fps must be finite and positive");
+    }
+
+    const auto qos = rclcpp::SensorDataQoS();
+    image_publisher_ = create_publisher<sensor_msgs::msg::Image>(output_image_topic, qos);
+    camera_info_publisher_ = create_publisher<sensor_msgs::msg::CameraInfo>(
+      output_camera_info_topic, qos);
+    throttled_publisher_ = create_publisher<sensor_msgs::msg::Image>(
+      throttled_image_topic, qos);
+
+    camera_info_subscription_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+      input_camera_info_topic, qos,
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
+        std::lock_guard<std::mutex> lock(camera_info_mutex_);
+        latest_camera_info_ = std::move(message);
+      });
+    image_subscription_ = create_subscription<sensor_msgs::msg::Image>(
+      input_image_topic, qos,
+      [this](sensor_msgs::msg::Image::UniquePtr message) {
+        handle_image(std::move(message));
+      });
+
+    RCLCPP_INFO(
+      get_logger(), "Splitting camera stream to %dx%d at up to %.1f FPS and %.1f FPS HD",
+      output_width_, output_height_, output_fps_, throttled_fps_);
+  }
+
+private:
+  using SteadyClock = std::chrono::steady_clock;
+
+  static void scale_roi(sensor_msgs::msg::RegionOfInterest & roi, double scale_x, double scale_y)
+  {
+    roi.x_offset = static_cast<std::uint32_t>(std::lround(roi.x_offset * scale_x));
+    roi.y_offset = static_cast<std::uint32_t>(std::lround(roi.y_offset * scale_y));
+    roi.width = static_cast<std::uint32_t>(std::lround(roi.width * scale_x));
+    roi.height = static_cast<std::uint32_t>(std::lround(roi.height * scale_y));
+  }
+
+  sensor_msgs::msg::CameraInfo::UniquePtr scaled_camera_info(
+    const sensor_msgs::msg::CameraInfo & source,
+    const std_msgs::msg::Header & header,
+    double scale_x,
+    double scale_y) const
+  {
+    auto scaled = std::make_unique<sensor_msgs::msg::CameraInfo>(source);
+    scaled->header = header;
+    scaled->width = static_cast<std::uint32_t>(output_width_);
+    scaled->height = static_cast<std::uint32_t>(output_height_);
+    scaled->k[0] *= scale_x;
+    scaled->k[2] *= scale_x;
+    scaled->k[4] *= scale_y;
+    scaled->k[5] *= scale_y;
+    scaled->p[0] *= scale_x;
+    scaled->p[2] *= scale_x;
+    scaled->p[3] *= scale_x;
+    scaled->p[5] *= scale_y;
+    scaled->p[6] *= scale_y;
+    scaled->p[7] *= scale_y;
+    scale_roi(scaled->roi, scale_x, scale_y);
+    return scaled;
+  }
+
+  void publish_hd_frame(
+    sensor_msgs::msg::Image::UniquePtr & message,
+    bool publish_hd,
+    SteadyClock::time_point now)
+  {
+    if (publish_hd && message) {
+      throttled_publisher_->publish(std::move(message));
+      has_published_hd_ = true;
+      last_hd_publish_ = now;
+    }
+  }
+
+  void handle_image(sensor_msgs::msg::Image::UniquePtr message)
+  {
+    if (!message || message->width == 0U || message->height == 0U) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Ignoring an empty camera frame");
+      return;
+    }
+
+    const auto now = SteadyClock::now();
+    const bool publish_fast = !has_published_fast_ ||
+      std::chrono::duration<double>(now - last_fast_publish_).count() >= 1.0 / output_fps_;
+    const bool publish_hd = !has_published_hd_ ||
+      std::chrono::duration<double>(now - last_hd_publish_).count() >= 1.0 / throttled_fps_;
+
+    if (publish_fast) {
+      try {
+        // The input remains owned by this callback while cv_bridge reads its pixel buffer.
+        const auto borrowed_image = std::shared_ptr<const sensor_msgs::msg::Image>(
+          message.get(), [](const sensor_msgs::msg::Image *) {});
+        const auto cv_image = cv_bridge::toCvShare(borrowed_image, message->encoding);
+        cv::Mat resized;
+        const auto interpolation = output_width_ <= static_cast<int>(message->width) &&
+          output_height_ <= static_cast<int>(message->height) ? cv::INTER_AREA : cv::INTER_LINEAR;
+        cv::resize(
+          cv_image->image, resized, cv::Size(output_width_, output_height_), 0.0, 0.0,
+          interpolation);
+
+        auto scaled_message = cv_bridge::CvImage(
+          message->header, message->encoding, std::move(resized)).toImageMsg();
+        image_publisher_->publish(
+          std::make_unique<sensor_msgs::msg::Image>(std::move(*scaled_message)));
+        has_published_fast_ = true;
+        last_fast_publish_ = now;
+
+        sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info;
+        {
+          std::lock_guard<std::mutex> lock(camera_info_mutex_);
+          camera_info = latest_camera_info_;
+        }
+        if (camera_info) {
+          const double scale_x = static_cast<double>(output_width_) / message->width;
+          const double scale_y = static_cast<double>(output_height_) / message->height;
+          camera_info_publisher_->publish(
+            scaled_camera_info(*camera_info, message->header, scale_x, scale_y));
+        }
+      } catch (const cv_bridge::Exception & error) {
+        RCLCPP_ERROR_THROTTLE(
+          get_logger(), *get_clock(), 5000, "Could not convert camera frame: %s", error.what());
+        publish_hd_frame(message, publish_hd, now);
+        return;
+      } catch (const cv::Exception & error) {
+        RCLCPP_ERROR_THROTTLE(
+          get_logger(), *get_clock(), 5000, "Could not resize camera frame: %s", error.what());
+        publish_hd_frame(message, publish_hd, now);
+        return;
+      }
+    }
+
+    publish_hd_frame(message, publish_hd, now);
+  }
+
+  int output_width_;
+  int output_height_;
+  double output_fps_;
+  double throttled_fps_;
+  bool has_published_fast_{false};
+  bool has_published_hd_{false};
+  SteadyClock::time_point last_fast_publish_{};
+  SteadyClock::time_point last_hd_publish_{};
+  std::mutex camera_info_mutex_;
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr latest_camera_info_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr image_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr throttled_publisher_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_subscription_;
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_subscription_;
+};
+
+}  // namespace clover_core
+
+RCLCPP_COMPONENTS_REGISTER_NODE(clover_core::CameraSplitterNode)
