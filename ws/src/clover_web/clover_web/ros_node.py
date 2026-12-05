@@ -13,6 +13,7 @@ from typing import Any
 from clover_msgs.msg import LedState, NavTarget
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from mavros_msgs.msg import State, StatusText
+from rcl_interfaces.msg import Log as RosLog
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -242,6 +243,13 @@ class DashboardNode(Node):
         request = SetBool.Request()
         request.data = bool(paused)
         return self._calibration_pause_client.call_async(request)
+
+    def create_rosout_subscription(self, callback):
+        """Create a temporary /rosout reader for an attached Logs client."""
+        return self.create_subscription(RosLog, "/rosout", callback, 100)
+
+    def destroy_rosout_subscription(self, subscription) -> None:
+        self.destroy_subscription(subscription)
 
     def _on_tf(self, message: TFMessage) -> None:
         with self._lock:

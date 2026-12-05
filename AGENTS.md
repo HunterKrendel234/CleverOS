@@ -63,8 +63,9 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
   4. `3D визуализация` (3D Visualization)
   5. `Калибровка` (Calibration — live attitude, autocalibration status, and controls)
   6. `Терминал` (Terminal — embedded `ttyd` iframe)
-  - *Visual separator / positioned slightly lower in sidebar:*
+  - *Lower sidebar section, below the main navigation:*
   7. `Документация` (Documentation — opens local static GitBook copied/built directly from `reference/clover/docs` and served locally at `/docs/`).
+  8. `Логи` (Logs — on-demand system and ROS log viewer).
 - **Tab: Обзор (Overview):**
   - **Top selector bar (3 switches):** `main` (`/main_camera/image_raw`), `HD` (`/main_camera/image_raw_throttled`), `aruco detect debug` (`/aruco_detect/debug`).
   - **Main workspace (2 columns, right of sidebar):**
@@ -109,6 +110,11 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
   - Show roll, pitch, and yaw in degrees to one decimal place, the FCU connection badge, and the `ARMED` / `DISARMED` state.
   - Show the automatic calibration state and `MM:SS` countdown; display pause, active calibration, and armed states explicitly. Include the last result and buttons to start a calibration or pause/resume automatic calibration.
   - The UI calls `POST /api/calibration/trigger` and `POST /api/calibration/pause`. The backend subscribes to `/autocalib/status` and includes its parsed object in `/api/ws/status`.
+- **Tab: Логи (Logs):**
+  - Place this tab directly below `Документация` in the lower sidebar section.
+  - Provide sources `all`, `clover`, `rosout`, `autocalib`, `wifi`, `web`, `show`, and `system` through `/api/ws/logs?source=<name>`. Systemd sources use an allowlisted `journalctl` command; `rosout` uses a temporary `/rosout` subscription.
+  - Start log readers only while a Logs WebSocket client is connected. Stop the journal subprocess or destroy the ROS subscription immediately when the client disconnects, changes source, pauses, or navigates away.
+  - Provide `/api/logs/download?source=<name>&lines=2000` as a plain text snapshot. The offline UI includes severity and text filters, autoscroll, pause, clear, download, and a client-side ring buffer capped at 2000 rows.
 
 ### 3.4. Auto-Calibration Service (`clover-autocalib.service`)
 - Systemd service triggered after `clover.service` is active.
@@ -137,7 +143,7 @@ Create `.github/workflows/build-image.yml` and modular scripts under `image_buil
   4. Strip bloat (`snapd`, `ModemManager`, etc.) and configure `systemd-zram-generator`.
   5. Install ROS 2 Jazzy base, `mavros` + GeographicLib datasets, `camera_ros`, `web_video_server`, `rmw-cyclonedds-cpp`, `nginx`, `ttyd`, `network-manager`, `python3-aiohttp`, `python3-yaml`, and other Python 3.12 dependencies.
   6. Copy our ROS 2 workspace (`/home/clover/clover_ws`), install `rosdep` deps, build with `colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release`, clean `build/` and `log/` artifacts to save space.
-  7. Install web dashboard (with bundled offline Three.js), copy/build local GitBook docs from `reference/clover/docs`, install `/boot/firmware/clover-wifi.ini`, systemd units (`clover-wifi.service`, `clover.service`, `clover-web-backend.service`, `clover-web.service`, `clover-autocalib.service`), and user `clover` (password `clover`, passwordless sudo, groups `dialout,i2c,spi,gpio,video`).
+  7. Install web dashboard (with bundled offline Three.js), copy/build local GitBook docs from `reference/clover/docs`, install `/boot/firmware/clover-wifi.ini`, systemd units (`clover-wifi.service`, `clover.service`, `clover-web-backend.service`, `clover-web.service`, `clover-autocalib.service`), and user `clover` (password `clover`, passwordless sudo, groups `dialout,i2c,spi,gpio,video,systemd-journal,adm` so the dashboard can read system journals).
   8. Clean apt caches, shrink `.img` with `pishrink.sh`, compress with `xz -T0 -6`, generate `.sha256`.
   9. Automatically create/update a **GitHub Release** with the single `.img.xz` and `.sha256` file attached.
 

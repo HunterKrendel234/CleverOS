@@ -25,6 +25,7 @@
         <button class="nav-item" data-page="calibration"><span class="nav-icon">◉</span>Калибровка</button>
         <button class="nav-item" data-page="terminal"><span class="nav-icon">›_</span>Терминал</button>
         <a class="nav-item docs-link" href="/docs/" target="_blank" rel="noopener"><span class="nav-icon">⌕</span>Документация <span class="external">↗</span></a>
+        <button class="nav-item logs-link" data-page="logs"><span class="nav-icon">▤</span>Логи</button>
       </nav>
       <div class="sidebar-bottom"><span class="live-dot" id="backend-dot"></span><span id="backend-label">Подключение к ROS 2</span></div>
     </aside>
@@ -118,6 +119,43 @@
       </section>
 
       <section class="page terminal-page" id="page-terminal"><div class="page-intro"><div><p class="eyebrow">REMOTE CONSOLE</p><h2>Терминал</h2></div><a class="open-stream" href="/terminal/" target="_blank" rel="noopener">Открыть отдельно ↗</a></div><div class="panel terminal-panel"><iframe src="/terminal/" title="Веб-терминал Clover" loading="lazy"></iframe></div></section>
+
+      <section class="page" id="page-logs">
+        <div class="page-intro"><div><p class="eyebrow">ON-DEMAND SYSTEM OUTPUT</p><h2>Логи</h2></div><span class="log-connection" id="logs-connection"><i class="live-dot offline"></i>Не подключено</span></div>
+        <article class="panel logs-panel">
+          <div class="logs-toolbar">
+            <label class="log-select-label">Источник
+              <select id="log-source">
+                <option value="all">Все сервисы Clover</option>
+                <option value="clover">clover (ROS 2)</option>
+                <option value="rosout">ROS /rosout</option>
+                <option value="autocalib">Автокалибровка</option>
+                <option value="wifi">Wi-Fi</option>
+                <option value="web">Веб-сервер</option>
+                <option value="show">Clover Show</option>
+                <option value="system">Ядро / Система</option>
+              </select>
+            </label>
+            <label class="log-select-label">Уровень
+              <select id="log-level">
+                <option value="ALL">Все</option>
+                <option value="INFO">INFO</option>
+                <option value="WARN">WARN</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+            </label>
+            <label class="log-search-label"><span>Поиск</span><input id="log-search" type="search" placeholder="Фильтр по тексту…" autocomplete="off"></label>
+            <label class="log-autoscroll"><input id="log-autoscroll" type="checkbox" checked>Автопрокрутка</label>
+            <div class="log-actions">
+              <button class="log-button" id="logs-pause" type="button">Пауза</button>
+              <button class="log-button" id="logs-clear" type="button">Очистить</button>
+              <button class="log-button download" id="logs-download" type="button">Скачать .txt</button>
+            </div>
+          </div>
+          <div class="log-viewer" id="log-viewer" role="log" aria-live="off" aria-label="Поток системных логов"><div class="log-placeholder">Выберите источник — поток запускается только при открытой вкладке «Логи».</div></div>
+          <div class="logs-footer"><span id="logs-count">0 строк</span><span>Буфер браузера ограничен 2000 строками</span></div>
+        </article>
+      </section>
       <footer class="main-footer"><span>CloverOS · локальная панель управления</span><span>ROS 2 Jazzy</span></footer>
     </main>
   </div>

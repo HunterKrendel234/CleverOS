@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -224,6 +225,23 @@ class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/api/calibration/pause", json={"paused": "yes"})
         self.assertEqual(response.status, 400)
 
+    async def test_logs_download_returns_plain_text_snapshot(self) -> None:
+        process = _FakeJournalProcess(
+            b'{"PRIORITY":"3","_SYSTEMD_UNIT":"clover.service","MESSAGE":"Preflight failed","__REALTIME_TIMESTAMP":"123"}\n'
+        )
+        with patch("clover_web.backend.asyncio.create_subprocess_exec", new_callable=AsyncMock) as create_process:
+            create_process.return_value = process
+            response = await self.client.get("/api/logs/download?source=clover&lines=20")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.content_type, "text/plain")
+        self.assertIn("attachment; filename=\"clover-logs-clover.txt\"", response.headers["Content-Disposition"])
+        self.assertEqual(await response.text(), "123 [ERROR] [clover.service] Preflight failed\n")
+        self.assertEqual(create_process.await_args.args[:5], ("journalctl", "-n", "20", "--no-pager", "-o"))
+
+    async def test_logs_download_rejects_unknown_source(self) -> None:
+        response = await self.client.get("/api/logs/download?source=journal-injection")
+        self.assertEqual(response.status, 400)
+
 
 class _FakeReader:
     def __init__(self, value: dict) -> None:
@@ -276,6 +294,15 @@ class _FakeDashboardNode:
 
     def topic_preview(self, _name: str):
         return None
+
+
+class _FakeJournalProcess:
+    def __init__(self, stdout: bytes) -> None:
+        self._stdout = stdout
+        self.returncode = 0
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        return self._stdout, b""
 
 
 if __name__ == "__main__":

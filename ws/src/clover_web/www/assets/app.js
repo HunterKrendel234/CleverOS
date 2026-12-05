@@ -10,7 +10,7 @@
   };
   const streamUrl = (topic) => `/stream/stream?topic=${encodeURIComponent(topic)}&type=mjpeg`;
   const byId = (id) => document.getElementById(id);
-  const state = { status: null, telemetry: null, topicTimer: null, topicSignature: null, three: null, calibrationThree: null, mapMarkers: [] };
+  const state = { status: null, telemetry: null, topicTimer: null, topicSignature: null, three: null, calibrationThree: null, mapMarkers: [], logs: { socket: null, paused: false, records: [], reconnectTimer: null } };
   const statusBar = document.querySelector(".status-bar");
   if (statusBar && window.ResizeObserver) {
     new ResizeObserver((entries) => {
@@ -22,7 +22,7 @@
   function navigate(page) {
     document.querySelectorAll(".nav-item[data-page]").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
     document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `page-${page}`));
-    const titles = { overview: "Обзор", topics: "Топики", images: "Изображения", visualization: "3D визуализация", calibration: "Калибровка", terminal: "Терминал" };
+    const titles = { overview: "Обзор", topics: "Топики", images: "Изображения", visualization: "3D визуализация", calibration: "Калибровка", terminal: "Терминал", logs: "Логи" };
     byId("page-title").textContent = titles[page] || "CloverOS";
     if (page === "images") {
       const selected = document.querySelector('[data-stream-group="images"] .stream-tab.active');
@@ -34,6 +34,8 @@
     }
     if (page === "visualization") requestAnimationFrame(resizeScene);
     if (page === "calibration") requestAnimationFrame(resizeCalibrationScene);
+    if (page === "logs") startLogsStream();
+    else stopLogsStream();
   }
 
   document.querySelectorAll(".nav-item[data-page]").forEach((item) => item.addEventListener("click", () => navigate(item.dataset.page)));
@@ -327,6 +329,160 @@
   connectSocket("/api/ws/status", renderStatus);
   connectSocket("/api/ws/3d", updateScene);
   window.setInterval(() => { byId("clock").textContent = new Date().toLocaleTimeString("ru-RU", { hour12: false }); }, 1000);
+
+  function setLogsConnection(connected, label) {
+    const status = byId("logs-connection");
+    const dot = status.querySelector(".live-dot");
+    dot.className = `live-dot ${connected ? "online" : "offline"}`;
+    status.lastChild.textContent = label;
+  }
+
+  function closeLogsSocket() {
+    if (state.logs.reconnectTimer) clearTimeout(state.logs.reconnectTimer);
+    state.logs.reconnectTimer = null;
+    const socket = state.logs.socket;
+    state.logs.socket = null;
+    if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "Logs view stopped");
+  }
+
+  function stopLogsStream() {
+    closeLogsSocket();
+    if (!state.logs.paused) setLogsConnection(false, "Не подключено");
+  }
+
+  function startLogsStream() {
+    if (state.logs.paused || state.logs.socket || !byId("page-logs").classList.contains("active")) return;
+    const source = byId("log-source").value;
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    const socket = new WebSocket(`${scheme}://${location.host}/api/ws/logs?source=${encodeURIComponent(source)}`);
+    state.logs.socket = socket;
+    setLogsConnection(false, "Подключение…");
+    socket.addEventListener("open", () => {
+      if (state.logs.socket !== socket) return;
+      setLogsConnection(true, "Поток активен");
+      if (!state.logs.records.length) renderLogs();
+    });
+    socket.addEventListener("message", (event) => {
+      try { appendLogRecord(JSON.parse(event.data)); }
+      catch (_error) { appendLogRecord({ severity: "ERROR", name: "WebSocket", message: "Получена некорректная запись лога" }); }
+    });
+    socket.addEventListener("close", () => {
+      if (state.logs.socket !== socket) return;
+      state.logs.socket = null;
+      if (state.logs.paused || !byId("page-logs").classList.contains("active")) {
+        setLogsConnection(false, state.logs.paused ? "Пауза" : "Не подключено");
+        return;
+      }
+      setLogsConnection(false, "Переподключение…");
+      state.logs.reconnectTimer = window.setTimeout(startLogsStream, 1500);
+    });
+    socket.addEventListener("error", () => socket.close());
+  }
+
+  function logPassesFilters(record) {
+    const selected = byId("log-level").value;
+    const order = { DEBUG: 10, INFO: 20, WARN: 30, ERROR: 40, FATAL: 50 };
+    const severity = String(record.severity || "INFO").toUpperCase();
+    if (selected !== "ALL" && (order[severity] || 20) < order[selected]) return false;
+    const query = byId("log-search").value.trim().toLocaleLowerCase();
+    if (!query) return true;
+    return `${record.timestamp || ""} ${record.severity || ""} ${record.name || ""} ${record.unit || ""} ${record.message || ""}`
+      .toLocaleLowerCase().includes(query);
+  }
+
+  function makeLogElement(record) {
+    const severity = String(record.severity || "INFO").toUpperCase();
+    const row = document.createElement("div");
+    row.className = `log-line severity-${severity.toLowerCase()}`;
+    const parts = [];
+    if (record.timestamp) parts.push(String(record.timestamp));
+    parts.push(`[${severity}]`);
+    const name = record.name || record.unit || record.source;
+    if (name) parts.push(`[${name}]`);
+    parts.push(String(record.message || ""));
+    row.textContent = parts.join(" ");
+    return row;
+  }
+
+  function appendLogRecord(record) {
+    if (!record || typeof record !== "object") return;
+    if (state.logs.records.length >= 2000) {
+      const removed = state.logs.records.shift();
+      removed?._element?.remove();
+    }
+    state.logs.records.push(record);
+    const viewer = byId("log-viewer");
+    if (viewer.querySelector(".log-placeholder")) viewer.replaceChildren();
+    if (logPassesFilters(record)) {
+      record._element = makeLogElement(record);
+      viewer.append(record._element);
+      if (byId("log-autoscroll").checked) viewer.scrollTop = viewer.scrollHeight;
+    }
+    byId("logs-count").textContent = `${state.logs.records.length} строк`;
+  }
+
+  function renderLogs() {
+    const viewer = byId("log-viewer");
+    viewer.replaceChildren();
+    let visible = 0;
+    for (const record of state.logs.records) {
+      record._element = null;
+      if (!logPassesFilters(record)) continue;
+      record._element = makeLogElement(record);
+      viewer.append(record._element);
+      visible += 1;
+    }
+    if (!visible) {
+      const empty = document.createElement("div");
+      empty.className = "log-placeholder";
+      if (state.logs.records.length) empty.textContent = "Нет строк, подходящих под фильтр";
+      else if (state.logs.paused) empty.textContent = "Поток приостановлен. Нажмите «Продолжить», чтобы снова подключиться.";
+      else if (state.logs.socket?.readyState === WebSocket.OPEN) empty.textContent = "Ожидание новых записей…";
+      else empty.textContent = "Выберите источник — поток запускается только при открытой вкладке «Логи».";
+      viewer.append(empty);
+    }
+    if (byId("log-autoscroll").checked) viewer.scrollTop = viewer.scrollHeight;
+    byId("logs-count").textContent = `${state.logs.records.length} строк`;
+  }
+
+  byId("log-source").addEventListener("change", () => {
+    state.logs.records = [];
+    renderLogs();
+    closeLogsSocket();
+    if (!state.logs.paused && byId("page-logs").classList.contains("active")) startLogsStream();
+  });
+  byId("log-level").addEventListener("change", renderLogs);
+  byId("log-search").addEventListener("input", renderLogs);
+  byId("logs-clear").addEventListener("click", () => { state.logs.records = []; renderLogs(); });
+  byId("logs-pause").addEventListener("click", () => {
+    state.logs.paused = !state.logs.paused;
+    byId("logs-pause").textContent = state.logs.paused ? "Продолжить" : "Пауза";
+    if (state.logs.paused) {
+      closeLogsSocket();
+      setLogsConnection(false, "Пауза");
+      renderLogs();
+    } else startLogsStream();
+  });
+  byId("logs-download").addEventListener("click", async () => {
+    const source = byId("log-source").value;
+    const button = byId("logs-download");
+    button.disabled = true;
+    try {
+      const response = await fetch(`/api/logs/download?source=${encodeURIComponent(source)}&lines=2000`);
+      if (!response.ok) throw new Error("download failed");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `clover-logs-${source}.txt`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (_error) {
+      setLogsConnection(false, "Ошибка скачивания");
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   function makeTextSprite(text, color = "#e8eef5") {
     const canvas = document.createElement("canvas");

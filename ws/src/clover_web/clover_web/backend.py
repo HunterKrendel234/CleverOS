@@ -11,12 +11,19 @@ from pathlib import Path
 import threading
 from typing import Any
 
-from aiohttp import web
+from aiohttp import WSMsgType, web
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 import yaml
 
 from .critical import hardware_alert
+from .logs import (
+    build_journal_command,
+    format_rosout_record,
+    parse_journal_line,
+    render_log_text,
+    validate_log_source,
+)
 from .map_data import load_map_info, render_map_svg
 from .ros_node import DashboardNode
 from .system_info import CpuMetrics, WifiStatusReader
@@ -94,6 +101,72 @@ def build_status_payload(
     )
 
 
+async def stop_process(process: asyncio.subprocess.Process | None) -> None:
+    """Stop a live log follower promptly, escalating only if it ignores TERM."""
+    if process is None or process.returncode is not None:
+        return
+    try:
+        process.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(process.wait(), timeout=1.0)
+    except asyncio.TimeoutError:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            return
+        await process.wait()
+
+
+async def journal_snapshot(source: str, lines: int) -> list[dict[str, Any]]:
+    """Run a bounded one-shot journal query and normalize its records."""
+    process: asyncio.subprocess.Process | None = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *build_journal_command(source, lines=lines, follow=False),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=15.0)
+        return [
+            parse_journal_line(line.decode("utf-8", errors="replace"), source=source)
+            for line in stdout.splitlines()
+        ]
+    finally:
+        await stop_process(process)
+
+
+async def collect_rosout_snapshot(node: DashboardNode, *, duration_sec: float) -> list[dict[str, Any]]:
+    """Collect a short, request-scoped /rosout snapshot with no background reader."""
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=2048)
+
+    def enqueue(record: dict[str, Any]) -> None:
+        if queue.full():
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            queue.put_nowait(record)
+        except asyncio.QueueFull:
+            pass
+
+    def on_log(message: Any) -> None:
+        loop.call_soon_threadsafe(enqueue, format_rosout_record(message))
+
+    subscription = node.create_rosout_subscription(on_log)
+    try:
+        await asyncio.sleep(max(0.1, min(3.0, duration_sec)))
+    finally:
+        node.destroy_rosout_subscription(subscription)
+    records: list[dict[str, Any]] = []
+    while not queue.empty():
+        records.append(queue.get_nowait())
+    return records
+
+
 def create_app(
     node: DashboardNode,
     config: dict[str, Any],
@@ -144,6 +217,136 @@ def create_app(
         if preview is None:
             raise web.HTTPNotFound(text="ROS topic is not currently active")
         return web.json_response(preview)
+
+    async def stream_journal(socket: web.WebSocketResponse, source: str) -> None:
+        process: asyncio.subprocess.Process | None = None
+        line_task: asyncio.Task[bytes] | None = None
+        receive_task: asyncio.Task[Any] | None = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *build_journal_command(source, lines=200, follow=True),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            assert process.stdout is not None
+            line_task = asyncio.create_task(process.stdout.readline())
+            receive_task = asyncio.create_task(socket.receive())
+            while not socket.closed:
+                done, _pending = await asyncio.wait(
+                    (line_task, receive_task), return_when=asyncio.FIRST_COMPLETED
+                )
+                if receive_task in done:
+                    message = receive_task.result()
+                    if message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR):
+                        break
+                    receive_task = asyncio.create_task(socket.receive())
+                if line_task in done:
+                    chunk = line_task.result()
+                    if not chunk:
+                        break
+                    record = parse_journal_line(chunk.decode("utf-8", errors="replace"), source=source)
+                    await socket.send_json(record)
+                    line_task = asyncio.create_task(process.stdout.readline())
+        except OSError as exc:
+            if not socket.closed:
+                await socket.send_json(
+                    {"source": source, "severity": "ERROR", "name": "journalctl", "message": str(exc)}
+                )
+        finally:
+            pending_tasks = [
+                task for task in (line_task, receive_task) if task is not None and not task.done()
+            ]
+            for task in pending_tasks:
+                task.cancel()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await stop_process(process)
+
+    async def stream_rosout(socket: web.WebSocketResponse) -> None:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+
+        def enqueue(record: dict[str, Any]) -> None:
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                queue.put_nowait(record)
+            except asyncio.QueueFull:
+                pass
+
+        def on_log(message: Any) -> None:
+            record = format_rosout_record(message)
+            loop.call_soon_threadsafe(enqueue, record)
+
+        subscription = node.create_rosout_subscription(on_log)
+        receive_task: asyncio.Task[Any] | None = asyncio.create_task(socket.receive())
+        record_task: asyncio.Task[dict[str, Any]] | None = asyncio.create_task(queue.get())
+        try:
+            while not socket.closed:
+                done, _pending = await asyncio.wait(
+                    (receive_task, record_task), return_when=asyncio.FIRST_COMPLETED
+                )
+                if receive_task in done:
+                    message = receive_task.result()
+                    if message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR):
+                        break
+                    receive_task = asyncio.create_task(socket.receive())
+                if record_task in done:
+                    await socket.send_json(record_task.result())
+                    record_task = asyncio.create_task(queue.get())
+        finally:
+            pending_tasks = [
+                task for task in (receive_task, record_task) if task is not None and not task.done()
+            ]
+            for task in pending_tasks:
+                task.cancel()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            node.destroy_rosout_subscription(subscription)
+
+    async def logs_ws(request: web.Request) -> web.WebSocketResponse:
+        try:
+            source = validate_log_source(request.query.get("source", "all"))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        socket = web.WebSocketResponse(heartbeat=20.0, max_msg_size=4096)
+        await socket.prepare(request)
+        if source == "rosout":
+            await stream_rosout(socket)
+        else:
+            await stream_journal(socket, source)
+        if not socket.closed:
+            await socket.close()
+        return socket
+
+    async def logs_download(request: web.Request) -> web.Response:
+        try:
+            source = validate_log_source(request.query.get("source", "all"))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        try:
+            lines = int(request.query.get("lines", "2000"))
+        except ValueError:
+            raise web.HTTPBadRequest(text="lines must be an integer")
+        if not 1 <= lines <= 10_000:
+            raise web.HTTPBadRequest(text="lines must be between 1 and 10000")
+        try:
+            if source == "rosout":
+                records = await collect_rosout_snapshot(node, duration_sec=0.75)
+                records = records[-lines:]
+            else:
+                records = await journal_snapshot(source, lines)
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise web.HTTPServiceUnavailable(text=f"Unable to read journal logs: {exc}")
+        return web.Response(
+            text=render_log_text(records),
+            content_type="text/plain",
+            charset="utf-8",
+            headers={"Content-Disposition": f'attachment; filename="clover-logs-{source}.txt"'},
+        )
 
     async def await_ros_future(future: Any, timeout_sec: float = 6.0) -> Any:
         """Await an rclpy future without blocking aiohttp's event loop."""
@@ -241,6 +444,8 @@ def create_app(
     app.router.add_post("/api/errors/{code}/dismiss", dismiss_alert)
     app.router.add_post("/api/calibration/trigger", calibration_trigger)
     app.router.add_post("/api/calibration/pause", calibration_pause)
+    app.router.add_get("/api/ws/logs", logs_ws)
+    app.router.add_get("/api/logs/download", logs_download)
     app.router.add_get("/api/topic-preview", topic_preview)
     app.router.add_get("/api/ws/status", status_ws)
     app.router.add_get("/api/ws/3d", telemetry_ws)
