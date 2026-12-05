@@ -32,25 +32,17 @@ jobs:
           rosdep install --from-paths ws/src --ignore-src --rosdistro jazzy -y
 
       - name: Build workspace
+        working-directory: ws
         shell: bash
         run: |
           source /opt/ros/jazzy/setup.bash
-          colcon build \
-            --base-paths ws/src \
-            --build-base ws/build \
-            --install-base ws/install \
-            --log-base ws/log \
-            --event-handlers console_direct+
+          colcon build --event-handlers console_direct+
 
       - name: Run package tests
+        working-directory: ws
         shell: bash
         run: |
           source /opt/ros/jazzy/setup.bash
-          source ws/install/setup.bash
-          colcon test \
-            --base-paths ws/src \
-            --build-base ws/build \
-            --install-base ws/install \
-            --log-base ws/log \
-            --event-handlers console_direct+
-          colcon test-result --test-result-base ws/build --verbose
+          source install/setup.bash
+          colcon test --event-handlers console_direct+
+          colcon test-result --verbose
