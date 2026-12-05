@@ -1,2 +1,5 @@
-# Install on the Raspberry Pi image; package APIs are imported lazily by the nodes.
+# Hardware-only Python dependencies. Stage 7 should install these in the arm64
+# image build; ROS/CI builds do not need GPIO, I2C, or sensor libraries.
+rpi_ws281x
 VL53L1X
+smbus2

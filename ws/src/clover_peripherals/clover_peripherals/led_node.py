@@ -106,7 +106,15 @@ class LedNode(Node):
     def _initialize_strip(self) -> None:
         try:
             import rpi_ws281x
+        except ImportError as exc:
+            self._hardware_enabled = False
+            self.get_logger().warning(
+                "Optional rpi_ws281x library is unavailable; using software-only LED state. "
+                f"Install ws/src/clover_peripherals/requirements-hardware.txt on the Pi ({exc})"
+            )
+            return
 
+        try:
             self._ws281x = rpi_ws281x
             self._driver = rpi_ws281x.PixelStrip(
                 self._count,
@@ -120,10 +128,13 @@ class LedNode(Node):
             )
             self._driver.begin()
         except Exception as exc:
-            raise RuntimeError(
-                "Could not initialize the RPi WS281x strip; check GPIO, DMA, "
-                "permissions, and python3-rpi-ws281x"
-            ) from exc
+            self._driver = None
+            self._ws281x = None
+            self._hardware_enabled = False
+            self.get_logger().warning(
+                "Could not initialize the RPi WS281x strip; using software-only LED state. "
+                f"Check GPIO/DMA permissions on the Pi ({exc})"
+            )
 
     @staticmethod
     def _rgb(request: SetLEDEffect.Request) -> Color:

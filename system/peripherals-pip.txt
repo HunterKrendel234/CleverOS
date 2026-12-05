@@ -1,1 +1,2 @@
+# Stage 7 installs this in the arm64 image after copying the workspace.
 -r /home/clover/clover_ws/src/clover_peripherals/requirements-hardware.txt

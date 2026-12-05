@@ -19,6 +19,9 @@ class VL53L1XNode(Node):
         self._bus = int(self.declare_parameter("i2c_bus", 1).value)
         self._address = int(self.declare_parameter("i2c_address", 0x29).value)
         self._mode = int(self.declare_parameter("ranging_mode", 1).value)
+        self._hardware_enabled = bool(
+            self.declare_parameter("hardware_enabled", True).value
+        )
         self._frame_id = str(self.declare_parameter("frame_id", "rangefinder").value)
         self._topic = str(
             self.declare_parameter("topic", "/rangefinder/range").value
@@ -42,15 +45,32 @@ class VL53L1XNode(Node):
             Range, self._topic, qos_profile_sensor_data
         )
         self._timer = self.create_timer(1.0 / self._rate_hz, self._publish_range)
-        self._open_sensor()
+        if self._hardware_enabled:
+            self._open_sensor()
+        else:
+            self.get_logger().warning(
+                "VL53L1X hardware is disabled; publishing NaN ranges in software mode"
+            )
 
     def _open_sensor(self) -> None:
-        if self._sensor is not None or time.monotonic() < self._next_open_attempt:
+        if (
+            not self._hardware_enabled
+            or self._sensor is not None
+            or time.monotonic() < self._next_open_attempt
+        ):
             return
-        sensor: Any | None = None
         try:
             import VL53L1X
+        except ImportError as exc:
+            self._hardware_enabled = False
+            self.get_logger().warning(
+                "Optional VL53L1X hardware library is unavailable; publishing NaN ranges "
+                f"in software mode. Install requirements-hardware.txt on the Pi ({exc})"
+            )
+            return
 
+        sensor: Any | None = None
+        try:
             sensor = VL53L1X.VL53L1X(
                 i2c_bus=self._bus, i2c_address=self._address
             )
@@ -75,38 +95,45 @@ class VL53L1XNode(Node):
 
     def _log_error(self, message: str) -> None:
         now = time.monotonic()
-        if now - self._last_error_log >= 5.0:
+        if self._last_error_log == 0.0 or now - self._last_error_log >= 5.0:
             self.get_logger().error(message)
             self._last_error_log = now
 
     def _publish_range(self) -> None:
         if self._sensor is None:
             self._open_sensor()
-            return
+            if self._sensor is None:
+                self._publisher.publish(self._make_message(math.nan))
+                return
         try:
             distance_mm = float(self._sensor.get_distance())
-            message = Range()
-            message.header.stamp = self.get_clock().now().to_msg()
-            message.header.frame_id = self._frame_id
-            message.radiation_type = Range.INFRARED
-            message.field_of_view = self._fov
-            message.min_range = self._min_range
-            message.max_range = self._max_range
-            message.resolution = self._resolution
             distance_m = distance_mm / 1000.0
             if distance_mm < 0 or not math.isfinite(distance_m):
-                message.range = math.nan
+                range_m = math.nan
             elif distance_m < self._min_range:
-                message.range = -math.inf
+                range_m = -math.inf
             elif distance_m > self._max_range:
-                message.range = math.inf
+                range_m = math.inf
             else:
-                message.range = distance_m
-            self._publisher.publish(message)
+                range_m = distance_m
+            self._publisher.publish(self._make_message(range_m))
         except Exception as exc:
             self._log_error(f"VL53L1X read failed; retrying initialization: {exc}")
             self._close_sensor()
             self._next_open_attempt = time.monotonic() + 1.0
+            self._publisher.publish(self._make_message(math.nan))
+
+    def _make_message(self, range_m: float) -> Range:
+        message = Range()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.frame_id = self._frame_id
+        message.radiation_type = Range.INFRARED
+        message.field_of_view = self._fov
+        message.min_range = self._min_range
+        message.max_range = self._max_range
+        message.resolution = self._resolution
+        message.range = range_m
+        return message
 
     def _close_sensor(self) -> None:
         sensor, self._sensor = self._sensor, None
