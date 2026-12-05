@@ -48,7 +48,6 @@ rangefinder:
   min_range: 0.03
   max_range: 4.0
   field_of_view: 0.471239
-  resolution: 0.001
 
 led:
   led_count: 72

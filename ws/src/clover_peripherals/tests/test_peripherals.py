@@ -74,6 +74,8 @@ class PeripheralTests(unittest.TestCase):
             self.assertTrue(math.isnan(message.range))
             self.assertEqual(message.header.frame_id, "rangefinder")
             self.assertEqual(message.radiation_type, message.INFRARED)
+            self.assertEqual(message.min_range, 0.03)
+            self.assertEqual(message.max_range, 4.0)
         finally:
             node.destroy_node()
 

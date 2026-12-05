@@ -30,13 +30,12 @@ class VL53L1XNode(Node):
         self._min_range = float(self.declare_parameter("min_range", 0.03).value)
         self._max_range = float(self.declare_parameter("max_range", 4.0).value)
         self._fov = float(self.declare_parameter("field_of_view", 0.471239).value)
-        self._resolution = float(self.declare_parameter("resolution", 0.001).value)
         if self._rate_hz <= 0.0 or not math.isfinite(self._rate_hz):
             raise ValueError("publish_rate must be finite and positive")
         if not (0.0 < self._min_range < self._max_range):
             raise ValueError("range limits must satisfy 0 < min_range < max_range")
-        if not (0.0 < self._fov <= math.pi) or self._resolution <= 0.0:
-            raise ValueError("field_of_view and resolution must be positive")
+        if not (0.0 < self._fov <= math.pi):
+            raise ValueError("field_of_view must be positive and no greater than pi")
 
         self._sensor: Any | None = None
         self._next_open_attempt = 0.0
@@ -131,7 +130,6 @@ class VL53L1XNode(Node):
         message.field_of_view = self._fov
         message.min_range = self._min_range
         message.max_range = self._max_range
-        message.resolution = self._resolution
         message.range = range_m
         return message
 
