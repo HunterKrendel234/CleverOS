@@ -7,6 +7,7 @@ features:
   leds: true
   rangefinder: true
   web: true
+  vpe_publisher: true
 
 camera_ros:
   role: video
@@ -15,6 +16,27 @@ camera_ros:
   format: BGR888
   frame_id: main_camera_optical
   FrameDurationLimits: [33333, 33333]
+
+# Clover's reference default camera mount: direction_z=down, direction_y=backward.
+camera_tf:
+  parent_frame: base_link
+  child_frame: main_camera_optical
+  x: 0.05
+  y: 0.0
+  z: -0.07
+  roll: 3.1415926
+  pitch: 0.0
+  yaw: -1.5707963
+
+rangefinder_tf:
+  parent_frame: base_link
+  child_frame: rangefinder
+  x: 0.0
+  y: 0.0
+  z: -0.05
+  roll: 0.0
+  pitch: 1.5707963268
+  yaw: 0.0
 
 camera_splitter:
   input_image_topic: /main_camera/image_raw_original
@@ -26,3 +48,56 @@ camera_splitter:
   output_height: 240
   output_fps: 30.0
   throttled_fps: 5.0
+
+aruco_map:
+  map_file: map.txt
+  dictionary: 2
+  frame_id: aruco_map
+  markers_parent_frame: aruco_map
+  markers_child_frame_prefix: aruco_
+  known_vertical: map
+  flip_vertical: false
+  auto_flip: false
+
+aruco_detect:
+  enabled: true
+  dictionary: 2
+  estimate_poses: true
+  send_tf: true
+  use_map_markers: true
+  length: 0.22
+  frame_id_prefix: aruco_
+  transform_timeout: 0.1
+  known_vertical: map
+  flip_vertical: false
+  auto_flip: false
+
+optical_flow:
+  enabled: true
+  roi: 128
+  roi_rad: 0.8
+  calc_flow_gyro: true
+  disable_on_vpe: true
+  local_frame: map
+  fcu_frame: base_link
+
+vpe_publisher:
+  frame_id: aruco_map
+  offset_frame_id: aruco_map
+  local_frame: map
+  child_frame: base_link
+  force_init: true
+  force_init_timeout: 5.0
+  force_init_duration: 5.0
+
+simple_offboard:
+  local_frame: map
+  fcu_frame: base_link
+  terrain_frame_mode: range
+  range_topic: /rangefinder/range
+  reference_frames:
+    - main_camera_optical=map
+    - body=map
+    - base_link=map
+    - navigate_target=map
+  setpoint_rate: 30.0

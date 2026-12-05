@@ -1,0 +1,645 @@
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <cv_bridge/cv_bridge.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <opencv2/aruco.hpp>
+#include <opencv2/calib3d.hpp>
+#include <opencv2/core/version.hpp>
+#include <opencv2/imgproc.hpp>
+#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 7)
+#include <opencv2/objdetect/aruco_detector.hpp>
+#define CLOVER_HAS_MODERN_ARUCO 1
+#else
+#define CLOVER_HAS_MODERN_ARUCO 0
+#endif
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
+#include <sensor_msgs/image_encodings.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <tf2/LinearMath/Matrix3x3.hpp>
+#include <tf2/LinearMath/Quaternion.hpp>
+#include <tf2/LinearMath/Transform.hpp>
+#include <tf2/geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2_ros/buffer.hpp>
+#include <tf2_ros/qos.hpp>
+#include <tf2_ros/static_transform_broadcaster.hpp>
+#include <tf2_ros/transform_broadcaster.hpp>
+#include <tf2_ros/transform_listener.hpp>
+#include <clover_msgs/msg/marker.hpp>
+#include <clover_msgs/msg/marker_array.hpp>
+#include <clover_msgs/srv/set_markers.hpp>
+
+namespace aruco_pose
+{
+
+using Marker = clover_msgs::msg::Marker;
+using MarkerArray = clover_msgs::msg::MarkerArray;
+
+cv::Mat camera_matrix(const sensor_msgs::msg::CameraInfo & info)
+{
+  cv::Mat result(3, 3, CV_64F);
+  for (int row = 0; row < 3; ++row) {
+    for (int column = 0; column < 3; ++column) {
+      result.at<double>(row, column) = info.k[static_cast<size_t>(row * 3 + column)];
+    }
+  }
+  return result;
+}
+
+cv::Mat distortion_coefficients(const sensor_msgs::msg::CameraInfo & info)
+{
+  return cv::Mat(info.d, true);
+}
+
+geometry_msgs::msg::Quaternion quaternion_from_rvec(const cv::Vec3d & rvec)
+{
+  cv::Mat rotation;
+  cv::Rodrigues(rvec, rotation);
+  tf2::Matrix3x3 matrix(
+    rotation.at<double>(0, 0), rotation.at<double>(0, 1), rotation.at<double>(0, 2),
+    rotation.at<double>(1, 0), rotation.at<double>(1, 1), rotation.at<double>(1, 2),
+    rotation.at<double>(2, 0), rotation.at<double>(2, 1), rotation.at<double>(2, 2));
+  tf2::Quaternion quaternion;
+  matrix.getRotation(quaternion);
+  return tf2::toMsg(quaternion);
+}
+
+void set_marker_corners(Marker & marker, const std::vector<cv::Point2f> & corners)
+{
+  if (corners.size() != 4) {
+    return;
+  }
+  marker.c1.x = corners[0].x;
+  marker.c1.y = corners[0].y;
+  marker.c2.x = corners[1].x;
+  marker.c2.y = corners[1].y;
+  marker.c3.x = corners[2].x;
+  marker.c3.y = corners[2].y;
+  marker.c4.x = corners[3].x;
+  marker.c4.y = corners[3].y;
+}
+
+bool is_flipped(const tf2::Quaternion & quaternion)
+{
+  double yaw, pitch, roll;
+  tf2::Matrix3x3(quaternion).getEulerYPR(yaw, pitch, roll);
+  return std::abs(pitch) > CV_PI / 2.0 || std::abs(roll) > CV_PI / 2.0;
+}
+
+geometry_msgs::msg::Quaternion align_to_vertical(
+  const geometry_msgs::msg::Quaternion & orientation,
+  const geometry_msgs::msg::Quaternion & vertical, bool flip_vertical, bool auto_flip)
+{
+  tf2::Quaternion marker_rotation, vertical_rotation;
+  tf2::fromMsg(orientation, marker_rotation);
+  tf2::fromMsg(vertical, vertical_rotation);
+  if (flip_vertical || (auto_flip && !is_flipped(marker_rotation))) {
+    tf2::Quaternion flip;
+    flip.setRPY(CV_PI, 0.0, 0.0);
+    vertical_rotation *= flip;
+  }
+  const tf2::Quaternion difference = marker_rotation.inverse() * vertical_rotation;
+  double roll, pitch, yaw;
+  tf2::Matrix3x3(difference).getRPY(roll, pitch, yaw);
+  tf2::Quaternion remove_yaw;
+  remove_yaw.setRPY(0.0, 0.0, -yaw);
+  vertical_rotation *= remove_yaw;
+  return tf2::toMsg(vertical_rotation);
+}
+
+class ArucoDetectNode final : public rclcpp::Node
+{
+public:
+  explicit ArucoDetectNode(const rclcpp::NodeOptions & options)
+  : Node("aruco_detect", options), tf_buffer_(get_clock())
+  {
+    enabled_ = declare_parameter<bool>("enabled", true);
+    estimate_poses_ = declare_parameter<bool>("estimate_poses", true);
+    send_tf_ = declare_parameter<bool>("send_tf", true);
+    use_map_markers_ = declare_parameter<bool>("use_map_markers", false);
+    waiting_for_map_ = use_map_markers_;
+    length_ = declare_parameter<double>("length", 0.22);
+    dictionary_id_ = declare_parameter<int>("dictionary", 2);
+    frame_prefix_ = declare_parameter<std::string>("frame_id_prefix", "aruco_");
+    image_topic_ = declare_parameter<std::string>("image_topic", "/main_camera/image_raw");
+    camera_info_topic_ = declare_parameter<std::string>(
+      "camera_info_topic", "/main_camera/camera_info");
+    camera_frame_ = declare_parameter<std::string>("camera_frame", "main_camera_optical");
+    fcu_frame_ = declare_parameter<std::string>("fcu_frame", "base_link");
+    known_vertical_ = declare_parameter<std::string>("known_vertical", "");
+    flip_vertical_ = declare_parameter<bool>("flip_vertical", false);
+    auto_flip_ = declare_parameter<bool>("auto_flip", false);
+    transform_timeout_ = std::chrono::duration<double>(
+      declare_parameter<double>("transform_timeout", 0.1));
+    if (estimate_poses_ && (!std::isfinite(length_) || length_ <= 0.0)) {
+      throw std::invalid_argument("length must be positive when pose estimation is enabled");
+    }
+#if CLOVER_HAS_MODERN_ARUCO
+    dictionary_ = cv::aruco::getPredefinedDictionary(
+      static_cast<cv::aruco::PREDEFINED_DICTIONARY_NAME>(dictionary_id_));
+    detector_ = std::make_unique<cv::aruco::ArucoDetector>(
+      dictionary_, cv::aruco::DetectorParameters());
+#else
+    dictionary_ = cv::aruco::getPredefinedDictionary(
+      static_cast<cv::aruco::PREDEFINED_DICTIONARY_NAME>(dictionary_id_));
+    detector_parameters_ = cv::aruco::DetectorParameters::create();
+#endif
+
+    const auto qos = rclcpp::SensorDataQoS();
+    const auto reliable_qos = rclcpp::QoS(1).transient_local();
+    marker_pub_ = create_publisher<MarkerArray>("/aruco_detect/markers", qos);
+    debug_pub_ = create_publisher<sensor_msgs::msg::Image>("/aruco_detect/debug", qos);
+    marker_map_sub_ = create_subscription<MarkerArray>(
+      "/aruco_map/map", reliable_qos,
+      [this](MarkerArray::ConstSharedPtr message) { receive_map(*message); });
+    info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+      camera_info_topic_, qos,
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) { camera_info_ = message; });
+    image_sub_ = create_subscription<sensor_msgs::msg::Image>(
+      image_topic_, qos,
+      [this](sensor_msgs::msg::Image::ConstSharedPtr message) { detect(message); });
+    set_length_service_ = create_service<clover_msgs::srv::SetMarkers>(
+      "/aruco_detect/set_length_override",
+      [this](clover_msgs::srv::SetMarkers::Request::SharedPtr request,
+        clover_msgs::srv::SetMarkers::Response::SharedPtr response) {
+        set_marker_lengths(*request, *response);
+      });
+    tf_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    rclcpp::SubscriptionOptions tf_subscription_options;
+    tf_subscription_options.callback_group = tf_callback_group_;
+    transform_listener_ = std::make_shared<tf2_ros::TransformListener>(
+      tf_buffer_, this, false, tf2_ros::DynamicListenerQoS(), tf2_ros::StaticListenerQoS(),
+      tf_subscription_options, tf_subscription_options);
+    tf_buffer_.setUsingDedicatedThread(true);
+    transform_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
+    RCLCPP_INFO(get_logger(), "ArUco detector ready with dictionary %d", dictionary_id_);
+  }
+
+private:
+  void receive_map(const MarkerArray & map)
+  {
+    map_ids_.clear();
+    for (const auto & marker : map.markers) {
+      map_ids_.insert(static_cast<int>(marker.id));
+      if (use_map_markers_ && !length_overrides_.contains(static_cast<int>(marker.id))) {
+        length_overrides_[static_cast<int>(marker.id)] = marker.length;
+      }
+    }
+    waiting_for_map_ = false;
+  }
+
+  void set_marker_lengths(
+    const clover_msgs::srv::SetMarkers::Request & request,
+    clover_msgs::srv::SetMarkers::Response & response)
+  {
+    for (const auto & marker : request.markers) {
+      if (marker.id > 999 || !std::isfinite(marker.length) || marker.length <= 0.0F) {
+        response.success = false;
+        response.message = "Marker IDs must be <= 999 and lengths must be finite and positive";
+        return;
+      }
+    }
+    for (const auto & marker : request.markers) {
+      length_overrides_[static_cast<int>(marker.id)] = marker.length;
+    }
+    response.success = true;
+    response.message = "Marker length overrides updated";
+  }
+
+  void detect(const sensor_msgs::msg::Image::ConstSharedPtr & message)
+  {
+    if (!enabled_ || waiting_for_map_ || !message || !camera_info_) {
+      return;
+    }
+    try {
+      cv::Mat image = cv_bridge::toCvCopy(message, sensor_msgs::image_encodings::BGR8)->image;
+      const auto matrix = camera_matrix(*camera_info_);
+      const auto distortion = distortion_coefficients(*camera_info_);
+      std::vector<int> ids;
+      std::vector<std::vector<cv::Point2f>> corners, rejected;
+#if CLOVER_HAS_MODERN_ARUCO
+      detector_->detectMarkers(image, corners, ids, rejected);
+#else
+      cv::aruco::detectMarkers(image, dictionary_, corners, ids, detector_parameters_, rejected);
+#endif
+      MarkerArray output;
+      output.header = message->header;
+      std::vector<cv::Vec3d> rotations, translations;
+      geometry_msgs::msg::TransformStamped vertical;
+      if (estimate_poses_ && !known_vertical_.empty()) {
+        try {
+          vertical = tf_buffer_.lookupTransform(
+            message->header.frame_id, known_vertical_,
+            rclcpp::Time(message->header.stamp, get_clock()->get_clock_type()),
+            std::chrono::duration_cast<std::chrono::nanoseconds>(transform_timeout_));
+        } catch (const tf2::TransformException & error) {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+            "Known vertical transform unavailable: %s", error.what());
+        }
+      }
+      if (estimate_poses_ && !ids.empty()) {
+        rotations.resize(ids.size());
+        translations.resize(ids.size());
+        for (size_t index = 0; index < ids.size(); ++index) {
+          const auto override = length_overrides_.find(ids[index]);
+          const double marker_length = override == length_overrides_.end() ? length_ : override->second;
+          std::vector<cv::Vec3d> one_rotation, one_translation;
+          cv::aruco::estimatePoseSingleMarkers(
+            std::vector<std::vector<cv::Point2f>>{corners[index]},
+            static_cast<float>(marker_length), matrix, distortion, one_rotation, one_translation);
+          rotations[index] = one_rotation.front();
+          translations[index] = one_translation.front();
+        }
+      }
+
+      std::vector<geometry_msgs::msg::TransformStamped> transforms;
+      for (size_t index = 0; index < ids.size(); ++index) {
+        Marker marker;
+        marker.id = static_cast<uint32_t>(ids[index]);
+        const auto override = length_overrides_.find(ids[index]);
+        marker.length = static_cast<float>(
+          override == length_overrides_.end() ? length_ : override->second);
+        set_marker_corners(marker, corners[index]);
+        if (estimate_poses_) {
+          marker.pose.position.x = translations[index][0];
+          marker.pose.position.y = translations[index][1];
+          marker.pose.position.z = translations[index][2];
+          marker.pose.orientation = quaternion_from_rvec(rotations[index]);
+          if (!vertical.header.frame_id.empty()) {
+            marker.pose.orientation = align_to_vertical(
+              marker.pose.orientation, vertical.transform.rotation, flip_vertical_, auto_flip_);
+          }
+          if (send_tf_ && !map_ids_.contains(ids[index])) {
+            geometry_msgs::msg::TransformStamped transform;
+            transform.header = message->header;
+            transform.child_frame_id = frame_prefix_ + std::to_string(ids[index]);
+            transform.transform.translation.x = translations[index][0];
+            transform.transform.translation.y = translations[index][1];
+            transform.transform.translation.z = translations[index][2];
+            transform.transform.rotation = marker.pose.orientation;
+            transforms.push_back(std::move(transform));
+          }
+        }
+        output.markers.push_back(std::move(marker));
+      }
+      if (!transforms.empty()) {
+        transform_broadcaster_->sendTransform(transforms);
+      }
+      marker_pub_->publish(output);
+      cv::aruco::drawDetectedMarkers(image, corners, ids);
+      if (estimate_poses_) {
+        for (size_t index = 0; index < rotations.size(); ++index) {
+          cv::drawFrameAxes(image, matrix, distortion, rotations[index], translations[index],
+            static_cast<float>(std::max(length_, 0.01) * 0.5));
+        }
+      }
+      auto debug = cv_bridge::CvImage(
+        message->header, sensor_msgs::image_encodings::BGR8, image).toImageMsg();
+      debug_pub_->publish(
+        std::make_unique<sensor_msgs::msg::Image>(std::move(*debug)));
+    } catch (const cv_bridge::Exception & error) {
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Image conversion failed: %s", error.what());
+    } catch (const cv::Exception & error) {
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "OpenCV failed: %s", error.what());
+    }
+  }
+
+  bool enabled_{true}, estimate_poses_{true}, send_tf_{true}, use_map_markers_{false};
+  bool flip_vertical_{false}, auto_flip_{false};
+  bool waiting_for_map_{false};
+  double length_{0.22};
+  int dictionary_id_{2};
+  std::string frame_prefix_, image_topic_, camera_info_topic_, camera_frame_, fcu_frame_;
+  std::string known_vertical_;
+  std::chrono::duration<double> transform_timeout_{0.1};
+  std::set<int> map_ids_;
+  std::map<int, double> length_overrides_;
+#if CLOVER_HAS_MODERN_ARUCO
+  cv::aruco::Dictionary dictionary_;
+#else
+  cv::Ptr<cv::aruco::Dictionary> dictionary_;
+#endif
+#if CLOVER_HAS_MODERN_ARUCO
+  std::unique_ptr<cv::aruco::ArucoDetector> detector_;
+#else
+  cv::Ptr<cv::aruco::DetectorParameters> detector_parameters_;
+#endif
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
+  tf2_ros::Buffer tf_buffer_;
+  rclcpp::CallbackGroup::SharedPtr tf_callback_group_;
+  std::shared_ptr<tf2_ros::TransformListener> transform_listener_;
+  std::shared_ptr<tf2_ros::TransformBroadcaster> transform_broadcaster_;
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
+  rclcpp::Subscription<MarkerArray>::SharedPtr marker_map_sub_;
+  rclcpp::Publisher<MarkerArray>::SharedPtr marker_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr debug_pub_;
+  rclcpp::Service<clover_msgs::srv::SetMarkers>::SharedPtr set_length_service_;
+};
+
+class ArucoMapNode final : public rclcpp::Node
+{
+public:
+  explicit ArucoMapNode(const rclcpp::NodeOptions & options)
+  : Node("aruco_map", options), tf_buffer_(get_clock())
+  {
+    map_file_ = declare_parameter<std::string>("map", "");
+    frame_id_ = declare_parameter<std::string>("frame_id", "aruco_map");
+    markers_parent_frame_ = declare_parameter<std::string>("markers_parent_frame", "");
+    marker_child_prefix_ = declare_parameter<std::string>("markers_child_frame_prefix", "");
+    known_vertical_ = declare_parameter<std::string>("known_vertical", "");
+    flip_vertical_ = declare_parameter<bool>("flip_vertical", false);
+    auto_flip_ = declare_parameter<bool>("auto_flip", false);
+    put_markers_count_to_covariance_ = declare_parameter<bool>(
+      "put_markers_count_to_covariance", false);
+    dictionary_id_ = declare_parameter<int>("dictionary", 2);
+    image_topic_ = declare_parameter<std::string>("image_topic", "/main_camera/image_raw");
+    camera_info_topic_ = declare_parameter<std::string>(
+      "camera_info_topic", "/main_camera/camera_info");
+    markers_topic_ = declare_parameter<std::string>("markers_topic", "/aruco_detect/markers");
+#if CLOVER_HAS_MODERN_ARUCO
+    dictionary_ = cv::aruco::getPredefinedDictionary(
+      static_cast<cv::aruco::PREDEFINED_DICTIONARY_NAME>(dictionary_id_));
+#else
+    dictionary_ = cv::aruco::getPredefinedDictionary(
+      static_cast<cv::aruco::PREDEFINED_DICTIONARY_NAME>(dictionary_id_));
+#endif
+    load_map(map_file_);
+    rebuild_board();
+
+    const auto qos = rclcpp::SensorDataQoS();
+    markers_pub_ = create_publisher<MarkerArray>(
+      "/aruco_map/map", rclcpp::QoS(1).transient_local());
+    pose_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
+      "/aruco_map/pose", qos);
+    markers_sub_ = create_subscription<MarkerArray>(
+      markers_topic_, qos,
+      [this](MarkerArray::ConstSharedPtr message) { detected_markers_ = std::move(message); });
+    info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+      camera_info_topic_, qos,
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) { camera_info_ = message; });
+    image_sub_ = create_subscription<sensor_msgs::msg::Image>(
+      image_topic_, qos,
+      [this](sensor_msgs::msg::Image::ConstSharedPtr message) { process(message); });
+    transform_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
+    static_transform_broadcaster_ =
+      std::make_shared<tf2_ros::StaticTransformBroadcaster>(this);
+    tf_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    rclcpp::SubscriptionOptions tf_subscription_options;
+    tf_subscription_options.callback_group = tf_callback_group_;
+    transform_listener_ = std::make_shared<tf2_ros::TransformListener>(
+      tf_buffer_, this, false, tf2_ros::DynamicListenerQoS(), tf2_ros::StaticListenerQoS(),
+      tf_subscription_options, tf_subscription_options);
+    tf_buffer_.setUsingDedicatedThread(true);
+    publish_map();
+    RCLCPP_INFO(get_logger(), "Loaded %zu ArUco map markers from '%s'",
+      map_markers_.markers.size(), map_file_.c_str());
+  }
+
+private:
+  void load_map(const std::string & path)
+  {
+    if (path.empty()) {
+      return;
+    }
+    std::ifstream input(path);
+    if (!input) {
+      throw std::runtime_error("Unable to open ArUco map: " + path);
+    }
+    std::set<int> seen;
+    std::string line;
+    while (std::getline(input, line)) {
+      std::istringstream parser(line);
+      int id;
+      if (!(parser >> id)) {
+        continue;
+      }
+      if (line.find_first_not_of(" \t") != std::string::npos &&
+        line[line.find_first_not_of(" \t")] == '#')
+      {
+        continue;
+      }
+      double length, x, y, z = 0.0, yaw = 0.0, pitch = 0.0, roll = 0.0;
+      if (!(parser >> length >> x >> y)) {
+        RCLCPP_WARN(get_logger(), "Skipping incomplete map line: %s", line.c_str());
+        continue;
+      }
+      parser >> z;
+      parser >> yaw;
+      parser >> pitch;
+      parser >> roll;
+      if (id < 0 || !std::isfinite(length) || length <= 0.0 || !seen.insert(id).second) {
+        RCLCPP_WARN(get_logger(), "Skipping invalid or duplicate ArUco map marker %d", id);
+        continue;
+      }
+      Marker marker;
+      marker.id = static_cast<uint32_t>(id);
+      marker.length = static_cast<float>(length);
+      marker.pose.position.x = x;
+      marker.pose.position.y = y;
+      marker.pose.position.z = z;
+      tf2::Quaternion orientation;
+      orientation.setRPY(roll, pitch, yaw);
+      marker.pose.orientation = tf2::toMsg(orientation);
+      map_markers_.markers.push_back(marker);
+      ids_.push_back(id);
+      const double half = length / 2.0;
+      const std::vector<tf2::Vector3> local_points{
+        {-half, half, 0.0}, {half, half, 0.0}, {half, -half, 0.0}, {-half, -half, 0.0}};
+      std::vector<cv::Point3f> object_points;
+      const tf2::Transform transform(orientation, tf2::Vector3(x, y, z));
+      for (const auto & point : local_points) {
+        const auto world = transform * point;
+        object_points.emplace_back(
+          static_cast<float>(world.x()), static_cast<float>(world.y()),
+          static_cast<float>(world.z()));
+      }
+      object_points_.push_back(std::move(object_points));
+    }
+    map_markers_.header.frame_id = frame_id_;
+  }
+
+  void rebuild_board()
+  {
+#if CLOVER_HAS_MODERN_ARUCO
+    board_ = cv::makePtr<cv::aruco::Board>(object_points_, dictionary_, ids_);
+#else
+    board_ = cv::aruco::Board::create(object_points_, dictionary_, ids_);
+#endif
+  }
+
+  void publish_map()
+  {
+    markers_pub_->publish(map_markers_);
+    if (map_markers_.markers.empty() || marker_child_prefix_.empty()) {
+      return;
+    }
+    std::vector<geometry_msgs::msg::TransformStamped> marker_transforms;
+    for (const auto & marker : map_markers_.markers) {
+      geometry_msgs::msg::TransformStamped transform;
+      transform.header.frame_id = markers_parent_frame_.empty() ? frame_id_ : markers_parent_frame_;
+      transform.child_frame_id = marker_child_prefix_ + std::to_string(marker.id);
+      transform.transform.translation.x = marker.pose.position.x;
+      transform.transform.translation.y = marker.pose.position.y;
+      transform.transform.translation.z = marker.pose.position.z;
+      transform.transform.rotation = marker.pose.orientation;
+      marker_transforms.push_back(std::move(transform));
+    }
+    static_transform_broadcaster_->sendTransform(marker_transforms);
+  }
+
+  void process(const sensor_msgs::msg::Image::ConstSharedPtr & image)
+  {
+    if (!image || !camera_info_ || !detected_markers_ || map_markers_.markers.empty()) {
+      return;
+    }
+    if (detected_markers_->header.frame_id != image->header.frame_id) {
+      return;
+    }
+    const rclcpp::Time image_stamp(image->header.stamp, get_clock()->get_clock_type());
+    const rclcpp::Time markers_stamp(
+      detected_markers_->header.stamp, get_clock()->get_clock_type());
+    if (std::abs((image_stamp - markers_stamp).seconds()) > 0.15) {
+      return;
+    }
+    try {
+      std::vector<int> ids;
+      std::vector<std::vector<cv::Point2f>> corners;
+      for (const auto & marker : detected_markers_->markers) {
+        ids.push_back(static_cast<int>(marker.id));
+        corners.push_back({
+          {marker.c1.x, marker.c1.y}, {marker.c2.x, marker.c2.y},
+          {marker.c3.x, marker.c3.y}, {marker.c4.x, marker.c4.y}});
+      }
+      if (ids.empty()) {
+        return;
+      }
+      const auto matrix = camera_matrix(*camera_info_);
+      const auto distortion = distortion_coefficients(*camera_info_);
+      cv::Vec3d rotation, translation;
+      int valid = 0;
+      double center_x = 0.0, center_y = 0.0, center_z = 0.0;
+      if (known_vertical_.empty()) {
+        valid = cv::aruco::estimatePoseBoard(
+          corners, ids, board_, matrix, distortion, rotation, translation, false);
+      } else {
+        cv::Mat object_points, image_points;
+        cv::aruco::getBoardObjectAndImagePoints(
+          board_, corners, ids, object_points, image_points);
+        if (object_points.empty()) {
+          return;
+        }
+        for (int row = 0; row < object_points.rows; ++row) {
+          center_x += object_points.at<float>(row, 0);
+          center_y += object_points.at<float>(row, 1);
+          center_z += object_points.at<float>(row, 2);
+        }
+        const double point_count = static_cast<double>(object_points.rows);
+        center_x /= point_count;
+        center_y /= point_count;
+        center_z /= point_count;
+        for (int row = 0; row < object_points.rows; ++row) {
+          object_points.at<float>(row, 0) -= static_cast<float>(center_x);
+          object_points.at<float>(row, 1) -= static_cast<float>(center_y);
+          object_points.at<float>(row, 2) -= static_cast<float>(center_z);
+        }
+        valid = cv::solvePnP(
+          object_points, image_points, matrix, distortion, rotation, translation, false) ? 1 : 0;
+      }
+      if (valid <= 0) {
+        return;
+      }
+      geometry_msgs::msg::TransformStamped transform;
+      transform.header = detected_markers_->header;
+      transform.child_frame_id = frame_id_;
+      transform.transform.translation.x = translation[0];
+      transform.transform.translation.y = translation[1];
+      transform.transform.translation.z = translation[2];
+      transform.transform.rotation = quaternion_from_rvec(rotation);
+      if (!known_vertical_.empty()) {
+        try {
+          const auto vertical = tf_buffer_.lookupTransform(
+            image->header.frame_id, known_vertical_, image_stamp, 20ms);
+          transform.transform.rotation = align_to_vertical(
+            transform.transform.rotation, vertical.transform.rotation, flip_vertical_, auto_flip_);
+        } catch (const tf2::TransformException & error) {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+            "Known vertical transform unavailable: %s", error.what());
+        }
+        tf2::Transform camera_to_center;
+        tf2::fromMsg(transform.transform, camera_to_center);
+        const auto camera_to_map_origin = camera_to_center *
+          tf2::Vector3(-center_x, -center_y, -center_z);
+        transform.transform.translation.x = camera_to_map_origin.x();
+        transform.transform.translation.y = camera_to_map_origin.y();
+        transform.transform.translation.z = camera_to_map_origin.z();
+      }
+      transform_broadcaster_->sendTransform(transform);
+
+      geometry_msgs::msg::PoseWithCovarianceStamped pose;
+      pose.header = transform.header;
+      pose.pose.pose.position.x = transform.transform.translation.x;
+      pose.pose.pose.position.y = transform.transform.translation.y;
+      pose.pose.pose.position.z = transform.transform.translation.z;
+      pose.pose.pose.orientation = transform.transform.rotation;
+      if (put_markers_count_to_covariance_) {
+        size_t matching_markers = 0;
+        for (const int id : ids) {
+          if (std::find(ids_.begin(), ids_.end(), id) != ids_.end()) {
+            ++matching_markers;
+          }
+        }
+        pose.pose.covariance[0] = static_cast<double>(matching_markers);
+      }
+      pose_pub_->publish(pose);
+
+    } catch (const cv_bridge::Exception & error) {
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Image conversion failed: %s", error.what());
+    } catch (const cv::Exception & error) {
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "OpenCV failed: %s", error.what());
+    }
+  }
+
+  std::string map_file_, frame_id_, markers_parent_frame_, marker_child_prefix_;
+  std::string known_vertical_;
+  std::string image_topic_, camera_info_topic_, markers_topic_;
+  int dictionary_id_{2};
+  bool flip_vertical_{false}, auto_flip_{false}, put_markers_count_to_covariance_{false};
+  std::vector<int> ids_;
+  std::vector<std::vector<cv::Point3f>> object_points_;
+  MarkerArray map_markers_;
+#if CLOVER_HAS_MODERN_ARUCO
+  cv::aruco::Dictionary dictionary_;
+#else
+  cv::Ptr<cv::aruco::Dictionary> dictionary_;
+#endif
+  cv::Ptr<cv::aruco::Board> board_;
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
+  MarkerArray::ConstSharedPtr detected_markers_;
+  tf2_ros::Buffer tf_buffer_;
+  rclcpp::CallbackGroup::SharedPtr tf_callback_group_;
+  std::shared_ptr<tf2_ros::TransformListener> transform_listener_;
+  std::shared_ptr<tf2_ros::TransformBroadcaster> transform_broadcaster_;
+  std::shared_ptr<tf2_ros::StaticTransformBroadcaster> static_transform_broadcaster_;
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
+  rclcpp::Subscription<MarkerArray>::SharedPtr markers_sub_;
+  rclcpp::Publisher<MarkerArray>::SharedPtr markers_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;
+};
+
+}  // namespace aruco_pose
+
+RCLCPP_COMPONENTS_REGISTER_NODE(aruco_pose::ArucoDetectNode)
+RCLCPP_COMPONENTS_REGISTER_NODE(aruco_pose::ArucoMapNode)

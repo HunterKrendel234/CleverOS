@@ -6,33 +6,84 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 find_package(cv_bridge REQUIRED)
-find_package(OpenCV REQUIRED COMPONENTS core imgproc)
+find_package(geometry_msgs REQUIRED)
+find_package(mavros_msgs REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc calib3d)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(clover_msgs REQUIRED)
+list(APPEND CMAKE_MODULE_PATH "/usr/share/cmake/geographiclib")
+find_package(GeographicLib REQUIRED)
 
-add_library(camera_splitter_node SHARED
+function(add_clover_component target source plugin)
+  add_library(${target} SHARED ${source})
+  target_compile_features(${target} PUBLIC cxx_std_20)
+  target_include_directories(${target} PRIVATE ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(${target} ${OpenCV_LIBRARIES})
+  ament_target_dependencies(${target}
+    cv_bridge
+    geometry_msgs
+    mavros_msgs
+    rclcpp
+    rclcpp_components
+    sensor_msgs
+    std_msgs
+    std_srvs
+    tf2
+    tf2_geometry_msgs
+    tf2_ros
+    clover_msgs
+  )
+  rclcpp_components_register_nodes(${target} "${plugin}")
+  install(TARGETS ${target}
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+    RUNTIME DESTINATION bin
+  )
+endfunction()
+
+add_clover_component(
+  camera_splitter_node
   src/camera_splitter_node.cpp
+  "clover_core::CameraSplitterNode"
 )
-target_compile_features(camera_splitter_node PUBLIC cxx_std_20)
-target_include_directories(camera_splitter_node PRIVATE ${OpenCV_INCLUDE_DIRS})
-ament_target_dependencies(camera_splitter_node
-  cv_bridge
+add_clover_component(
+  optical_flow_node
+  src/optical_flow_node.cpp
+  "clover_core::OpticalFlowNode"
+)
+add_clover_component(
+  vpe_publisher_node
+  src/vpe_publisher_node.cpp
+  "clover_core::VpePublisherNode"
+)
+
+add_executable(simple_offboard src/simple_offboard_node.cpp)
+target_compile_features(simple_offboard PUBLIC cxx_std_20)
+ament_target_dependencies(simple_offboard
+  builtin_interfaces
+  clover_msgs
+  geometry_msgs
+  mavros_msgs
   rclcpp
-  rclcpp_components
   sensor_msgs
   std_msgs
+  std_srvs
+  tf2
+  tf2_geometry_msgs
+  tf2_ros
 )
-target_link_libraries(camera_splitter_node ${OpenCV_LIBRARIES})
-rclcpp_components_register_nodes(camera_splitter_node "clover_core::CameraSplitterNode")
-
-install(TARGETS camera_splitter_node
-  ARCHIVE DESTINATION lib
-  LIBRARY DESTINATION lib
-  RUNTIME DESTINATION bin
-)
+target_include_directories(simple_offboard PRIVATE ${GeographicLib_INCLUDE_DIRS})
+target_link_libraries(simple_offboard ${GeographicLib_LIBRARIES})
+install(TARGETS simple_offboard DESTINATION lib/${PROJECT_NAME})
 
 ament_export_dependencies(cv_bridge rclcpp rclcpp_components sensor_msgs std_msgs)
 ament_package()

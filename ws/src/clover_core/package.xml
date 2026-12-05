@@ -8,12 +8,21 @@
   <license>MIT</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>builtin_interfaces</depend>
   <depend>cv_bridge</depend>
+  <depend>clover_msgs</depend>
+  <depend>geometry_msgs</depend>
   <depend>libopencv-dev</depend>
+  <depend>geographiclib</depend>
+  <depend>mavros_msgs</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>tf2</depend>
+  <depend>tf2_geometry_msgs</depend>
+  <depend>tf2_ros</depend>
 
   <export>
     <build_type>ament_cmake</build_type>
