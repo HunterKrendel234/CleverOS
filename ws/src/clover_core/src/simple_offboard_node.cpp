@@ -43,6 +43,7 @@
 #include <tf2/LinearMath/Vector3.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2/utils.hpp>
+#include <tf2_ros/buffer.hpp>
 #include <tf2_ros/static_transform_broadcaster.hpp>
 #include <tf2_ros/transform_broadcaster.hpp>
 #include <tf2_ros/transform_listener.hpp>
@@ -127,7 +128,7 @@ public:
     }
 
     std::vector<std::string> configured_reference_frames = declare_parameter<std::vector<std::string>>(
-      "reference_frames", {});
+      "reference_frames", std::vector<std::string>{});
     for (const auto & entry : configured_reference_frames) {
       const auto separator = entry.find('=');
       if (separator == std::string::npos || separator == 0 || separator + 1 >= entry.size()) {
@@ -249,79 +250,79 @@ public:
         clover_msgs::srv::GetTelemetry::Response::SharedPtr response) {
         get_telemetry(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     navigate_service_ = create_service<clover_msgs::srv::Navigate>(
       "navigate",
       [this](const clover_msgs::srv::Navigate::Request::SharedPtr request,
         clover_msgs::srv::Navigate::Response::SharedPtr response) {
         navigate(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     navigate_global_service_ = create_service<clover_msgs::srv::NavigateGlobal>(
       "navigate_global",
       [this](const clover_msgs::srv::NavigateGlobal::Request::SharedPtr request,
         clover_msgs::srv::NavigateGlobal::Response::SharedPtr response) {
         navigate_global(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     set_altitude_service_ = create_service<clover_msgs::srv::SetAltitude>(
       "set_altitude",
       [this](const clover_msgs::srv::SetAltitude::Request::SharedPtr request,
         clover_msgs::srv::SetAltitude::Response::SharedPtr response) {
         set_altitude(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     set_yaw_service_ = create_service<clover_msgs::srv::SetYaw>(
       "set_yaw",
       [this](const clover_msgs::srv::SetYaw::Request::SharedPtr request,
         clover_msgs::srv::SetYaw::Response::SharedPtr response) {
         set_yaw(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     set_yaw_rate_service_ = create_service<clover_msgs::srv::SetYawRate>(
       "set_yaw_rate",
       [this](const clover_msgs::srv::SetYawRate::Request::SharedPtr request,
         clover_msgs::srv::SetYawRate::Response::SharedPtr response) {
         set_yaw_rate(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     set_position_service_ = create_service<clover_msgs::srv::SetPosition>(
       "set_position",
       [this](const clover_msgs::srv::SetPosition::Request::SharedPtr request,
         clover_msgs::srv::SetPosition::Response::SharedPtr response) {
         set_position(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     set_velocity_service_ = create_service<clover_msgs::srv::SetVelocity>(
       "set_velocity",
       [this](const clover_msgs::srv::SetVelocity::Request::SharedPtr request,
         clover_msgs::srv::SetVelocity::Response::SharedPtr response) {
         set_velocity(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     set_attitude_service_ = create_service<clover_msgs::srv::SetAttitude>(
       "set_attitude",
       [this](const clover_msgs::srv::SetAttitude::Request::SharedPtr request,
         clover_msgs::srv::SetAttitude::Response::SharedPtr response) {
         set_attitude(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     set_rates_service_ = create_service<clover_msgs::srv::SetRates>(
       "set_rates",
       [this](const clover_msgs::srv::SetRates::Request::SharedPtr request,
         clover_msgs::srv::SetRates::Response::SharedPtr response) {
         set_rates(*request, *response);
       },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     land_service_ = create_service<std_srvs::srv::Trigger>(
       "land", [this](const std_srvs::srv::Trigger::Request::SharedPtr request,
         std_srvs::srv::Trigger::Response::SharedPtr response) { land(*request, *response); },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
     release_service_ = create_service<std_srvs::srv::Trigger>(
       "/simple_offboard/release",
       [this](const std_srvs::srv::Trigger::Request::SharedPtr request,
         std_srvs::srv::Trigger::Response::SharedPtr response) { release(*request, *response); },
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
 
     setpoint_timer_ = create_wall_timer(
       std::chrono::duration<double>(1.0 / setpoint_rate_),
@@ -542,7 +543,6 @@ private:
         response.cell_voltage = battery.cell_voltage[0];
       }
     }
-    response.success = true;
   }
 
   void check_state()
@@ -627,7 +627,7 @@ private:
     if (future.wait_for(2s) != std::future_status::ready) {
       throw std::runtime_error("Timed out calling " + service_name);
     }
-    return future;
+    return future.future.share();
   }
 
   void offboard_and_arm()
