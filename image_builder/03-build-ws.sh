@@ -33,7 +33,7 @@ chroot "$ROOTFS" /bin/bash -lc '
     set +u
     source install/setup.bash
     ROS_DOMAIN_ID=57 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
-        CYCLONEDDS_URI="file://$PWD/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml" \
+        CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml \
         python3 src/clover_bringup/tests/check_graph.py --mavros
     rm -rf build log
 '
