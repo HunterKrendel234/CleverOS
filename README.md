@@ -1,6 +1,6 @@
 # CloverOS для Raspberry Pi 4B
 
-CloverOS — образ Clover 4 на Ubuntu Server 24.04 LTS и ROS 2 Jazzy. Он рассчитан на Raspberry Pi 4B с 2 GB RAM и сохраняет знакомые ROS-интерфейсы Clover 0.25.
+CloverOS - образ Clover 4 на Ubuntu Server 24.04 LTS и ROS 2 Jazzy. Он рассчитан на Raspberry Pi 4B с 2 GB RAM и сохраняет знакомые ROS-интерфейсы Clover 0.25.
 
 ## Что изменено
 
@@ -14,7 +14,7 @@ CloverOS — образ Clover 4 на Ubuntu Server 24.04 LTS и ROS 2 Jazzy. О
 
 ## Первый запуск и Wi-Fi
 
-При пустых `ssid` и `psk` дрон создаёт сеть `clover-XXXX` с адресом `192.168.11.1`. Стандартный пароль точки доступа — `cloverwifi`. Подключитесь к ней, откройте панель в браузере по адресу `http://192.168.11.1/` и при необходимости настройте роутер в файле `/boot/firmware/clover-wifi.ini`:
+При пустых `ssid` и `psk` дрон создаёт сеть `clover-XXXX` с адресом `192.168.11.1`. Стандартный пароль точки доступа - `cloverwifi`. Подключитесь к ней, откройте панель в браузере по адресу `http://192.168.11.1/` и при необходимости настройте роутер в файле `/boot/firmware/clover-wifi.ini`:
 
 ```ini
 [wifi]
@@ -44,9 +44,3 @@ sudo clover-show off
 ```
 
 Проверить состояние можно командой `clover-show status`.
-
-## Сборка образа
-
-В GitHub откройте **Actions → Build and release CloverOS image → Run workflow**, укажите тег выпуска, например `v1.0.0-ros2`, и запустите workflow. После успешной сборки в GitHub Release появятся готовый образ `clover-rpi4b-<тег>.img.xz` и файл контрольной суммы `.sha256`. Workflow также запускается при отправке тега `v*`.
-
-Образ строится модульными скриптами из `image_builder/`; документация загружается отдельно из upstream Clover `v0.25`, поэтому сборке не требуется gitignored каталог `reference/`.
