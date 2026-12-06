@@ -367,7 +367,6 @@ public:
     put_markers_count_to_covariance_ = declare_parameter<bool>(
       "put_markers_count_to_covariance", false);
     dictionary_id_ = declare_parameter<int>("dictionary", 2);
-    image_topic_ = declare_parameter<std::string>("image_topic", "/main_camera/image_raw");
     camera_info_topic_ = declare_parameter<std::string>(
       "camera_info_topic", "/main_camera/camera_info");
     markers_topic_ = declare_parameter<std::string>("markers_topic", "/aruco_detect/markers");
@@ -392,13 +391,10 @@ public:
       "/aruco_map/pose", qos);
     markers_sub_ = create_subscription<MarkerArray>(
       markers_topic_, qos,
-      [this](MarkerArray::ConstSharedPtr message) { detected_markers_ = std::move(message); });
+      [this](MarkerArray::ConstSharedPtr message) { process(*message); });
     info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       camera_info_topic_, qos,
       [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) { camera_info_ = message; });
-    image_sub_ = create_subscription<sensor_msgs::msg::Image>(
-      image_topic_, qos,
-      [this](sensor_msgs::msg::Image::ConstSharedPtr message) { process(message); });
     transform_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
     static_transform_broadcaster_ =
       std::make_shared<tf2_ros::StaticTransformBroadcaster>(this);
@@ -573,24 +569,19 @@ private:
     static_transform_broadcaster_->sendTransform(marker_transforms);
   }
 
-  void process(const sensor_msgs::msg::Image::ConstSharedPtr & image)
+  void process(const MarkerArray & detected)
   {
-    if (!image || !camera_info_ || !detected_markers_ || map_markers_.markers.empty()) {
+    if (!camera_info_ || map_markers_.markers.empty() || detected.markers.empty() ||
+      detected.header.frame_id != camera_info_->header.frame_id ||
+      camera_info_->k[0] <= 0.0 || camera_info_->k[4] <= 0.0)
+    {
       return;
     }
-    if (detected_markers_->header.frame_id != image->header.frame_id) {
-      return;
-    }
-    const rclcpp::Time image_stamp(image->header.stamp, get_clock()->get_clock_type());
-    const rclcpp::Time markers_stamp(
-      detected_markers_->header.stamp, get_clock()->get_clock_type());
-    if (std::abs((image_stamp - markers_stamp).seconds()) > 0.15) {
-      return;
-    }
+    const rclcpp::Time markers_stamp(detected.header.stamp, get_clock()->get_clock_type());
     try {
       std::vector<int> ids;
       std::vector<std::vector<cv::Point2f>> corners;
-      for (const auto & marker : detected_markers_->markers) {
+      for (const auto & marker : detected.markers) {
         ids.push_back(static_cast<int>(marker.id));
         corners.push_back({
           {marker.c1.x, marker.c1.y}, {marker.c2.x, marker.c2.y},
@@ -635,7 +626,7 @@ private:
         return;
       }
       geometry_msgs::msg::TransformStamped transform;
-      transform.header = detected_markers_->header;
+      transform.header = detected.header;
       transform.child_frame_id = frame_id_;
       transform.transform.translation.x = translation[0];
       transform.transform.translation.y = translation[1];
@@ -644,7 +635,7 @@ private:
       if (!known_vertical_.empty()) {
         try {
           const auto vertical = tf_buffer_.lookupTransform(
-            image->header.frame_id, known_vertical_, image_stamp, 20ms);
+            detected.header.frame_id, known_vertical_, markers_stamp, 20ms);
           transform.transform.rotation = align_to_vertical(
             transform.transform.rotation, vertical.transform.rotation, flip_vertical_, auto_flip_);
         } catch (const tf2::TransformException & error) {
@@ -678,8 +669,6 @@ private:
       }
       pose_pub_->publish(pose);
 
-    } catch (const cv_bridge::Exception & error) {
-      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Image conversion failed: %s", error.what());
     } catch (const cv::Exception & error) {
       RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "OpenCV failed: %s", error.what());
     }
@@ -687,7 +676,7 @@ private:
 
   std::string map_file_, frame_id_, markers_parent_frame_, marker_child_prefix_;
   std::string known_vertical_;
-  std::string image_topic_, camera_info_topic_, markers_topic_;
+  std::string camera_info_topic_, markers_topic_;
   int dictionary_id_{2};
   bool flip_vertical_{false}, auto_flip_{false}, put_markers_count_to_covariance_{false};
   std::vector<int> ids_;
@@ -700,13 +689,11 @@ private:
 #endif
   cv::Ptr<cv::aruco::Board> board_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
-  MarkerArray::ConstSharedPtr detected_markers_;
   tf2_ros::Buffer tf_buffer_;
   rclcpp::CallbackGroup::SharedPtr tf_callback_group_;
   std::shared_ptr<tf2_ros::TransformListener> transform_listener_;
   std::shared_ptr<tf2_ros::TransformBroadcaster> transform_broadcaster_;
   std::shared_ptr<tf2_ros::StaticTransformBroadcaster> static_transform_broadcaster_;
-  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
   rclcpp::Subscription<MarkerArray>::SharedPtr markers_sub_;
   rclcpp::Publisher<MarkerArray>::SharedPtr markers_pub_;

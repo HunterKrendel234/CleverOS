@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import time
 
 import rclpy
@@ -35,7 +36,7 @@ class Selfcheck(Node):
         )
         self.create_subscription(State, "/mavros/state", self._state, qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "/mavros/local_position/pose", self._mark("pose"), qos_profile_sensor_data)
-        self.create_subscription(Range, "/rangefinder/range", self._mark("range"), qos_profile_sensor_data)
+        self.create_subscription(Range, "/rangefinder/range", self._range, qos_profile_sensor_data)
         self.create_subscription(Image, "/main_camera/image_raw", self._mark("camera"), qos_profile_sensor_data)
         self.create_subscription(LedState, "/led/state", self._mark("led"), led_qos)
 
@@ -43,6 +44,10 @@ class Selfcheck(Node):
         self.received.add("mavros")
         self.connected = bool(message.connected)
         self.armed = bool(message.armed)
+
+    def _range(self, message: Range) -> None:
+        if math.isfinite(message.range) and message.min_range <= message.range <= message.max_range:
+            self.received.add("range")
 
     def _mark(self, key: str):
         def callback(_message) -> None:

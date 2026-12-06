@@ -308,7 +308,7 @@ class CloverShowNode(Node):
             ("navigate", "/navigate"), ("set_position", "/set_position"),
             ("set_rates", "/set_rates"), ("set_mode", "/mavros/set_mode"),
             ("get_telemetry", "/get_telemetry"), ("arming", "/mavros/cmd/arming"),
-            ("land", "/land"), ("param_get", "/mavros/param/get"),
+            ("land", "/land"), ("param_get", "/mavros/param/get_parameters"),
         )
         failures = []
         for key, service_name in service_names:
@@ -355,10 +355,10 @@ class CloverShowNode(Node):
         names = ("CAL_GYRO0_ID", "CAL_MAG0_ID", "CAL_ACC0_ID")
         labels = ("gyro", "mag", "acc")
         responses = [self.control.get_param(name) for name in names]
-        if any(response is None or not response.success for response in responses):
+        if any(response is None for response in responses):
             return "NO_INFO"
         uncalibrated = [f"{label}: uncalibrated" for label, response in zip(labels, responses)
-                        if response.value.integer == 0]
+                        if response == 0]
         return "; ".join(uncalibrated) if uncalibrated else "OK"
 
     def load_params(self) -> bool:

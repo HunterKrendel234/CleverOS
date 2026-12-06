@@ -16,8 +16,9 @@ from clover_msgs.srv import (
     SetRates,
     SetVelocity,
 )
-from mavros_msgs.srv import CommandBool, CommandLong, ParamGet, ParamSet, SetMode
-from mavros_msgs.msg import ParamValue
+from mavros_msgs.srv import CommandBool, CommandLong, ParamSetV2, SetMode
+from rcl_interfaces.msg import ParameterType
+from rcl_interfaces.srv import GetParameters
 from rclpy.node import Node
 from std_srvs.srv import Trigger
 
@@ -42,8 +43,8 @@ class CloverControl:
             "set_mode": node.create_client(SetMode, "/mavros/set_mode"),
             "arming": node.create_client(CommandBool, "/mavros/cmd/arming"),
             "command_long": node.create_client(CommandLong, "/mavros/cmd/command"),
-            "param_get": node.create_client(ParamGet, "/mavros/param/get"),
-            "param_set": node.create_client(ParamSet, "/mavros/param/set"),
+            "param_get": node.create_client(GetParameters, "/mavros/param/get_parameters"),
+            "param_set": node.create_client(ParamSetV2, "/mavros/param/set"),
         }
 
     def call(self, key: str, request: Any, timeout: float = 5.0) -> Any | None:
@@ -144,18 +145,27 @@ class CloverControl:
             setattr(request, f"param{index}", float(value))
         return self.call("command_long", request)
 
-    def get_param(self, name: str) -> Any | None:
-        request = ParamGet.Request()
-        request.param_id = name
-        return self.call("param_get", request, timeout=1.0)
+    def get_param(self, name: str) -> int | float | None:
+        request = GetParameters.Request(names=[name])
+        response = self.call("param_get", request, timeout=1.0)
+        if response is None or not response.values:
+            return None
+        value = response.values[0]
+        if value.type == ParameterType.PARAMETER_INTEGER:
+            return value.integer_value
+        if value.type == ParameterType.PARAMETER_DOUBLE:
+            return value.double_value
+        return None
 
     def set_param(self, name: str, *, integer: int | None = None,
                   real: float | None = None) -> Any | None:
-        request = ParamSet.Request()
-        request.param_id = name
-        request.value = ParamValue()
+        request = ParamSetV2.Request(param_id=name)
         if integer is not None:
-            request.value.integer = int(integer)
-        if real is not None:
-            request.value.real = float(real)
-        return self.call("param_set", request, timeout=1.0)
+            request.value.type = ParameterType.PARAMETER_INTEGER
+            request.value.integer_value = int(integer)
+        elif real is not None:
+            request.value.type = ParameterType.PARAMETER_DOUBLE
+            request.value.double_value = float(real)
+        else:
+            raise ValueError("A parameter value is required")
+        return self.call("param_set", request)

@@ -180,6 +180,14 @@ private:
       return;
     }
 
+    if (!std::isfinite(info->k[0]) || !std::isfinite(info->k[4]) ||
+      info->k[0] <= 0.0 || info->k[4] <= 0.0)
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 30000,
+        "Optical flow requires calibrated camera intrinsics");
+      return;
+    }
+
     try {
       const auto matrix = camera_matrix(*info);
       const cv::Mat distortion(info->d, true);
