@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -315,13 +316,13 @@ class _FakeDashboardNode:
 
     def calibration_trigger_future(self):
         self.trigger_called = True
-        future = asyncio.get_running_loop().create_future()
+        future = Future()
         future.set_result(SimpleNamespace(success=True, message="Калибровка запущена"))
         return future
 
     def calibration_pause_future(self, paused: bool):
         self.pause_value = paused
-        future = asyncio.get_running_loop().create_future()
+        future = Future()
         future.set_result(SimpleNamespace(success=True, message="Автокалибровка приостановлена"))
         return future
 
