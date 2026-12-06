@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+partition=$(findmnt -eno SOURCE /)
+partition=$(readlink -f "$partition")
+disk=$(lsblk -ndo PKNAME "$partition")
+number=$(cat "/sys/class/block/${partition##*/}/partition")
+if result=$(LC_ALL=C growpart "/dev/$disk" "$number" 2>&1); then
+    echo "$result"
+elif [[ $result != NOCHANGE:* ]]; then
+    echo "$result" >&2
+    exit 1
+fi
+resize2fs "$partition"
+touch /var/lib/clover-root-expanded

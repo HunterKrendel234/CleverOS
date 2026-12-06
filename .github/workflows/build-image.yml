@@ -33,6 +33,7 @@ jobs:
             curl \
             dosfstools \
             e2fsprogs \
+            expect \
             git \
             gh \
             gpg \

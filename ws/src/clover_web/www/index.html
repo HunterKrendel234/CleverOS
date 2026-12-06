@@ -7,8 +7,8 @@
   <title>CloverOS · Полётная станция</title>
   <link rel="stylesheet" href="/assets/app.css">
   <link rel="stylesheet" href="/assets/layout.css">
-  <script defer src="/assets/vendor/three.min.js"></script>
-  <script defer src="/assets/vendor/OrbitControls.js"></script>
+  <script defer src="/vendor/three.min.js"></script>
+  <script defer src="/vendor/OrbitControls.js"></script>
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
@@ -32,7 +32,7 @@
 
     <main class="main-area">
       <header class="topbar">
-        <div><p class="eyebrow">CLOVER 4 · ROS 2 JAZZY</p><h1 id="page-title">Обзор</h1></div>
+        <div><h1 id="page-title">Обзор</h1></div>
         <div class="topbar-right"><span class="connection-pill"><i class="live-dot" id="status-dot"></i><span id="fcu-label">Ожидание FCU</span></span><span class="clock" id="clock">--:--:--</span></div>
       </header>
 
@@ -44,19 +44,19 @@
         </div>
         <div class="overview-grid">
           <article class="panel video-panel">
-            <div class="panel-heading"><div><span class="eyebrow">КАМЕРА</span><h2 id="overview-stream-name">main</h2></div><span class="stream-live"><i></i> LIVE</span></div>
+            <div class="panel-heading"><div><h2 id="overview-stream-name">main</h2></div><span class="stream-live"><i></i> LIVE</span></div>
             <div class="video-frame"><img id="overview-stream" alt="Поток камеры Clover"><div class="video-empty" id="overview-empty">Ожидание видеопотока</div></div>
             <a class="open-stream" id="overview-open" href="#" target="_blank" rel="noopener">Открыть в отдельном окне <span>↗</span></a>
           </article>
           <article class="panel map-preview-panel" id="map-preview-panel">
-            <div class="panel-heading"><div><span class="eyebrow">АРУКО</span><h2 id="map-title">Карта меток</h2></div><span class="badge" id="map-enabled-badge">ВЫКЛ</span></div>
-            <div class="map-preview"><img id="map-preview" src="/api/aruco_map.svg" alt="Предпросмотр карты ArUco"><div class="map-disabled" id="map-disabled">Карта ArUco отключена</div></div>
+            <div class="panel-heading"><div><h2 id="map-title">Карта меток</h2></div><span class="badge" id="map-enabled-badge">ВЫКЛ</span></div>
+            <div class="map-preview"><img id="map-preview" alt="Предпросмотр карты ArUco"><div class="map-disabled" id="map-disabled">Изображение карты недоступно</div></div>
             <div class="map-meta" id="map-meta">Ожидание карты</div>
           </article>
         </div>
 
         <div class="critical-banner" id="critical-banner" role="alert" aria-live="assertive" hidden>
-          <div class="critical-mark">!</div><div class="critical-content"><span class="eyebrow">ТРЕБУЕТСЯ ВНИМАНИЕ</span><div id="critical-list"></div></div>
+          <div class="critical-mark">!</div><div class="critical-content"><div id="critical-list"></div></div>
         </div>
 
         <div class="status-bar" aria-label="Состояние системы">
@@ -69,7 +69,7 @@
       </section>
 
       <section class="page" id="page-topics">
-        <div class="page-intro"><div><p class="eyebrow">ROS GRAPH</p><h2>Активные топики</h2></div><label class="check-label"><input id="hide-mavlink" type="checkbox" checked>Скрыть MAVLink топики</label></div>
+        <div class="page-intro"><div><h2>Активные топики</h2></div><label class="check-label"><input id="hide-mavlink" type="checkbox" checked>Скрыть MAVLink топики</label></div>
         <div class="panel topic-panel"><div class="topic-table-head"><span>ИМЯ</span><span>ТИП</span><span>СОСТОЯНИЕ</span></div><div id="topic-list"><p class="empty-state">Ожидание списка топиков ROS 2</p></div></div>
       </section>
 
@@ -79,25 +79,26 @@
           <button class="stream-tab" data-topic="/main_camera/image_raw_throttled">HD</button>
           <button class="stream-tab" data-topic="/aruco_detect/debug">aruco detect debug</button>
           <button class="stream-tab" data-topic="/optical_flow/debug">optical flow</button>
+          <button class="stream-tab" data-topic="/aruco_map/image">Карта ArUco</button>
         </div>
-        <article class="panel large-video-panel"><div class="panel-heading"><div><span class="eyebrow">ВИДЕОПОТОК</span><h2 id="images-stream-name">main</h2></div><span class="stream-live"><i></i> LIVE</span></div><div class="video-frame large"><img id="images-stream" alt="Выбранный поток изображений"><div class="video-empty" id="images-empty">Ожидание видеопотока</div></div><a class="open-stream" id="images-open" href="#" target="_blank" rel="noopener">Открыть в новой вкладке <span>↗</span></a></article>
+        <article class="panel large-video-panel"><div class="panel-heading"><div><h2 id="images-stream-name">main</h2></div><span class="stream-live"><i></i> LIVE</span></div><div class="video-frame large"><img id="images-stream" alt="Выбранный поток изображений"><div class="video-empty" id="images-empty">Ожидание видеопотока</div></div><a class="open-stream" id="images-open" href="#" target="_blank" rel="noopener">Открыть в новой вкладке <span>↗</span></a></article>
       </section>
 
       <section class="page" id="page-visualization">
-        <div class="page-intro"><div><p class="eyebrow">LIVE TELEMETRY</p><h2>3D визуализация</h2></div><div class="legend"><span><i class="legend-drone"></i>Аппарат</span><span><i class="legend-target"></i>Цель</span><span><i class="legend-ground"></i>Проекция</span></div></div>
+        <div class="page-intro"><div><h2>3D визуализация</h2></div><div class="legend"><span><i class="legend-drone"></i>Аппарат</span><span><i class="legend-target"></i>Цель</span><span><i class="legend-ground"></i>Проекция</span></div></div>
         <div class="panel scene-panel"><div id="scene-container"><div class="scene-loading" id="scene-message">Загрузка 3D сцены…</div></div><div class="scene-hud"><span><b id="scene-altitude">0.00 м</b><small>ВЫСОТА</small></span><span><b id="scene-speed">0.00 м/с</b><small>СКОРОСТЬ</small></span><span><b id="scene-frame">—</b><small>СИСТЕМА КООРДИНАТ</small></span></div></div>
       </section>
 
       <section class="page" id="page-calibration">
-        <div class="page-intro"><div><p class="eyebrow">FLIGHT CONTROLLER</p><h2>Калибровка</h2></div><span class="calibration-connection" id="calibration-fcu-badge"><i class="live-dot offline"></i>Нет связи с FCU</span></div>
+        <div class="page-intro"><div><h2>Калибровка</h2></div><span class="calibration-connection" id="calibration-fcu-badge"><i class="live-dot offline"></i>Нет связи с FCU</span></div>
         <div class="calibration-grid">
           <article class="panel calibration-scene-panel">
-            <div class="panel-heading"><div><span class="eyebrow">ATTITUDE REFERENCE</span><h2>Положение аппарата</h2></div><span class="badge">3D</span></div>
+            <div class="panel-heading"><div><h2>Положение аппарата</h2></div><span class="badge">3D</span></div>
             <div id="calibration-scene-container"><div class="scene-loading" id="calibration-scene-message">Загрузка модели…</div></div>
           </article>
           <div class="calibration-side">
             <article class="panel calibration-card">
-              <div class="panel-heading"><div><span class="eyebrow">LIVE ATTITUDE</span><h2>Ориентация</h2></div><span class="badge" id="calibration-arm-badge">DISARMED</span></div>
+              <div class="panel-heading"><div><h2>Ориентация</h2></div><span class="badge" id="calibration-arm-badge">DISARMED</span></div>
               <div class="attitude-grid">
                 <div><span>Крен (Roll)</span><strong id="calibration-roll">0.0°</strong></div>
                 <div><span>Тангаж (Pitch)</span><strong id="calibration-pitch">0.0°</strong></div>
@@ -105,7 +106,7 @@
               </div>
             </article>
             <article class="panel calibration-card auto-calibration-card">
-              <div class="panel-heading"><div><span class="eyebrow">AUTOMATIC SCHEDULE</span><h2>Автокалибровка</h2></div><span class="badge" id="calibration-state-badge">Ожидание запуска</span></div>
+              <div class="panel-heading"><div><h2>Автокалибровка</h2></div><span class="badge" id="calibration-state-badge">Ожидание запуска</span></div>
               <div class="calibration-countdown" id="calibration-countdown">До следующей автокалибровки: --:--</div>
               <div class="calibration-result"><span>Последний результат</span><strong id="calibration-last-result">Пока нет данных</strong></div>
               <div class="calibration-actions">
@@ -118,10 +119,10 @@
         </div>
       </section>
 
-      <section class="page terminal-page" id="page-terminal"><div class="page-intro"><div><p class="eyebrow">REMOTE CONSOLE</p><h2>Терминал</h2></div><a class="open-stream" href="/terminal/" target="_blank" rel="noopener">Открыть отдельно ↗</a></div><div class="panel terminal-panel"><iframe src="/terminal/" title="Веб-терминал Clover" loading="lazy"></iframe></div></section>
+      <section class="page terminal-page" id="page-terminal"><div class="page-intro"><div><h2>Терминал</h2></div><a class="open-stream" href="/terminal/" target="_blank" rel="noopener">Открыть отдельно ↗</a></div><div class="panel terminal-panel"><iframe data-src="/terminal/" title="Веб-терминал Clover" loading="lazy"></iframe></div></section>
 
       <section class="page" id="page-logs">
-        <div class="page-intro"><div><p class="eyebrow">ON-DEMAND SYSTEM OUTPUT</p><h2>Логи</h2></div><span class="log-connection" id="logs-connection"><i class="live-dot offline"></i>Не подключено</span></div>
+        <div class="page-intro"><div><h2>Логи</h2></div><span class="log-connection" id="logs-connection"><i class="live-dot offline"></i>Не подключено</span></div>
         <article class="panel logs-panel">
           <div class="logs-toolbar">
             <label class="log-select-label">Источник

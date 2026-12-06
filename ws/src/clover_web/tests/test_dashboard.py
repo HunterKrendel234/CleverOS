@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
+import threading
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -206,6 +207,41 @@ class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["calibration"]["state"], "idle")
         self.assertTrue(payload["calibration"]["connected"])
         await socket.close()
+
+    async def test_map_route_uses_ros_pixels_and_returns_404_when_missing(self):
+        self.node.map_image = lambda: None
+        response = await self.client.get("/api/aruco_map.png")
+        self.assertEqual(response.status, 404)
+        image = SimpleNamespace(encoding="mono8", width=2, height=2, step=2,
+                                data=bytes((0, 255, 255, 0)),
+                                header=SimpleNamespace(stamp=SimpleNamespace(sec=1, nanosec=2)))
+        self.node.map_image = lambda: image
+        response = await self.client.get("/api/aruco_map.png")
+        self.assertEqual(response.content_type, "image/png")
+        self.assertTrue((await response.read()).startswith(b"\x89PNG\r\n\x1a\n"))
+        response = await self.client.get("/api/aruco_map.png", headers={"If-None-Match": '"1-2"'})
+        self.assertEqual(response.status, 304)
+
+    async def test_health_responds_while_status_snapshot_waits(self):
+        snapshot = self.node.snapshot
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_snapshot():
+            started.set()
+            release.wait(5)
+            return snapshot()
+
+        self.node.snapshot = slow_snapshot
+        request = asyncio.create_task(self.client.get("/api/status"))
+        try:
+            self.assertTrue(await asyncio.to_thread(started.wait, 1))
+            health = await asyncio.wait_for(self.client.get("/api/health"), timeout=1)
+            self.assertEqual(health.status, 200)
+        finally:
+            release.set()
+            response = await request
+            self.assertEqual(response.status, 200)
 
     async def test_trigger_route_returns_ros_service_result(self) -> None:
         response = await self.client.post("/api/calibration/trigger")

@@ -63,6 +63,7 @@ class DashboardNode(Node):
         self._pose: dict[str, Any] | None = None
         self._velocity: dict[str, Any] | None = None
         self._led: dict[str, Any] = {"effect": "off", "r": 96, "g": 104, "b": 120, "active": False}
+        self._target_received = False
         self._target: dict[str, Any] = {
             "active": False,
             "frame_id": "",
@@ -80,6 +81,7 @@ class DashboardNode(Node):
             "last_completed_ts": None,
         }
         self._last_camera_frame: float | None = None
+        self._map_image: Image | None = None
         self._topics: list[dict[str, str]] = []
         self._previews: dict[str, dict[str, Any]] = {}
 
@@ -96,8 +98,9 @@ class DashboardNode(Node):
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
+        self.create_subscription(Image, "/aruco_map/image", self._on_map_image, led_qos)
         self.create_subscription(LedState, "/led/state", self._on_led, led_qos)
-        self.create_subscription(NavTarget, "/simple_offboard/target", self._on_target, 10)
+        self.create_subscription(NavTarget, "/simple_offboard/target", self._on_target, led_qos)
         self.create_subscription(String, "/autocalib/status", self._on_calibration, led_qos)
         self.create_subscription(TFMessage, "/tf", self._on_tf, 100)
         self.create_subscription(
@@ -115,6 +118,14 @@ class DashboardNode(Node):
         self._calibration_pause_client = self.create_client(SetBool, "/autocalib/set_paused")
         self._topic_timer = self.create_timer(1.0, self._refresh_topics)
         self._refresh_topics()
+
+    def _on_map_image(self, message: Image) -> None:
+        with self._lock:
+            self._map_image = message
+
+    def map_image(self) -> Image | None:
+        with self._lock:
+            return self._map_image
 
     def _on_fcu_state(self, message: State) -> None:
         with self._lock:
@@ -196,6 +207,7 @@ class DashboardNode(Node):
     def _on_target(self, message: NavTarget) -> None:
         point = message.position_in_map
         with self._lock:
+            self._target_received = True
             self._target = {
                 "active": bool(message.active),
                 "frame_id": message.frame_id,
@@ -276,6 +288,8 @@ class DashboardNode(Node):
         with self._lock:
             self._topics = sorted(topics, key=lambda topic: topic["name"])
             active = {topic["name"] for topic in topics}
+            if "/aruco_map/image" not in active:
+                self._map_image = None
             stale = [
                 topic
                 for topic, preview in self._previews.items()
@@ -392,6 +406,8 @@ class DashboardNode(Node):
             last_camera = self._last_camera_frame
             topics = copy.deepcopy(self._topics) if include_topics else []
             transforms = copy.deepcopy(self._transforms)
+            map_stamp = self._map_image.header.stamp if self._map_image is not None else None
+            target_received = self._target_received
             px4_alerts = self._critical_errors.snapshot()
 
         fcu_age = now - (fcu["last_received"] or self._started_at)
@@ -452,7 +468,7 @@ class DashboardNode(Node):
             )
             if transformed_goal is not None:
                 target["position_in_map"] = dict(zip(("x", "y", "z"), transformed_goal))
-        elif not target["active"]:
+        elif not target_received and fcu["armed"] and fcu_age <= self._stale_timeout_sec:
             target_origin = transforms.transform_point("navigate_target", "aruco_map", (0.0, 0.0, 0.0))
             if target_origin is not None:
                 target["active"] = True
@@ -462,7 +478,12 @@ class DashboardNode(Node):
 
         return {
             "timestamp": time.time(),
-            "fcu": {"connected": fcu["connected"], "armed": fcu["armed"], "age_sec": fcu_age},
+            "fcu": {
+                "connected": fcu["connected"] and fcu_age <= self._stale_timeout_sec,
+                "armed": fcu["armed"],
+                "age_sec": fcu_age,
+            },
+            "map_image_revision": f"{map_stamp.sec}-{map_stamp.nanosec}" if map_stamp else None,
             "battery": battery,
             "rangefinder": rangefinder,
             "pose": position or {"frame_id": "aruco_map", "x": 0.0, "y": 0.0, "z": 0.0, "roll": 0.0, "pitch": 0.0, "yaw": 0.0},

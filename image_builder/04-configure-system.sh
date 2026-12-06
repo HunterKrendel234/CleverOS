@@ -35,7 +35,8 @@ rsync -a --delete "$WORK_DIR/docs-site/" "$ROOTFS/var/www/clover/docs/"
 ln -sfn /boot/firmware/clover-wifi.ini "$ROOTFS/etc/clover/wifi.ini"
 ln -sfn /etc/nginx/sites-available/clover "$ROOTFS/etc/nginx/sites-enabled/clover"
 rm -f "$ROOTFS/etc/nginx/sites-enabled/default"
-for unit in clover-wifi clover clover-web-backend clover-web clover-ttyd clover-autocalib clover-show; do
+install -D -m 0755 "$REPO_ROOT/system/clover-growroot" "$ROOTFS/usr/local/sbin/clover-growroot"
+for unit in clover-led clover-growroot clover-wifi clover clover-web-backend clover-web clover-ttyd clover-autocalib clover-show; do
     copy_unit "$unit"
 done
 
@@ -68,16 +69,51 @@ fi
 if ! chroot "$ROOTFS" /usr/bin/getent passwd clover >/dev/null; then
     chroot "$ROOTFS" /usr/sbin/useradd --create-home --shell /bin/bash clover
 fi
-for group in dialout i2c spi gpio video systemd-journal adm; do
+chroot "$ROOTFS" /usr/bin/getent group clover-led >/dev/null || chroot "$ROOTFS" /usr/sbin/groupadd --system clover-led
+printf 'SUBSYSTEM=="mem", KERNEL=="mem", GROUP="clover-led", MODE="0660"\n' > "$ROOTFS/etc/udev/rules.d/99-clover-led.rules"
+for group in netdev sudo dialout i2c spi gpio video systemd-journal adm; do
     chroot "$ROOTFS" /usr/bin/getent group "$group" >/dev/null || chroot "$ROOTFS" /usr/sbin/groupadd --system "$group"
     chroot "$ROOTFS" /usr/sbin/usermod -aG "$group" clover
 done
+cp -a --update=none "$ROOTFS/etc/skel/." "$ROOTFS/home/clover/"
+cat >> "$ROOTFS/home/clover/.bashrc" <<'EOF'
+source /opt/ros/jazzy/setup.bash
+source /home/clover/clover_ws/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml
+EOF
+printf 'clover\n' > "$ROOTFS/etc/hostname"
+sed -i '/^127\.0\.1\.1[[:space:]]/d' "$ROOTFS/etc/hosts"
+printf '127.0.1.1 clover\n' >> "$ROOTFS/etc/hosts"
+install -d "$ROOTFS/etc/cloud/cloud.cfg.d" "$ROOTFS/etc/netplan"
+printf 'preserve_hostname: true\nmanage_etc_hosts: false\nnetwork: {config: disabled}\n' > "$ROOTFS/etc/cloud/cloud.cfg.d/99-clover.cfg"
+printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > "$ROOTFS/etc/netplan/99-clover.yaml"
+chmod 600 "$ROOTFS/etc/netplan/99-clover.yaml"
 printf 'clover:clover\n' | chroot "$ROOTFS" /usr/sbin/chpasswd
 printf 'clover ALL=(ALL) NOPASSWD:ALL\n' > "$ROOTFS/etc/sudoers.d/90-clover"
 chmod 0440 "$ROOTFS/etc/sudoers.d/90-clover"
 chroot "$ROOTFS" /usr/bin/chown -R clover:clover /home/clover
 
-systemctl --root="$ROOTFS" enable NetworkManager.service chrony.service \
+systemctl --root="$ROOTFS" enable clover-growroot.service avahi-daemon.service NetworkManager.service chrony.service \
     clover-wifi.service clover.service clover-web-backend.service clover-web.service clover-ttyd.service clover-autocalib.service
 systemctl --root="$ROOTFS" disable clover-show.service nginx.service 2>/dev/null || true
+systemctl --root="$ROOTFS" mask ttyd.service
+chroot "$ROOTFS" /usr/sbin/nginx -t
+CLOVER_TEST_ROOT="$ROOTFS" expect <<'EOF'
+set timeout 20
+spawn chroot $env(CLOVER_TEST_ROOT) /usr/sbin/runuser -u nobody -- /usr/bin/su --login clover
+expect {
+    "Password:" { send "clover\r" }
+    timeout { exit 1 }
+    eof { exit 1 }
+}
+send {test "$(id -un)" = clover && test "$ROS_DISTRO" = jazzy && [[ "$AMENT_PREFIX_PATH" == *clover_ws/install* ]] && printf 'AUTH_%s\n' OK}
+send "\r"
+expect {
+    "AUTH_OK" { send "exit\r" }
+    timeout { exit 1 }
+    eof { exit 1 }
+}
+expect eof
+EOF
 log 'Installed offline UI/docs, Clover system files, boot interfaces, user access, and systemd defaults.'

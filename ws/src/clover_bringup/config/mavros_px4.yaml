@@ -1,0 +1,25 @@
+/**/local_position:
+  ros__parameters:
+    frame_id: map
+    tf.send: true
+    tf.frame_id: map
+    tf.child_frame_id: base_link
+/**/setpoint_attitude:
+  ros__parameters:
+    use_quaternion: true
+/**/setpoint_raw:
+  ros__parameters:
+    thrust_scaling: 1.0
+/**/distance_sensor:
+  ros__parameters:
+    config: |
+      /mavros/distance_sensor/rangefinder:
+        id: 0
+        frame_id: rangefinder
+        field_of_view: 0.5
+        orientation: PITCH_270
+      /rangefinder/valid:
+        subscriber: true
+        id: 1
+        orientation: PITCH_270
+        covariance: 1

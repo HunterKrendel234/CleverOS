@@ -7,8 +7,10 @@
     "/main_camera/image_raw_throttled": "HD",
     "/aruco_detect/debug": "aruco detect debug",
     "/optical_flow/debug": "optical flow",
+    "/aruco_map/image": "Карта ArUco",
   };
-  const streamUrl = (topic) => `/stream/stream?topic=${encodeURIComponent(topic)}&type=mjpeg`;
+  const mapUrl = "/api/aruco_map.png";
+  const streamUrl = (topic) => topic === "/aruco_map/image" ? mapUrl : `/stream/stream?topic=${encodeURIComponent(topic)}&type=mjpeg`;
   const byId = (id) => document.getElementById(id);
   const state = { status: null, telemetry: null, topicTimer: null, topicSignature: null, three: null, calibrationThree: null, mapMarkers: [], logs: { socket: null, paused: false, records: [], reconnectTimer: null } };
   const statusBar = document.querySelector(".status-bar");
@@ -24,14 +26,19 @@
     document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `page-${page}`));
     const titles = { overview: "Обзор", topics: "Топики", images: "Изображения", visualization: "3D визуализация", calibration: "Калибровка", terminal: "Терминал", logs: "Логи" };
     byId("page-title").textContent = titles[page] || "CloverOS";
-    if (page === "images") {
-      const selected = document.querySelector('[data-stream-group="images"] .stream-tab.active');
-      if (selected) setStream("images", selected.dataset.topic);
+    for (const group of ["overview", "images"]) {
+      const image = byId(group + "-stream");
+      if (page === group && image.dataset.loaded !== "true") {
+        const selected = document.querySelector('[data-stream-group="' + group + '"] .stream-tab.active');
+        if (selected) setStream(group, selected.dataset.topic);
+      } else if (page !== group && image.dataset.loaded === "true") {
+        image.removeAttribute("src");
+        image.dataset.loaded = "false";
+      }
     }
-    if (page !== "images" && byId("images-stream").dataset.loaded === "true") {
-      byId("images-stream").removeAttribute("src");
-      byId("images-stream").dataset.loaded = "false";
-    }
+    const terminal = document.querySelector("#page-terminal iframe");
+    if (page === "terminal") terminal.src = terminal.dataset.src;
+    else if (terminal.hasAttribute("src")) terminal.removeAttribute("src");
     if (page === "visualization") requestAnimationFrame(resizeScene);
     if (page === "calibration") requestAnimationFrame(resizeCalibrationScene);
     if (page === "logs") startLogsStream();
@@ -54,7 +61,8 @@
     empty.textContent = `Ожидание ${label}`;
     image.onerror = () => { empty.textContent = `Поток ${label} недоступен`; };
     image.onload = () => { empty.textContent = ""; };
-    image.src = `${url}&_=${Date.now()}`;
+    image.src = url;
+    image.classList.toggle("map-image", topic === "/aruco_map/image");
     image.dataset.loaded = "true";
     image.dataset.topic = topic;
   }
@@ -74,7 +82,7 @@
     byId("backend-dot").className = `live-dot ${online ? "online" : "offline"}`;
     const fcuOnline = online && fcuConnected !== false;
     byId("status-dot").className = `live-dot ${fcuOnline ? "online" : "offline"}`;
-    byId("backend-label").textContent = online ? "ROS 2 подключён" : "Нет связи с backend";
+    byId("backend-label").textContent = online ? "ROS 2 подключён" : "Нет связи с бэкендом";
     byId("fcu-label").textContent = label || (online ? "FCU: ожидание" : "Ожидание FCU");
   }
 
@@ -92,7 +100,24 @@
     }
   }
 
+  function refreshMap(revision) {
+    const image = byId("map-preview");
+    const fallback = byId("map-disabled");
+    if (!revision) {
+      image.removeAttribute("src");
+      fallback.classList.add("visible");
+      return;
+    }
+    const url = mapUrl + "?v=" + encodeURIComponent(revision);
+    if (image.getAttribute("src") === url) return;
+    image.onload = () => { fallback.classList.remove("visible"); };
+    image.onerror = () => { fallback.classList.add("visible"); };
+    image.src = url;
+  }
+
+  let lastStatusAt = -Infinity;
   function renderStatus(data) {
+    lastStatusAt = performance.now();
     state.status = data;
     const fcu = data.fcu || {};
     setConnection(true, fcu.connected ? (fcu.armed ? "FCU · armed" : "FCU · disarmed") : "FCU · нет связи", Boolean(fcu.connected));
@@ -103,8 +128,9 @@
     byId("map-enabled-badge").textContent = map.enabled ? "ВКЛ" : "ВЫКЛ";
     byId("map-enabled-badge").classList.toggle("on", Boolean(map.enabled));
     byId("map-title").textContent = map.filename || "Карта меток";
-    byId("map-preview").style.display = map.enabled ? "block" : "none";
-    byId("map-disabled").classList.toggle("visible", !map.enabled);
+    if (map.enabled && byId("page-overview").classList.contains("active")) {
+      refreshMap(map.image_revision);
+    }
     const markerSize = Number(map.marker_size_m || 0);
     byId("map-meta").textContent = map.enabled
       ? `${map.marker_count || 0} меток · ${markerSize.toFixed(2)} м · словарь ${map.dictionary ?? "—"}`
@@ -314,18 +340,19 @@
   function connectSocket(path, onData) {
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const socket = new WebSocket(`${scheme}://${location.host}${path}`);
-    socket.addEventListener("open", () => { if (path === "/api/ws/status") setConnection(true); });
     socket.addEventListener("message", (event) => {
       try { onData(JSON.parse(event.data)); } catch (error) { console.warn("Invalid dashboard payload", error); }
     });
     socket.addEventListener("close", () => {
-      if (path === "/api/ws/status") setConnection(false);
       window.setTimeout(() => connectSocket(path, onData), 1800);
     });
     socket.addEventListener("error", () => socket.close());
   }
 
   setConnection(false);
+  window.setInterval(() => {
+    if (performance.now() - lastStatusAt > 8000) setConnection(false);
+  }, 1000);
   connectSocket("/api/ws/status", renderStatus);
   connectSocket("/api/ws/3d", updateScene);
   window.setInterval(() => { byId("clock").textContent = new Date().toLocaleTimeString("ru-RU", { hour12: false }); }, 1000);

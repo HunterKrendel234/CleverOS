@@ -1,0 +1,3 @@
+/**:
+  ros__parameters:
+    plugin_allowlist: [altitude, command, distance_sensor, rangefinder, ftp, global_position, imu, local_position, manual_control, param, px4flow, rc_io, setpoint_attitude, setpoint_position, setpoint_raw, setpoint_velocity, sys_status, sys_time, vision_pose]

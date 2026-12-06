@@ -379,11 +379,15 @@ public:
       static_cast<cv::aruco::PREDEFINED_DICTIONARY_NAME>(dictionary_id_));
 #endif
     load_map(map_file_);
-    rebuild_board();
+    if (!ids_.empty()) {
+      rebuild_board();
+    }
 
     const auto qos = rclcpp::SensorDataQoS();
     markers_pub_ = create_publisher<MarkerArray>(
       "/aruco_map/map", rclcpp::QoS(1).transient_local());
+    map_image_pub_ = create_publisher<sensor_msgs::msg::Image>(
+      "/aruco_map/image", rclcpp::QoS(1).transient_local());
     pose_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
       "/aruco_map/pose", qos);
     markers_sub_ = create_subscription<MarkerArray>(
@@ -406,6 +410,7 @@ public:
       tf_subscription_options, tf_subscription_options);
     tf_buffer_.setUsingDedicatedThread(true);
     publish_map();
+    publish_map_image();
     RCLCPP_INFO(get_logger(), "Loaded %zu ArUco map markers from '%s'",
       map_markers_.markers.size(), map_file_.c_str());
   }
@@ -442,7 +447,15 @@ private:
       parser >> yaw;
       parser >> pitch;
       parser >> roll;
-      if (id < 0 || !std::isfinite(length) || length <= 0.0 || !seen.insert(id).second) {
+#if CLOVER_HAS_MODERN_ARUCO
+      const int dictionary_size = dictionary_.bytesList.rows;
+#else
+      const int dictionary_size = dictionary_->bytesList.rows;
+#endif
+      if (id < 0 || id >= dictionary_size || !std::isfinite(length) || length <= 0.0 ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(yaw) ||
+        !std::isfinite(pitch) || !std::isfinite(roll) || !seen.insert(id).second)
+      {
         RCLCPP_WARN(get_logger(), "Skipping invalid or duplicate ArUco map marker %d", id);
         continue;
       }
@@ -480,6 +493,64 @@ private:
 #else
     board_ = cv::aruco::Board::create(object_points_, dictionary_, ids_);
 #endif
+  }
+
+  void publish_map_image()
+  {
+    if (ids_.empty()) {
+      return;
+    }
+    constexpr int size = 2000;
+    constexpr int margin = 30;
+    constexpr int marker_size = 112;
+    cv::Point2f lower(INFINITY, INFINITY), upper(-INFINITY, -INFINITY);
+    for (const auto & corners : object_points_) {
+      for (const auto & point : corners) {
+        lower.x = std::min(lower.x, point.x);
+        lower.y = std::min(lower.y, point.y);
+        upper.x = std::max(upper.x, point.x);
+        upper.y = std::max(upper.y, point.y);
+      }
+    }
+    const cv::Point2f span = upper - lower;
+    const float scale = (size - 2 * margin) / std::max(span.x, span.y);
+    const cv::Point2f offset((size - span.x * scale) / 2, (size - span.y * scale) / 2);
+    const cv::Point2f source[] = {{-0.5f, -0.5f}, {marker_size - 0.5f, -0.5f},
+      {marker_size - 0.5f, marker_size - 0.5f}};
+    cv::Mat preview(size, size, CV_8UC1, cv::Scalar(255));
+    for (size_t i = 0; i < ids_.size(); ++i) {
+      cv::Point2f target[3];
+      for (int j = 0; j < 3; ++j) {
+        const auto & corner = object_points_[i][j];
+        target[j] = offset + cv::Point2f(corner.x - lower.x, upper.y - corner.y) * scale;
+      }
+      const auto a = target[1] - target[0];
+      const auto b = target[2] - target[0];
+      if (std::abs(a.cross(b)) < 1.0) {
+        continue;  // A vertical marker has no area in the top-down projection.
+      }
+      cv::Mat marker;
+#if CLOVER_HAS_MODERN_ARUCO
+      cv::aruco::generateImageMarker(dictionary_, ids_[i], marker_size, marker);
+#else
+      cv::aruco::drawMarker(dictionary_, ids_[i], marker_size, marker);
+#endif
+      const cv::Point2f fourth = target[0] + target[2] - target[1];
+      const auto bounds = cv::boundingRect(std::vector<cv::Point2f>{
+        target[0], target[1], target[2], fourth}) & cv::Rect(0, 0, size, size);
+      if (bounds.empty()) {
+        continue;
+      }
+      for (auto & point : target) {
+        point -= cv::Point2f(bounds.tl());
+      }
+      cv::Mat roi = preview(bounds);
+      cv::warpAffine(marker, roi, cv::getAffineTransform(source, target),
+        roi.size(), cv::INTER_NEAREST, cv::BORDER_TRANSPARENT);
+    }
+    auto header = map_markers_.header;
+    header.stamp = now();
+    map_image_pub_->publish(*cv_bridge::CvImage(header, "mono8", preview).toImageMsg());
   }
 
   void publish_map()
@@ -544,18 +615,18 @@ private:
           return;
         }
         for (int row = 0; row < object_points.rows; ++row) {
-          center_x += object_points.at<float>(row, 0);
-          center_y += object_points.at<float>(row, 1);
-          center_z += object_points.at<float>(row, 2);
+          center_x += object_points.at<cv::Vec3f>(row)[0];
+          center_y += object_points.at<cv::Vec3f>(row)[1];
+          center_z += object_points.at<cv::Vec3f>(row)[2];
         }
         const double point_count = static_cast<double>(object_points.rows);
         center_x /= point_count;
         center_y /= point_count;
         center_z /= point_count;
         for (int row = 0; row < object_points.rows; ++row) {
-          object_points.at<float>(row, 0) -= static_cast<float>(center_x);
-          object_points.at<float>(row, 1) -= static_cast<float>(center_y);
-          object_points.at<float>(row, 2) -= static_cast<float>(center_z);
+          object_points.at<cv::Vec3f>(row)[0] -= static_cast<float>(center_x);
+          object_points.at<cv::Vec3f>(row)[1] -= static_cast<float>(center_y);
+          object_points.at<cv::Vec3f>(row)[2] -= static_cast<float>(center_z);
         }
         valid = cv::solvePnP(
           object_points, image_points, matrix, distortion, rotation, translation, false) ? 1 : 0;
@@ -639,6 +710,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
   rclcpp::Subscription<MarkerArray>::SharedPtr markers_sub_;
   rclcpp::Publisher<MarkerArray>::SharedPtr markers_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr map_image_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;
 };
 

@@ -74,7 +74,7 @@ def ensure_ap_profile(interface: str, suffix: str, ap_psk: str = "cloverwifi") -
     if len(ap_psk) < 8:
         raise ValueError("AP password must contain at least 8 characters")
     if not profile_exists(AP_PROFILE):
-        run(["nmcli", "connection", "add", "type", "wifi", "ifname", interface, "con-name", AP_PROFILE, "autoconnect", "yes"])
+        run(["nmcli", "connection", "add", "type", "wifi", "ifname", interface, "con-name", AP_PROFILE, "ssid", f"clover-{suffix}", "autoconnect", "no"])
     run([
         "nmcli", "connection", "modify", AP_PROFILE,
         "connection.interface-name", interface,
@@ -107,8 +107,7 @@ def serial_suffix(interface: str) -> str:
             return hexchars[-4:].upper()
     except (OSError, subprocess.SubprocessError):
         pass
-    machine_id = Path("/etc/machine-id").read_text(encoding="ascii").strip()
-    return "".join(re.findall(r"[0-9a-fA-F]", machine_id))[-4:].upper().zfill(4)
+    return "ap"
 
 
 def start_ap(interface: str, ap_psk: str = "cloverwifi") -> None:
@@ -157,15 +156,24 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config_path = ensure_config(args.config, args.boot_config, args.template)
         ssid, psk, ap_psk = read_wifi_config(config_path)
+        run(["rfkill", "unblock", "wifi"])
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(config_path, encoding="utf-8")
+        country = config.get("wifi", "country", fallback="00").upper()
+        if not re.fullmatch(r"[A-Z]{2}|00", country):
+            raise ValueError("country must be an ISO two-letter code or 00")
+        run(["iw", "reg", "set", country])
+        run(["nmcli", "radio", "wifi", "on"])
         interface = wifi_interface()
+        run(["nmcli", "device", "set", interface, "managed", "yes"])
         if ssid and psk and start_client(interface, ssid, psk):
             LOG.info("Connected to configured Wi-Fi network %r", ssid)
             return 0
-        if not ssid or not psk:
+        if bool(ssid) != bool(psk):
             LOG.warning("SSID and PSK must both be set; using Clover hotspot mode")
         start_ap(interface, ap_psk)
         return 0
-    except (OSError, RuntimeError, subprocess.SubprocessError, configparser.Error) as exc:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, configparser.Error) as exc:
         LOG.error("Could not configure Wi-Fi: %s", exc)
         return 1
 

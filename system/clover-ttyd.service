@@ -5,11 +5,10 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=clover
-Group=clover
-WorkingDirectory=/home/clover
-Environment=HOME=/home/clover
-ExecStart=/usr/bin/ttyd --interface lo --port 7681 --check-origin --writable /usr/bin/bash --login
+User=nobody
+Group=nogroup
+WorkingDirectory=/
+ExecStart=/usr/bin/ttyd --interface lo --port 7681 --base-path /terminal --check-origin --writable /usr/bin/su --login clover
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10

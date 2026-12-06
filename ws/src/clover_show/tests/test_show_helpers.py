@@ -151,6 +151,39 @@ class WifiConfigTests(unittest.TestCase):
             path.write_text("[wifi]\nssid=\npsk=\n", encoding="utf-8")
             self.assertEqual(wifi_manager.read_wifi_config(path), ("", "", "cloverwifi"))
 
+    def test_missing_profile_requires_ssid_at_creation(self):
+        with patch.object(wifi_manager, "profile_exists", return_value=False), \
+                patch.object(wifi_manager, "run") as run:
+            wifi_manager.ensure_ap_profile("wlan0", "ap")
+        add, modify = [call.args[0] for call in run.call_args_list]
+        self.assertIn("add", add)
+        self.assertEqual(add[add.index("ssid") + 1], "clover-ap")
+        self.assertIn("shared", modify)
+        self.assertIn("192.168.11.1/24", modify)
+
+    def test_empty_client_and_fallback_configuration(self):
+        for ini, client_ok, use_ap in (
+            ("", False, True),
+            ("[wifi]\nssid=router\npsk=abcdefgh\n", True, False),
+            ("[wifi]\nssid=router\npsk=abcdefgh\n", False, True),
+            ("[wifi]\nssid=router\n", False, True),
+        ):
+            with self.subTest(ini=ini, client_ok=client_ok), tempfile.TemporaryDirectory() as temporary:
+                boot = Path(temporary) / "wifi.ini"
+                boot.write_text(ini, encoding="utf-8")
+                with patch.object(wifi_manager, "wifi_interface", return_value="wlan0"), \
+                        patch.object(wifi_manager, "run") as run, \
+                        patch.object(wifi_manager, "start_client", return_value=client_ok) as client, \
+                        patch.object(wifi_manager, "start_ap") as ap:
+                    result = wifi_manager.main(["--boot-config", str(boot),
+                                                "--config", str(boot)])
+                self.assertEqual(result, 0)
+                self.assertEqual(ap.called, use_ap)
+                self.assertEqual(client.called, "psk=" in ini)
+                self.assertEqual(run.call_args_list[0].args[0], ["rfkill", "unblock", "wifi"])
+                if use_ap:
+                    ap.assert_called_once_with("wlan0", "cloverwifi")
+
     def test_ap_profile_uses_configured_password(self):
         calls = []
         with patch.object(wifi_manager, "profile_exists", return_value=True), \

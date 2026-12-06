@@ -167,12 +167,15 @@ public:
 
     service_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     timer_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-    telemetry_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    telemetry_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    tf_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     rclcpp::SubscriptionOptions subscription_options;
     subscription_options.callback_group = telemetry_group_;
+    rclcpp::SubscriptionOptions tf_options;
+    tf_options.callback_group = tf_group_;
     transform_listener_ = std::make_shared<tf2_ros::TransformListener>(
       tf_buffer_, this, false, tf2_ros::DynamicListenerQoS(), tf2_ros::StaticListenerQoS(),
-      subscription_options, subscription_options);
+      tf_options, tf_options);
     tf_buffer_.setUsingDedicatedThread(true);
 
     state_sub_ = create_subscription<mavros_msgs::msg::State>(
@@ -1452,7 +1455,7 @@ private:
   int32_t active_target_marker_id_{-1};
   SetpointType setpoint_type_{NONE};
   YawType yaw_type_{YAW_ANGLE};
-  rclcpp::CallbackGroup::SharedPtr service_group_, timer_group_, telemetry_group_;
+  rclcpp::CallbackGroup::SharedPtr service_group_, timer_group_, telemetry_group_, tf_group_;
   rclcpp::Client<mavros_msgs::srv::CommandBool>::SharedPtr arming_client_;
   rclcpp::Client<mavros_msgs::srv::SetMode>::SharedPtr set_mode_client_;
   rclcpp::Publisher<PoseStamped>::SharedPtr position_pub_, attitude_pub_;

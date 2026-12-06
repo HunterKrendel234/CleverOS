@@ -4,6 +4,7 @@ Wants=clover.service
 After=clover.service
 
 [Service]
+Environment=CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml
 Type=simple
 User=clover
 WorkingDirectory=/home/clover/clover_ws

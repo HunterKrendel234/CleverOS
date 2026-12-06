@@ -24,13 +24,25 @@ def _launch_camera(context, *args, **kwargs):
     aruco_enabled = features.get("aruco", True)
     optical_flow_enabled = features.get("optical_flow", True)
 
+    led_nodes = []
+    if features.get("leds", False):
+        led_nodes.append(Node(package="clover_peripherals", executable="led_node",
+                              name="led_node", output="screen", parameters=[config.get("led", {})]))
+    led_mode = LaunchConfiguration("led_mode").perform(context)
+    if led_mode == "only":
+        return led_nodes
+    if led_mode == "inline":
+        actions.extend(led_nodes)
+
     if features.get("mavros", True):
         mavros_config = config.get("mavros", {})
-        mavros_launch = Path(get_package_share_directory("mavros")) / "launch" / "px4.launch"
+        mavros_launch = Path(get_package_share_directory("mavros")) / "launch" / "node.launch"
         actions.append(
             IncludeLaunchDescription(
                 AnyLaunchDescriptionSource(str(mavros_launch)),
                 launch_arguments={
+                    "pluginlists_yaml": str(Path(get_package_share_directory("clover_bringup")) / "config/mavros_plugins.yaml"),
+                    "config_yaml": str(Path(get_package_share_directory("clover_bringup")) / "config/mavros_px4.yaml"),
                     "fcu_url": mavros_config.get("fcu_url", "serial:///dev/ttyAMA0:921600"),
                     "gcs_url": mavros_config.get("gcs_url", ""),
                     "tgt_system": str(mavros_config.get("tgt_system", "1")),
@@ -38,6 +50,12 @@ def _launch_camera(context, *args, **kwargs):
                 }.items(),
             )
         )
+
+    if features.get("web", True):
+        actions.append(Node(
+            package="web_video_server", executable="web_video_server", output="screen",
+            parameters=[{"address": "127.0.0.1", "default_qos_profile": "sensor_data"}],
+        ))
 
     if camera_enabled:
         camera_tf = config.get("camera_tf", {})
@@ -152,17 +170,6 @@ def _launch_camera(context, *args, **kwargs):
             )
         )
 
-    if features.get("leds", False):
-        actions.append(
-            Node(
-                package="clover_peripherals",
-                executable="led_node",
-                name="led_node",
-                output="screen",
-                parameters=[config.get("led", {})],
-            )
-        )
-
     if features.get("vpe_publisher", False):
         vpe = dict(config.get("vpe_publisher", {}))
         vpe_remappings = [("/vpe_publisher/vpe", "/mavros/vision_pose/pose")]
@@ -215,6 +222,7 @@ def generate_launch_description():
         [
             SetEnvironmentVariable(name="RMW_IMPLEMENTATION", value="rmw_cyclonedds_cpp"),
             SetEnvironmentVariable(name="CYCLONEDDS_URI", value=cyclone_config),
+            DeclareLaunchArgument("led_mode", default_value="inline", choices=["inline", "external", "only"]),
             DeclareLaunchArgument(
                 "config_file",
                 default_value=default_config,

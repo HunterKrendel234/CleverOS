@@ -45,7 +45,7 @@ public:
     const auto qos = rclcpp::SensorDataQoS();
     const auto output_topic = declare_parameter<std::string>(
       "output_topic", "/vpe_publisher/vpe");
-    publisher_ = create_publisher<geometry_msgs::msg::PoseStamped>(output_topic, qos);
+    publisher_ = create_publisher<geometry_msgs::msg::PoseStamped>(output_topic, rclcpp::QoS(1).reliable());
     pose_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
       "/vpe_publisher/pose", qos,
       [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {

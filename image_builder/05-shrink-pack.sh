@@ -52,7 +52,7 @@ if [[ ! -x $PISHRINK_SCRIPT ]]; then
     chmod 0755 "$PISHRINK_SCRIPT"
 fi
 mv -- "$IMAGE_FILE" "$shrunk"
-"$PISHRINK_SCRIPT" "$shrunk"
+"$PISHRINK_SCRIPT" -s "$shrunk"
 xz --threads=0 --compress --force --keep --check=crc64 --lzma2=preset=6 "$shrunk"
 (cd "$OUTPUT_DIR" && sha256sum "$(basename "$archive")" > "$(basename "$checksum")")
 rm -f "$shrunk"

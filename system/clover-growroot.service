@@ -1,0 +1,12 @@
+[Unit]
+Description=Expand Clover root filesystem to the SD card
+After=local-fs.target cloud-init-local.service
+Before=clover.service
+ConditionPathExists=!/var/lib/clover-root-expanded
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/clover-growroot
+
+[Install]
+WantedBy=multi-user.target

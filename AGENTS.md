@@ -93,7 +93,7 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
   - Lists active ROS 2 topics with message types and expandable live message preview.
   - Checkbox at the top: **"Скрыть MAVLink топики"** — **checked by default**, hiding `/mavros/*` topics.
 - **Tab: Изображения (Images):**
-  - **4 stream switches:** `main`, `HD` (720p throttled), `aruco detect debug`, `optical flow` (`/optical_flow/debug`).
+  - **Streams:** `main`, `HD` (720p throttled), `aruco detect debug`, `optical flow` (`/optical_flow/debug`).
   - Large stream viewport + button directly below: **"Открыть в новой вкладке"**.
 - **Tab: 3D визуализация (3D Visualization — Three.js, offline bundled):**
   - Interactive 3D scene with smooth orbit/pan/zoom camera controls and a subtle ground grid.

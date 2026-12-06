@@ -37,8 +37,8 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          bash -n image_builder/*.sh
-          shellcheck image_builder/*.sh
+          for script in image_builder/*.sh system/clover-growroot system/clover-show; do bash -n "$script"; done
+          shellcheck image_builder/*.sh system/clover-growroot system/clover-show
           python3 -m compileall -q \
             ws/src/clover_peripherals/clover_peripherals \
             ws/src/clover_show/clover_show \
@@ -47,13 +47,13 @@ jobs:
             ws/src/clover_web/tests \
             ws/src/clover_bringup/launch \
             system/clover-wifi-manager.py
-          bash -n system/clover-show
           node --check ws/src/clover_web/www/assets/app.js
+          node ws/src/clover_web/tests/check_offline_assets.js
           python3 - <<'PY'
           from pathlib import Path
           import yaml
 
-          for config in (Path("ws/src/clover_bringup/config/clover.yaml"), Path("system/etc/clover/autocalib.yaml")):
+          for config in [*Path("ws/src/clover_bringup/config").glob("*.yaml"), Path("system/etc/clover/autocalib.yaml")]:
               yaml.safe_load(config.read_text(encoding="utf-8"))
           image_workflow = yaml.load(
               Path(".github/workflows/build-image.yml").read_text(encoding="utf-8"),
@@ -79,3 +79,6 @@ jobs:
           source install/setup.bash
           colcon test --event-handlers console_direct+
           colcon test-result --verbose
+          export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+          export CYCLONEDDS_URI="file://$PWD/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml"
+          python3 src/clover_bringup/tests/check_graph.py

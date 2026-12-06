@@ -51,7 +51,7 @@ public:
     const auto flow_topic = declare_parameter<std::string>(
       "flow_topic", "/mavros/px4flow/raw/send");
     const auto qos = rclcpp::SensorDataQoS();
-    flow_pub_ = create_publisher<mavros_msgs::msg::OpticalFlowRad>(flow_topic, qos);
+    flow_pub_ = create_publisher<mavros_msgs::msg::OpticalFlowRad>(flow_topic, rclcpp::QoS(1).reliable());
     velocity_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
       "/optical_flow/angular_velocity", qos);
     shift_pub_ = create_publisher<geometry_msgs::msg::Vector3Stamped>(

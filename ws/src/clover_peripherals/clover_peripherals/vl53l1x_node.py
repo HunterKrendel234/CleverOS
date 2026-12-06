@@ -43,6 +43,7 @@ class VL53L1XNode(Node):
         self._publisher = self.create_publisher(
             Range, self._topic, qos_profile_sensor_data
         )
+        self._valid_publisher = self.create_publisher(Range, "/rangefinder/valid", qos_profile_sensor_data)
         self._timer = self.create_timer(1.0 / self._rate_hz, self._publish_range)
         if self._hardware_enabled:
             self._open_sensor()
@@ -76,6 +77,7 @@ class VL53L1XNode(Node):
             sensor.open()
             sensor.start_ranging(self._mode)
             self._sensor = sensor
+            self._last_error_log = 0.0
             self.get_logger().info(
                 f"VL53L1X ready on I2C bus {self._bus}, address 0x{self._address:02x}"
             )
@@ -90,12 +92,16 @@ class VL53L1XNode(Node):
                 except Exception:
                     pass
             self._next_open_attempt = time.monotonic() + 3.0
-            self._log_error(f"Unable to initialize VL53L1X: {exc}")
+            detail = str(exc).replace("adddress", "address")
+            self._log_error(f"VL53L1X on bus {self._bus}, address 0x{self._address:02x}: {detail}")
 
     def _log_error(self, message: str) -> None:
         now = time.monotonic()
-        if self._last_error_log == 0.0 or now - self._last_error_log >= 5.0:
+        if self._last_error_log == 0.0:
             self.get_logger().error(message)
+            self._last_error_log = now
+        elif now - self._last_error_log >= 300.0:
+            self.get_logger().warning(message)
             self._last_error_log = now
 
     def _publish_range(self) -> None:
@@ -115,7 +121,10 @@ class VL53L1XNode(Node):
                 range_m = math.inf
             else:
                 range_m = distance_m
-            self._publisher.publish(self._make_message(range_m))
+            message = self._make_message(range_m)
+            self._publisher.publish(message)
+            if math.isfinite(range_m):
+                self._valid_publisher.publish(message)
         except Exception as exc:
             self._log_error(f"VL53L1X read failed; retrying initialization: {exc}")
             self._close_sensor()

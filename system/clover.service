@@ -2,7 +2,7 @@
 Description=Clover ROS 2 Jazzy flight stack
 Wants=network-online.target
 Wants=clover-wifi.service
-Wants=clover-autocalib.service
+Wants=clover-autocalib.service clover-led.service
 After=network-online.target clover-wifi.service
 
 [Service]
@@ -11,12 +11,11 @@ User=clover
 WorkingDirectory=/home/clover/clover_ws
 Environment=ROS_DOMAIN_ID=0
 Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-ExecStart=/usr/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec ros2 launch clover_bringup clover.launch.py'
+ExecStart=/usr/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec ros2 launch clover_bringup clover.launch.py led_mode:=external'
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20
 KillSignal=SIGINT
-AmbientCapabilities=CAP_SYS_RAWIO
 
 [Install]
 WantedBy=multi-user.target

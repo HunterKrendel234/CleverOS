@@ -59,6 +59,7 @@ def status_payload(
         "wifi": wifi,
         "aruco_map": {
             "enabled": bool(aruco_map.get("enabled")),
+            "image_revision": snapshot.get("map_image_revision"),
             "filename": aruco_map.get("filename", ""),
             "marker_size_m": aruco_map.get("marker_size_m", 0.0),
             "marker_sizes_m": aruco_map.get("marker_sizes_m", []),

@@ -5,6 +5,8 @@ After=network-online.target NetworkManager.service clover.service chrony.service
 ConditionPathExists=/home/clover/clover_ws/install/setup.bash
 
 [Service]
+Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+Environment=CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml
 Type=simple
 User=clover
 Group=clover

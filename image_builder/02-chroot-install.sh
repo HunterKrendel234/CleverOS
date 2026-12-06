@@ -50,7 +50,7 @@ mapfile -t apt_packages < <(
         i2c-tools python3-smbus rfkill iw \
         ros-jazzy-ros-base ros-jazzy-mavros ros-jazzy-mavros-extras \
         ros-jazzy-camera-ros ros-jazzy-web-video-server ros-jazzy-rmw-cyclonedds-cpp \
-        chrony ttyd systemd-zram-generator \
+        chrony ttyd systemd-zram-generator avahi-daemon dnsmasq-base nftables cloud-guest-utils wpasupplicant wireless-regdb \
     | sed '/^[[:space:]]*$/d'
 )
 read_package_file() {

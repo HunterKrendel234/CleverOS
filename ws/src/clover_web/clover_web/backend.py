@@ -12,6 +12,8 @@ import threading
 from typing import Any
 
 from aiohttp import WSMsgType, web
+import cv2
+import numpy as np
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 import yaml
@@ -167,6 +169,45 @@ async def collect_rosout_snapshot(node: DashboardNode, *, duration_sec: float) -
     return records
 
 
+async def send_periodic(socket, payload, period):
+    while True:
+        await socket.send_json(await payload())
+        await asyncio.sleep(period)
+
+
+async def stream_periodic(request, payload, period):
+    socket = web.WebSocketResponse(heartbeat=10.0, max_msg_size=4096)
+    await socket.prepare(request)
+
+    async def receive():
+        async for _message in socket:
+            pass  # Processing incoming control frames keeps the heartbeat alive.
+
+    tasks = (asyncio.create_task(receive()), asyncio.create_task(send_periodic(socket, payload, period)))
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    except ConnectionError:
+        pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await socket.close()
+    return socket
+
+
+def encode_map_png(image) -> bytes:
+    if image.encoding != "mono8" or image.width > image.step:
+        raise ValueError("Expected a mono8 map image")
+    pixels = np.frombuffer(image.data, dtype=np.uint8).reshape(image.height, image.step)
+    ok, encoded = cv2.imencode(".png", pixels[:, :image.width])
+    if not ok:
+        raise ValueError("Unable to encode ArUco map")
+    return encoded.tobytes()
+
+
 def create_app(
     node: DashboardNode,
     config: dict[str, Any],
@@ -188,21 +229,45 @@ def create_app(
     async def health(_request: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})
 
-    async def status(_request: web.Request) -> web.Response:
-        wifi = await asyncio.to_thread(app["wifi_reader"].snapshot)
-        payload = build_status_payload(
+    def status_snapshot():
+        return build_status_payload(
             node.snapshot(),
-            wifi=wifi,
+            wifi=app["wifi_reader"].snapshot(),
             map_info=map_info,
             cpu=app["cpu_metrics"].snapshot(),
         )
-        return web.json_response(payload)
+
+    async def status(_request: web.Request) -> web.Response:
+        return web.json_response(await asyncio.to_thread(status_snapshot))
 
     async def map_json(_request: web.Request) -> web.Response:
         return web.json_response(map_info)
 
     async def map_svg(_request: web.Request) -> web.Response:
         return web.Response(text=render_map_svg(map_info), content_type="image/svg+xml")
+
+    map_lock = asyncio.Lock()
+    cached_image = None
+    cached_png = b""
+
+    async def map_image(request: web.Request) -> web.Response:
+        nonlocal cached_image, cached_png
+        async with map_lock:
+            image = await asyncio.to_thread(node.map_image)
+            if image is None:
+                cached_image, cached_png = None, b""
+                raise web.HTTPNotFound(text="No ArUco map image received")
+            if image is not cached_image:
+                cached_png = await asyncio.to_thread(encode_map_png, image)
+                cached_image = image
+            stamp = image.header.stamp
+            etag = f"{stamp.sec}-{stamp.nanosec}"
+            if request.if_none_match and any(tag.value == etag for tag in request.if_none_match):
+                return web.Response(status=304, headers={"ETag": f'"{etag}"'})
+            return web.Response(
+                body=cached_png, content_type="image/png",
+                headers={"ETag": f'"{etag}"', "Cache-Control": "no-cache"},
+            )
 
     async def dismiss_alert(request: web.Request) -> web.Response:
         code = request.match_info["code"]
@@ -213,7 +278,7 @@ def create_app(
         name = request.query.get("name", "")
         if len(name) > 200:
             raise web.HTTPBadRequest(text="topic name is too long")
-        preview = node.topic_preview(name)
+        preview = await asyncio.to_thread(node.topic_preview, name)
         if preview is None:
             raise web.HTTPNotFound(text="ROS topic is not currently active")
         return web.json_response(preview)
@@ -409,38 +474,21 @@ def create_app(
             )
 
     async def status_ws(request: web.Request) -> web.WebSocketResponse:
-        socket = web.WebSocketResponse(heartbeat=10.0, max_msg_size=4096)
-        await socket.prepare(request)
-        try:
-            while not socket.closed:
-                wifi = await asyncio.to_thread(app["wifi_reader"].snapshot)
-                payload = build_status_payload(
-                    node.snapshot(),
-                    wifi=wifi,
-                    map_info=map_info,
-                    cpu=app["cpu_metrics"].snapshot(),
-                )
-                await socket.send_json(payload)
-                await asyncio.sleep(status_period)
-        except (ConnectionError, asyncio.CancelledError):
-            pass
-        return socket
+        async def payload():
+            return await asyncio.to_thread(status_snapshot)
+        return await stream_periodic(request, payload, status_period)
 
     async def telemetry_ws(request: web.Request) -> web.WebSocketResponse:
-        socket = web.WebSocketResponse(heartbeat=10.0, max_msg_size=4096)
-        await socket.prepare(request)
-        try:
-            while not socket.closed:
-                await socket.send_json(telemetry_3d_payload(node.snapshot(include_topics=False)))
-                await asyncio.sleep(telemetry_period)
-        except (ConnectionError, asyncio.CancelledError):
-            pass
-        return socket
+        async def payload():
+            snapshot = await asyncio.to_thread(node.snapshot, include_topics=False)
+            return telemetry_3d_payload(snapshot)
+        return await stream_periodic(request, payload, telemetry_period)
 
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/aruco_map.json", map_json)
     app.router.add_get("/api/aruco_map.svg", map_svg)
+    app.router.add_get("/api/aruco_map.png", map_image)
     app.router.add_post("/api/errors/{code}/dismiss", dismiss_alert)
     app.router.add_post("/api/calibration/trigger", calibration_trigger)
     app.router.add_post("/api/calibration/pause", calibration_pause)
