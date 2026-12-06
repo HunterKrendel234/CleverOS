@@ -76,5 +76,4 @@ log 'Removing unused image services and apt caches.'
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get purge -y snapd modemmanager || true
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge
 chroot "$target" /usr/bin/apt-get clean
-rm -rf -- "${target:?}/var/lib/apt/lists/"*
-log 'Target package installation finished.'
+log 'Target package installation finished; apt indexes are retained for rosdep in the workspace build stage.'
