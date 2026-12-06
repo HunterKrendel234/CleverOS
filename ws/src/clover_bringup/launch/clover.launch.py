@@ -3,7 +3,8 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.launch_description_sources import AnyLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.actions import ComposableNodeContainer
@@ -22,6 +23,21 @@ def _launch_camera(context, *args, **kwargs):
     camera_enabled = features.get("camera", True)
     aruco_enabled = features.get("aruco", True)
     optical_flow_enabled = features.get("optical_flow", True)
+
+    if features.get("mavros", True):
+        mavros_config = config.get("mavros", {})
+        mavros_launch = Path(get_package_share_directory("mavros")) / "launch" / "px4.launch"
+        actions.append(
+            IncludeLaunchDescription(
+                AnyLaunchDescriptionSource(str(mavros_launch)),
+                launch_arguments={
+                    "fcu_url": mavros_config.get("fcu_url", "serial:///dev/ttyAMA0:921600"),
+                    "gcs_url": mavros_config.get("gcs_url", ""),
+                    "tgt_system": str(mavros_config.get("tgt_system", "1")),
+                    "tgt_component": str(mavros_config.get("tgt_component", "1")),
+                }.items(),
+            )
+        )
 
     if camera_enabled:
         camera_tf = config.get("camera_tf", {})

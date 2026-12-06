@@ -4,6 +4,7 @@ features:
   camera: true
   aruco: true
   optical_flow: true
+  mavros: true
   leds: true
   rangefinder: true
   web: true
@@ -112,6 +113,12 @@ vpe_publisher:
   force_init: true
   force_init_timeout: 5.0
   force_init_duration: 5.0
+
+mavros:
+  fcu_url: serial:///dev/ttyAMA0:921600
+  gcs_url: ""
+  tgt_system: "1"
+  tgt_component: "1"
 
 clover_web:
   host: 127.0.0.1

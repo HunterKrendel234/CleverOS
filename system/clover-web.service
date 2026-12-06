@@ -3,7 +3,8 @@ Description=Clover local web dashboard (nginx)
 Wants=network-online.target
 Wants=clover.service
 Wants=clover-web-backend.service
-After=network-online.target clover.service clover-web-backend.service
+Wants=clover-ttyd.service
+After=network-online.target clover.service clover-web-backend.service clover-ttyd.service
 
 [Service]
 Type=simple

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+log() { printf '[image-builder] %s\n' "$*"; }
+WORK_DIR="${IMAGE_BUILDER_WORK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/clover-image-builder}"
+STATE_FILE="${WORK_DIR}/state.env"
+[[ -r $STATE_FILE ]] || { log "Missing image state: $STATE_FILE" >&2; exit 1; }
+# shellcheck disable=SC1090
+source "$STATE_FILE"
+[[ ${EUID} -eq 0 ]] || { log 'Run this stage as root.' >&2; exit 1; }
+
+target="$ROOTFS"
+keyring="$target/etc/apt/keyrings/ros-archive-keyring.gpg"
+mkdir -p "$(dirname "$keyring")" "$target/etc/apt/sources.list.d"
+if [[ -f $target/etc/apt/sources.list.d/ubuntu.sources ]]; then
+    sed -i '/^Components:/ { /universe/! s/$/ universe/; }' "$target/etc/apt/sources.list.d/ubuntu.sources"
+fi
+curl --fail --silent --show-error --location https://raw.githubusercontent.com/ros/rosdistro/master/ros.key | gpg --dearmor --yes --output "$keyring"
+chmod 0644 "$keyring"
+printf 'deb [arch=arm64 signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] https://packages.ros.org/ros2/ubuntu noble main\n' > "$target/etc/apt/sources.list.d/ros2.list"
+
+mapfile -t apt_packages < <(
+    printf '%s\n' \
+        ca-certificates curl gnupg locales sudo git rsync \
+        build-essential cmake pkg-config python3-dev python3-pip python3-setuptools \
+        python3-colcon-common-extensions python3-rosdep python3-vcstool \
+        python3-aiohttp python3-yaml python3-numpy python3-opencv \
+        libopencv-dev libopencv-contrib-dev libgeographiclib-dev geographiclib-tools \
+        i2c-tools python3-smbus rfkill iw \
+        ros-jazzy-ros-base ros-jazzy-mavros ros-jazzy-mavros-extras \
+        ros-jazzy-camera-ros ros-jazzy-web-video-server ros-jazzy-rmw-cyclonedds-cpp \
+        chrony ttyd systemd-zram-generator \
+    | sed '/^[[:space:]]*$/d'
+)
+read_package_file() {
+    local file="$1" entry
+    [[ -f $file ]] || { log "Optional package list not found: $file"; return 0; }
+    while IFS= read -r entry || [[ -n $entry ]]; do
+        entry="${entry%%#*}"
+        entry="${entry//[[:space:]]/}"
+        [[ -n $entry ]] && apt_packages+=("$entry")
+    done < "$file"
+}
+read_package_file "$REPO_ROOT/system/peripherals-apt.txt"
+read_package_file "$REPO_ROOT/system/web-apt.txt"
+
+log 'Updating target apt indexes and installing ROS 2, camera, web, and hardware dependencies.'
+chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
+chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_packages[@]}"
+log 'Installing MAVROS GeographicLib datasets.'
+chroot "$target" /bin/bash -lc 'source /opt/ros/jazzy/setup.bash && ros2 run mavros install_geographiclib_datasets.sh'
+
+log 'Removing unused image services and apt caches.'
+chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get purge -y snapd modemmanager || true
+chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge
+chroot "$target" /usr/bin/apt-get clean
+rm -rf -- "${target:?}/var/lib/apt/lists/"*
+log 'Target package installation finished.'

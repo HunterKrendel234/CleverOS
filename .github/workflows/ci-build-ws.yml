@@ -27,7 +27,8 @@ jobs:
             libgeographiclib-dev \
             nodejs \
             python3-colcon-common-extensions \
-            python3-rosdep
+            python3-rosdep \
+            shellcheck
           if [[ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]]; then
             rosdep init
           fi
@@ -36,6 +37,8 @@ jobs:
 
       - name: Check Python syntax
         run: |
+          bash -n image_builder/*.sh
+          shellcheck image_builder/*.sh
           python3 -m compileall -q \
             ws/src/clover_peripherals/clover_peripherals \
             ws/src/clover_show/clover_show \
@@ -52,6 +55,13 @@ jobs:
 
           for config in (Path("ws/src/clover_bringup/config/clover.yaml"), Path("system/etc/clover/autocalib.yaml")):
               yaml.safe_load(config.read_text(encoding="utf-8"))
+          image_workflow = yaml.load(
+              Path(".github/workflows/build-image.yml").read_text(encoding="utf-8"),
+              Loader=yaml.BaseLoader,
+          )
+          assert image_workflow["on"]["workflow_dispatch"]["inputs"]["release_tag"]["required"] == "true"
+          assert image_workflow["on"]["push"]["tags"] == ["v*"]
+          assert image_workflow["permissions"]["contents"] == "write"
           PY
 
       - name: Build workspace

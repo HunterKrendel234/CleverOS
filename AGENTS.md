@@ -146,17 +146,18 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
 
 ## 4. Automated GitHub Actions Image Builder
 Create `.github/workflows/build-image.yml` and modular scripts under `image_builder/`:
-- **Trigger:** `workflow_dispatch` (manual run with input `release_tag`, e.g., `v1.0.0-ros2`) and `push` on tags `v*`.
-- **Pipeline (produces a single ready-to-flash `.img.xz`):**
-  1. Download official Ubuntu Server 24.04 LTS arm64 Raspberry Pi preinstalled image.
-  2. Expand image partition, mount loop device + `/boot/firmware`, set up ARM64 chroot (`qemu-user-static` on `ubuntu-latest`, or run natively on `ubuntu-24.04-arm`).
-  3. Apply Raspberry Pi `config.txt` / `cmdline.txt` (enable UART0 for PX4, disable serial console on AMA0, enable I2C, SPI, CSI camera).
-  4. Strip bloat (`snapd`, `ModemManager`, etc.) and configure `systemd-zram-generator`.
-  5. Install ROS 2 Jazzy base, `mavros` + GeographicLib datasets, `camera_ros`, `web_video_server`, `rmw-cyclonedds-cpp`, `nginx`, `ttyd`, `network-manager`, `python3-aiohttp`, `python3-yaml`, and other Python 3.12 dependencies.
-  6. Copy our ROS 2 workspace (`/home/clover/clover_ws`), install `rosdep` deps, build with `colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release`, clean `build/` and `log/` artifacts to save space.
-  7. Install web dashboard (with bundled offline Three.js), copy/build local GitBook docs from `reference/clover/docs`, install `/boot/firmware/clover-wifi.ini`, systemd units (`clover-wifi.service`, `clover.service`, `clover-web-backend.service`, `clover-web.service`, `clover-autocalib.service`), and user `clover` (password `clover`, passwordless sudo, groups `dialout,i2c,spi,gpio,video,systemd-journal,adm` so the dashboard can read system journals).
-  8. Clean apt caches, shrink `.img` with `pishrink.sh`, compress with `xz -T0 -6`, generate `.sha256`.
-  9. Automatically create/update a **GitHub Release** with the single `.img.xz` and `.sha256` file attached.
+- **Trigger:** manual `workflow_dispatch` with required `release_tag` input (for example `v1.0.0-ros2`) and tag pushes matching `v*`. Grant `contents: write` so the workflow can create or update a GitHub Release. Do not run the image workflow as part of ordinary branch CI.
+- **Stages:** `01-prepare-image.sh`, `02-chroot-install.sh`, `03-build-ws.sh`, `04-configure-system.sh`, and `05-shrink-pack.sh` prepare, customize, build, configure, and package the image in order. Mounts must be detached on both success and failure.
+- **Pipeline (produces one ready-to-flash `.img.xz` and its checksum):**
+  1. Download and verify the checksum of the latest official Ubuntu Server 24.04 LTS arm64 Raspberry Pi preinstalled image; enlarge its root partition for installation/build space, mount root and `/boot/firmware`, and configure an ARM64 chroot with `qemu-user-static`.
+  2. Configure Pi 4 UART0/PL011 for PX4 at 921600 baud, remove the AMA0 serial console, and enable I2C, SPI, and CSI camera auto-detection.
+  3. Purge `snapd`, `ModemManager`, and unused packages; configure `systemd-zram-generator` for 50% of RAM with zstd.
+  4. Install ROS 2 Jazzy base, MAVROS and GeographicLib datasets, `camera_ros`, `web_video_server`, `rmw_cyclonedds_cpp`, nginx, ttyd, NetworkManager, chrony, Python 3.12 dependencies, and every package in `system/peripherals-apt.txt`, `system/peripherals-pip.txt`, and `ws/src/clover_peripherals/requirements-hardware.txt`.
+  5. Copy `ws/` to `/home/clover/clover_ws`, resolve `rosdep` dependencies, and build with `colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release`; remove `build/` and `log/` after preserving `install/`.
+  6. Fetch documentation directly from `https://github.com/CopterExpress/clover` at tag `v0.25` (`docs/`), render it into static HTML, and install it at `/var/www/clover/docs` for offline `/docs/` access. Do not use the gitignored `reference/` directory in the image build. Install the offline Web UI and its locally bundled Three.js assets under `/var/www/clover`.
+  7. Install `/boot/firmware/clover-wifi.ini` with `/etc/clover/wifi.ini` symlink, `/etc/clover/autocalib.yaml`, `/usr/local/bin/clover-show`, `/home/clover/clever-show/client.ini`, nginx configuration, and the Clover systemd units. Enable `clover-wifi`, `clover`, `clover-web-backend`, `clover-web`, `clover-ttyd`, and `clover-autocalib`; install `clover-show.service` disabled by default.
+  8. Create user `clover` with password `clover`, passwordless sudo, and `dialout,i2c,spi,gpio,video,systemd-journal,adm` groups so the dashboard can read journald and kernel logs without sudo.
+  9. Clean apt caches, shrink the image with `pishrink.sh`, compress using `xz -T0 -6`, and create a `.sha256` checksum. Create or update a GitHub Release with only the image and checksum attached.
 
 ## 5. Repository Structure
 ```text
