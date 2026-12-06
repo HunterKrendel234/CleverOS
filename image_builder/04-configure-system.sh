@@ -70,7 +70,10 @@ if ! chroot "$ROOTFS" /usr/bin/getent passwd clover >/dev/null; then
     chroot "$ROOTFS" /usr/sbin/useradd --create-home --shell /bin/bash clover
 fi
 chroot "$ROOTFS" /usr/bin/getent group clover-led >/dev/null || chroot "$ROOTFS" /usr/sbin/groupadd --system clover-led
-printf 'SUBSYSTEM=="mem", KERNEL=="mem", GROUP="clover-led", MODE="0660"\n' > "$ROOTFS/etc/udev/rules.d/99-clover-led.rules"
+cat > "$ROOTFS/etc/udev/rules.d/99-clover-led.rules" <<'EOF'
+SUBSYSTEM=="mem", KERNEL=="mem", GROUP="clover-led", MODE="0660"
+KERNEL=="vcio", GROUP="clover-led", MODE="0660"
+EOF
 for group in netdev sudo dialout i2c spi gpio video systemd-journal adm; do
     chroot "$ROOTFS" /usr/bin/getent group "$group" >/dev/null || chroot "$ROOTFS" /usr/sbin/groupadd --system "$group"
     chroot "$ROOTFS" /usr/sbin/usermod -aG "$group" clover

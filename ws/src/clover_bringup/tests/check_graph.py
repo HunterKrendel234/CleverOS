@@ -40,7 +40,8 @@ def main():
     reliable = QoSProfile(depth=1, durability=DurabilityPolicy.VOLATILE,
                           reliability=ReliabilityPolicy.RELIABLE, liveliness=LivelinessPolicy.AUTOMATIC)
     components = [
-        ["aruco_pose", "aruco_pose::ArucoMapNode", "-p", f"map:={map_path}"],
+        ["aruco_pose", "aruco_pose::ArucoMapNode", "-p", f"map:={map_path}",
+         "-e", "use_intra_process_comms:=true"],
         ["clover_core", "clover_core::OpticalFlowNode"],
         ["clover_core", "clover_core::VpePublisherNode", "-p", "output_topic:=/mavros/vision_pose/pose"],
     ]

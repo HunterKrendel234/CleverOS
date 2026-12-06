@@ -158,11 +158,11 @@ async def collect_rosout_snapshot(node: DashboardNode, *, duration_sec: float) -
     def on_log(message: Any) -> None:
         loop.call_soon_threadsafe(enqueue, format_rosout_record(message))
 
-    subscription = node.create_rosout_subscription(on_log)
+    subscription = await asyncio.to_thread(node.create_rosout_subscription, on_log)
     try:
         await asyncio.sleep(max(0.1, min(3.0, duration_sec)))
     finally:
-        node.destroy_rosout_subscription(subscription)
+        await asyncio.to_thread(node.destroy_rosout_subscription, subscription)
     records: list[dict[str, Any]] = []
     while not queue.empty():
         records.append(queue.get_nowait())
@@ -271,7 +271,7 @@ def create_app(
 
     async def dismiss_alert(request: web.Request) -> web.Response:
         code = request.match_info["code"]
-        dismissed = node.dismiss_error(code)
+        dismissed = await asyncio.to_thread(node.dismiss_error, code)
         return web.json_response({"dismissed": dismissed})
 
     async def topic_preview(request: web.Request) -> web.Response:
@@ -346,7 +346,7 @@ def create_app(
             record = format_rosout_record(message)
             loop.call_soon_threadsafe(enqueue, record)
 
-        subscription = node.create_rosout_subscription(on_log)
+        subscription = await asyncio.to_thread(node.create_rosout_subscription, on_log)
         receive_task: asyncio.Task[Any] | None = asyncio.create_task(socket.receive())
         record_task: asyncio.Task[dict[str, Any]] | None = asyncio.create_task(queue.get())
         try:
@@ -370,7 +370,7 @@ def create_app(
                 task.cancel()
             if pending_tasks:
                 await asyncio.gather(*pending_tasks, return_exceptions=True)
-            node.destroy_rosout_subscription(subscription)
+            await asyncio.to_thread(node.destroy_rosout_subscription, subscription)
 
     async def logs_ws(request: web.Request) -> web.WebSocketResponse:
         try:
@@ -407,7 +407,7 @@ def create_app(
         except (OSError, asyncio.TimeoutError) as exc:
             raise web.HTTPServiceUnavailable(text=f"Unable to read journal logs: {exc}")
         return web.Response(
-            text=render_log_text(records),
+            text=await asyncio.to_thread(render_log_text, records),
             content_type="text/plain",
             charset="utf-8",
             headers={"Content-Disposition": f'attachment; filename="clover-logs-{source}.txt"'},
@@ -433,7 +433,7 @@ def create_app(
         return await asyncio.wait_for(result, timeout=timeout_sec)
 
     async def calibration_trigger(_request: web.Request) -> web.Response:
-        future = node.calibration_trigger_future()
+        future = await asyncio.to_thread(node.calibration_trigger_future)
         if future is None:
             return web.json_response({"success": False, "message": "Сервис калибровки недоступен"})
         try:
@@ -445,6 +445,10 @@ def create_app(
             LOG.warning("Calibration trigger service failed: %s", exc)
             return web.json_response({"success": False, "message": "Не удалось вызвать сервис калибровки"})
 
+    async def paused_state() -> bool:
+        snapshot = await asyncio.to_thread(node.snapshot, include_topics=False)
+        return bool(snapshot.get("calibration", {}).get("paused", False))
+
     async def calibration_pause(request: web.Request) -> web.Response:
         try:
             body = await request.json()
@@ -453,24 +457,24 @@ def create_app(
         if not isinstance(body, dict) or not isinstance(body.get("paused"), bool):
             raise web.HTTPBadRequest(text="JSON field 'paused' must be a boolean")
         paused = body["paused"]
-        future = node.calibration_pause_future(paused)
+        future = await asyncio.to_thread(node.calibration_pause_future, paused)
         if future is None:
             return web.json_response(
-                {"success": False, "paused": bool(node.snapshot().get("calibration", {}).get("paused", False)), "message": "Сервис автокалибровки недоступен"}
+                {"success": False, "paused": await paused_state(), "message": "Сервис автокалибровки недоступен"}
             )
         try:
             response = await await_ros_future(future)
             return web.json_response(
-                {"success": bool(response.success), "paused": paused if response.success else bool(node.snapshot().get("calibration", {}).get("paused", False)), "message": str(response.message)}
+                {"success": bool(response.success), "paused": paused if response.success else await paused_state(), "message": str(response.message)}
             )
         except asyncio.TimeoutError:
             return web.json_response(
-                {"success": False, "paused": bool(node.snapshot().get("calibration", {}).get("paused", False)), "message": "Истекло время ожидания ответа автокалибровки"}
+                {"success": False, "paused": await paused_state(), "message": "Истекло время ожидания ответа автокалибровки"}
             )
         except Exception as exc:
             LOG.warning("Calibration pause service failed: %s", exc)
             return web.json_response(
-                {"success": False, "paused": bool(node.snapshot().get("calibration", {}).get("paused", False)), "message": "Не удалось вызвать сервис автокалибровки"}
+                {"success": False, "paused": await paused_state(), "message": "Не удалось вызвать сервис автокалибровки"}
             )
 
     async def status_ws(request: web.Request) -> web.WebSocketResponse:
