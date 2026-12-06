@@ -159,8 +159,14 @@ private:
           camera_info = latest_camera_info_;
         }
         if (camera_info) {
-          const double scale_x = static_cast<double>(output_width_) / message->width;
-          const double scale_y = static_cast<double>(output_height_) / message->height;
+          const double source_width =
+            camera_info->width > 0U ? static_cast<double>(camera_info->width) :
+            static_cast<double>(message->width);
+          const double source_height =
+            camera_info->height > 0U ? static_cast<double>(camera_info->height) :
+            static_cast<double>(message->height);
+          const double scale_x = static_cast<double>(output_width_) / source_width;
+          const double scale_y = static_cast<double>(output_height_) / source_height;
           camera_info_publisher_->publish(
             scaled_camera_info(*camera_info, message->header, scale_x, scale_y));
         }

@@ -17,6 +17,21 @@ def _resolve_map_path(map_name: str, bringup_share: Path) -> str:
     return str(bringup_share / "maps" / map_name)
 
 
+def _resolve_camera_info_url(camera_cfg: dict, bringup_share: Path) -> str:
+    explicit_url = str(camera_cfg.get("camera_info_url") or "").strip()
+    if explicit_url:
+        return explicit_url
+    info_file = str(camera_cfg.get("camera_info_file") or "fisheye_cam_1280x960.yaml").strip()
+    if not info_file:
+        return ""
+    if "://" in info_file:
+        return info_file
+    candidate = Path(info_file).expanduser()
+    if not candidate.is_absolute():
+        candidate = bringup_share / "camera_info" / info_file
+    return candidate.resolve().as_uri()
+
+
 def _launch_camera(context, *args, **kwargs):
     del args, kwargs
     config_path = Path(LaunchConfiguration("config_file").perform(context))
@@ -97,6 +112,12 @@ def _launch_camera(context, *args, **kwargs):
                 output="screen",
             )
         )
+        bringup_share = Path(get_package_share_directory("clover_bringup"))
+        camera_ros_params = dict(config.get("camera_ros", {}) or {})
+        camera_info_url = _resolve_camera_info_url(camera_ros_params, bringup_share)
+        camera_ros_params.pop("camera_info_file", None)
+        if camera_info_url:
+            camera_ros_params["camera_info_url"] = camera_info_url
         components.extend(
             [
                 ComposableNode(
@@ -104,7 +125,7 @@ def _launch_camera(context, *args, **kwargs):
                     plugin="camera::CameraNode",
                     name="camera",
                     namespace="main_camera",
-                    parameters=[config.get("camera_ros", {})],
+                    parameters=[camera_ros_params],
                     remappings=[
                         ("/main_camera/camera/image_raw", "/main_camera/image_raw_original"),
                         ("/main_camera/camera/camera_info", "/main_camera/camera_info_original"),

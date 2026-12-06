@@ -71,9 +71,10 @@ vpe_publisher:
 camera_ros:
   role: video
   width: 1280
-  height: 720
+  height: 960
   format: BGR888
   frame_id: main_camera_optical
+  camera_info_file: fisheye_cam_1280x960.yaml
   FrameDurationLimits: [33333, 33333]
 
 # Крепление камеры по умолчанию в Clover: direction_z=down, direction_y=backward.

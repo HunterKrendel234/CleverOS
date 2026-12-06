@@ -105,6 +105,7 @@ chmod 0440 "$ROOTFS/etc/sudoers.d/90-clover"
 ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/maps "$ROOTFS/home/clover/maps"
 ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/examples "$ROOTFS/home/clover/examples"
 ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/clover.yaml "$ROOTFS/home/clover/clover.yaml"
+ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/camera_info "$ROOTFS/home/clover/camera_info"
 install -d "$ROOTFS/home/clover/catkin_ws/src/clover/aruco_pose"
 ln -sfn /home/clover/maps "$ROOTFS/home/clover/catkin_ws/src/clover/aruco_pose/map"
 cat > "$ROOTFS/usr/lib/python3/dist-packages/clover_compat.pth" <<'EOF'
