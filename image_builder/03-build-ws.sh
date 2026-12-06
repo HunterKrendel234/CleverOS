@@ -20,10 +20,13 @@ rsync -a --delete "$REPO_ROOT/ws/" "$workspace/"
 
 log "Resolving ROS dependencies and compiling the complete Clover workspace for arm64 on ${HOST_ARCH}."
 chroot "$ROOTFS" /bin/bash -lc '
-    set -euo pipefail
+    set -eo pipefail
+    # ROS setup scripts reference environment variables that are unset in a
+    # fresh login shell; source them before enabling Bash nounset checks.
+    source /opt/ros/jazzy/setup.bash
+    set -u
     if [[ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]]; then rosdep init; fi
     rosdep update --rosdistro jazzy
-    source /opt/ros/jazzy/setup.bash
     cd /home/clover/clover_ws
     rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
     colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
