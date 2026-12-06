@@ -1,6 +1,8 @@
 """Exercise the actual Jazzy component publishers without camera or FCU hardware."""
 
 from contextlib import ExitStack
+import os
+import signal
 from pathlib import Path
 import subprocess
 import time
@@ -11,6 +13,16 @@ import numpy as np
 import rclpy
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_check_compatible
 from sensor_msgs.msg import Image
+
+
+def stop_component(child):
+    if child.poll() is None:
+        os.killpg(child.pid, signal.SIGINT)
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
 
 
 def main():
@@ -28,9 +40,8 @@ def main():
     try:
         with ExitStack() as cleanup:
             for args in components:
-                child = subprocess.Popen(["ros2", "component", "standalone", *args])
-                cleanup.callback(child.wait, timeout=10)
-                cleanup.callback(child.terminate)
+                child = subprocess.Popen(["ros2", "component", "standalone", *args], start_new_session=True)
+                cleanup.callback(stop_component, child)
             # Subscribe after discovery to test delivery to a late joiner.
             deadline = time.monotonic() + 30
             topics = ("/aruco_map/image", "/mavros/vision_pose/pose", "/mavros/px4flow/raw/send")
@@ -39,8 +50,8 @@ def main():
                 rclpy.spin_once(node, timeout_sec=0.1)
             for topic, requested in zip(topics, (latched, reliable, reliable)):
                 for offer in node.get_publishers_info_by_topic(topic):
-                    result = qos_check_compatible(offer.qos_profile, requested)
-                    assert result.compatibility.name == "OK", (topic, result)
+                    compatibility, reason = qos_check_compatible(offer.qos_profile, requested)
+                    assert compatibility.name == "OK", (topic, reason)
             sub = node.create_subscription(Image, topics[0], image.append, latched)
             while not image:
                 assert time.monotonic() < deadline, "No retained ArUco map image"
