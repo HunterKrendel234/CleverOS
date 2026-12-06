@@ -5,10 +5,11 @@ CloverOS - образ Clover 4 на Ubuntu Server 24.04 LTS и ROS 2 Jazzy. Он
 ## Что изменено
 
 - Ubuntu 24.04 LTS, ROS 2 Jazzy и Python 3.12 вместо ROS 1.
+- Встроен слой совместимости со старым кодом Clover (ROS 1): привычные скрипты на `rospy`, `clover.srv`, `tf` / `tf2_ros`, `aruco_pose`, `dynamic_reconfigure` и `mavros.mavlink` запускаются напрямую через `python3` без переписывания под ROS 2.
 - Настройка под Raspberry Pi 4B с 2 GB RAM: CycloneDDS, zram с zstd и облегчённые сервисы.
 - Камера CSI передаёт быстрый уменьшенный поток для CV и отдельный 720p поток с частотой 5 FPS.
 - Локальная офлайн-панель с 3D-визуализацией (включая карту ArUco на полу), картой маркеров с осями X/Y/Z, вкладкой «Калибровка», журналами, веб-терминалом и офлайн-документацией GitBook.
-- Единый файл конфигурации `~/clover.yaml` вместо разрозненных `.launch`-файлов и удобные симлинки `~/maps`, `~/examples`.
+- Единый файл конфигурации `~/clover.yaml` (с параметрами по умолчанию как в Clover 0.25) вместо разрозненных `.launch`-файлов и удобные симлинки `~/maps`, `~/examples`.
 - Wi-Fi настраивается через один файл `clover-wifi.ini`; без учётных данных включается точка доступа.
 - Автокалибровка компаса и уровня горизонта запускается через 30 секунд после подключения FCU, затем каждые 2 минуты при дизарме.
 - Встроен совместимый с Clever Show клиент; по умолчанию его служба выключена и не расходует ресурсы в обычном полёте.
@@ -20,7 +21,7 @@ CloverOS - образ Clover 4 на Ubuntu Server 24.04 LTS и ROS 2 Jazzy. Он
 | Пользователь и пароль SSH | `pi` / `raspberry` | `clover` / `clover` |
 | Воркспейс | `~/catkin_ws` | `~/clover_ws` |
 | Настройки модулей (камера, ArUco, LED, дальномер, optical flow) | `~/catkin_ws/src/clover/clover/launch/*.launch` | Единый файл **`~/clover.yaml`** |
-| Карты ArUco | `~/catkin_ws/src/clover/aruco_pose/map/` | **`~/maps/`** |
+| Карты ArUco | `~/catkin_ws/src/clover/aruco_pose/map/` | **`~/maps/`** (старый путь доступен по симлинку) |
 | Примеры кода | `~/examples/` | **`~/examples/`** |
 | Перезапуск стека | `sudo systemctl restart clover` | `sudo systemctl restart clover` |
 
@@ -67,7 +68,7 @@ passwd
   clover-land               # экстренная посадка
   clover-led fill 0 255 0   # управление светодиодной лентой
   ```
-- **Примеры автономного полёта на Python (ROS 2):** находятся в папке `~/examples/` (`flight.py`, `aruco_flight.py`, `telemetry.py`, `led_demo.py`, `camera_cv.py`).
+- **Примеры автономного полёта на Python (ROS 2):** находятся в папке `~/examples/` (`flight.py`, `aruco_flight.py`, `telemetry.py`, `led_demo.py`, `camera_cv.py`). Скрипты в стиле ROS 1 из документации Clover также работают напрямую.
 
 ## Clever Show
 
