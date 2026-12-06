@@ -3,7 +3,7 @@ project(clover_bringup)
 
 find_package(ament_cmake REQUIRED)
 
-install(DIRECTORY config launch maps
+install(DIRECTORY config launch maps examples
   DESTINATION share/${PROJECT_NAME}
 )
 

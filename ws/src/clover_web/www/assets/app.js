@@ -1,4 +1,4 @@
-/* Local-only CloverOS dashboard; all scripts and styles are served by nginx. */
+/* Local-only flight dashboard; all scripts and styles are served by nginx. */
 (() => {
   "use strict";
 
@@ -12,20 +12,32 @@
   const mapUrl = "/api/aruco_map.png";
   const streamUrl = (topic) => topic === "/aruco_map/image" ? mapUrl : `/stream/stream?topic=${encodeURIComponent(topic)}&type=mjpeg`;
   const byId = (id) => document.getElementById(id);
-  const state = { status: null, telemetry: null, topicTimer: null, topicSignature: null, three: null, calibrationThree: null, mapMarkers: [], logs: { socket: null, paused: false, records: [], reconnectTimer: null } };
-  const statusBar = document.querySelector(".status-bar");
-  if (statusBar && window.ResizeObserver) {
-    new ResizeObserver((entries) => {
-      const height = entries[0]?.contentRect.height || statusBar.getBoundingClientRect().height;
-      document.documentElement.style.setProperty("--status-bar-height", `${height}px`);
-    }).observe(statusBar);
-  }
+  const state = {
+    status: null,
+    telemetry: null,
+    topicTimer: null,
+    topicSignature: null,
+    three: null,
+    calibrationThree: null,
+    mapMarkers: [],
+    mapBounds: null,
+    mapTextureRevision: null,
+    logs: { socket: null, paused: false, records: [], reconnectTimer: null },
+  };
 
   function navigate(page) {
     document.querySelectorAll(".nav-item[data-page]").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
     document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `page-${page}`));
-    const titles = { overview: "Обзор", topics: "Топики", images: "Изображения", visualization: "3D визуализация", calibration: "Калибровка", terminal: "Терминал", logs: "Логи" };
-    byId("page-title").textContent = titles[page] || "CloverOS";
+    const titles = {
+      overview: "Обзор",
+      topics: "Топики",
+      images: "Изображения",
+      visualization: "3D визуализация",
+      calibration: "Калибровка",
+      terminal: "Терминал",
+      logs: "Логи",
+    };
+    byId("page-title").textContent = titles[page] || "Обзор";
     for (const group of ["overview", "images"]) {
       const image = byId(group + "-stream");
       if (page === group && image.dataset.loaded !== "true") {
@@ -89,8 +101,8 @@
   function renderWifi(wifi = {}) {
     const clients = Array.isArray(wifi.clients) ? wifi.clients : [];
     if (wifi.mode === "ap") {
-      byId("wifi-main").textContent = "Раздача";
-      byId("wifi-detail").textContent = clients.length ? `${clients.length} клиент(ов) · ${clients.join(", ")}` : "Клиенты не подключены";
+      byId("wifi-main").textContent = "Точка доступа";
+      byId("wifi-detail").textContent = clients.length ? `${clients.length} клиент(ов) · ${clients.join(", ")}` : (wifi.ssid || "Клиенты не подключены");
     } else if (wifi.mode === "client") {
       byId("wifi-main").textContent = "Клиент";
       byId("wifi-detail").textContent = wifi.ssid || "Сеть подключена";
@@ -103,12 +115,18 @@
   function refreshMap(revision) {
     const image = byId("map-preview");
     const fallback = byId("map-disabled");
+    const openLink = byId("map-open");
     if (!revision) {
       image.removeAttribute("src");
       fallback.classList.add("visible");
+      if (openLink) openLink.href = mapUrl;
       return;
     }
     const url = mapUrl + "?v=" + encodeURIComponent(revision);
+    if (openLink) openLink.href = url;
+    if (state.three && state.mapBounds && state.mapTextureRevision !== revision) {
+      loadFloorMapTexture(revision);
+    }
     if (image.getAttribute("src") === url) return;
     image.onload = () => { fallback.classList.remove("visible"); };
     image.onerror = () => { fallback.classList.add("visible"); };
@@ -119,6 +137,14 @@
   function renderStatus(data) {
     lastStatusAt = performance.now();
     state.status = data;
+
+    if (data.image_version) {
+      const version = String(data.image_version);
+      byId("image-version").textContent = version;
+      byId("footer-version").textContent = version;
+      if (document.title !== version) document.title = version;
+    }
+
     const fcu = data.fcu || {};
     setConnection(true, fcu.connected ? (fcu.armed ? "FCU · armed" : "FCU · disarmed") : "FCU · нет связи", Boolean(fcu.connected));
     renderWifi(data.wifi);
@@ -128,13 +154,16 @@
     byId("map-enabled-badge").textContent = map.enabled ? "ВКЛ" : "ВЫКЛ";
     byId("map-enabled-badge").classList.toggle("on", Boolean(map.enabled));
     byId("map-title").textContent = map.filename || "Карта меток";
-    if (map.enabled && byId("page-overview").classList.contains("active")) {
+    if (map.enabled) {
       refreshMap(map.image_revision);
     }
     const markerSize = Number(map.marker_size_m || 0);
-    byId("map-meta").textContent = map.enabled
+    const metaText = map.enabled
       ? `${map.marker_count || 0} меток · ${markerSize.toFixed(2)} м · словарь ${map.dictionary ?? "—"}`
-      : "Включите ArUco в clover.yaml";
+      : "Отключена";
+    byId("map-meta").textContent = metaText;
+    byId("aruco-main").textContent = map.enabled ? (map.filename || "Включена") : "Выкл";
+    byId("aruco-detail").textContent = metaText;
 
     const battery = data.battery || {};
     byId("battery-main").textContent = battery.available && Number.isFinite(battery.percentage)
@@ -145,7 +174,7 @@
       : "Нет данных";
     const range = data.rangefinder || {};
     byId("range-main").textContent = range.valid ? range.formatted : "—";
-    byId("range-detail").textContent = range.enabled ? "Лазерный дальномер" : "Отключён в конфигурации";
+    byId("range-detail").textContent = range.enabled ? "Лазерный дальномер" : "Отключён";
     const cpu = data.cpu || {};
     byId("cpu-main").textContent = Number.isFinite(cpu.temperature_c) ? `${cpu.temperature_c.toFixed(1)} °C` : "—";
     byId("cpu-detail").textContent = Number.isFinite(cpu.load_pct) ? `CPU ${cpu.load_pct.toFixed(0)}%` : "CPU —";
@@ -246,10 +275,10 @@
       row.className = "critical-item";
       const message = document.createElement("div");
       message.className = "critical-message";
-      const title = document.createElement("div");
+      const title = document.createElement("span");
       title.className = "critical-title";
-      title.textContent = alert.title || "Критическая ошибка";
-      const detail = document.createElement("div");
+      title.textContent = alert.title || "Ошибка";
+      const detail = document.createElement("span");
       detail.className = "critical-detail";
       detail.textContent = alert.detail || "";
       message.append(title, detail);
@@ -263,7 +292,7 @@
         dismiss.addEventListener("click", async () => {
           try {
             await fetch(`/api/errors/${encodeURIComponent(alert.code)}/dismiss`, { method: "POST" });
-          } catch (_error) { /* the websocket will reconnect and report current state */ }
+          } catch (_error) { /* websocket reconnect reports current state */ }
         });
         row.append(dismiss);
       }
@@ -326,7 +355,9 @@
       try {
         const response = await fetch(`/api/topic-preview?name=${encodeURIComponent(name)}`);
         const data = await response.json();
-        panel.textContent = data.error || (data.message ? `${data.type}\n${JSON.stringify(data.message, null, 2)}` : `${data.type}\nОжидание сообщения…`);
+        panel.textContent = data.error || (data.message ? `${data.type}
+${JSON.stringify(data.message, null, 2)}` : `${data.type}
+Ожидание сообщения…`);
       } catch (_error) {
         panel.textContent = "Предпросмотр недоступен";
       }
@@ -357,6 +388,7 @@
   connectSocket("/api/ws/3d", updateScene);
   window.setInterval(() => { byId("clock").textContent = new Date().toLocaleTimeString("ru-RU", { hour12: false }); }, 1000);
 
+  /* Logs */
   function setLogsConnection(connected, label) {
     const status = byId("logs-connection");
     const dot = status.querySelector(".live-dot");
@@ -511,50 +543,211 @@
     }
   });
 
-  function makeTextSprite(text, color = "#e8eef5") {
+  /* Minimalist 3D helpers */
+  function makeSpeedLabel(text, color = "#e4e4e7") {
     const canvas = document.createElement("canvas");
-    canvas.width = 256;
-    canvas.height = 96;
+    canvas.width = 192;
+    canvas.height = 56;
     const context = canvas.getContext("2d");
-    drawSpriteText(context, text, color);
+    drawCleanText(context, 192, 56, text, color, 26);
     const texture = new THREE.CanvasTexture(canvas);
     texture.encoding = THREE.sRGBEncoding;
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
-    sprite.scale.set(0.9, 0.34, 1);
+    sprite.scale.set(0.56, 0.16, 1);
     sprite.renderOrder = 20;
-    sprite.userData.canvas = canvas;
-    sprite.userData.context = context;
+    sprite.userData = { canvas, context, width: 192, height: 56, fontSize: 26 };
     return sprite;
   }
 
-  function drawSpriteText(context, text, color) {
-    context.clearRect(0, 0, 256, 96);
-    context.fillStyle = "#0d141dcc";
-    context.beginPath();
-    context.moveTo(49, 18); context.lineTo(207, 18); context.quadraticCurveTo(221, 18, 221, 32);
-    context.lineTo(221, 64); context.quadraticCurveTo(221, 78, 207, 78); context.lineTo(49, 78);
-    context.quadraticCurveTo(35, 78, 35, 64); context.lineTo(35, 32); context.quadraticCurveTo(35, 18, 49, 18);
-    context.fill();
-    context.fillStyle = color;
-    context.font = "600 36px system-ui, sans-serif";
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.fillText(text, 128, 48);
+  function makeMarkerLabel(text, color = "#f4f4f5") {
+    const canvas = document.createElement("canvas");
+    canvas.width = 96;
+    canvas.height = 48;
+    const context = canvas.getContext("2d");
+    drawCleanText(context, 96, 48, text, color, 28);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.encoding = THREE.sRGBEncoding;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+    sprite.scale.set(0.22, 0.11, 1);
+    sprite.renderOrder = 15;
+    sprite.userData = { canvas, context, width: 96, height: 48, fontSize: 28 };
+    return sprite;
   }
 
-  function updateTextSprite(sprite, text, color) {
-    drawSpriteText(sprite.userData.context, text, color);
+  function drawCleanText(context, width, height, text, color, fontSize) {
+    context.clearRect(0, 0, width, height);
+    context.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.lineWidth = 4;
+    context.strokeStyle = "rgba(12, 12, 14, 0.88)";
+    context.strokeText(text, width / 2, height / 2);
+    context.fillStyle = color;
+    context.fillText(text, width / 2, height / 2);
+  }
+
+  function updateCleanText(sprite, text, color) {
+    const { context, width, height, fontSize } = sprite.userData;
+    drawCleanText(context, width, height, text, color, fontSize);
     sprite.material.map.needsUpdate = true;
   }
 
-  function line(points, color, dashed = false) {
+  function line(points, color, dashed = false, opacity = 1.0) {
     const geometry = new THREE.BufferGeometry().setFromPoints(points.map((point) => new THREE.Vector3(...point)));
     const material = dashed
-      ? new THREE.LineDashedMaterial({ color, dashSize: 0.09, gapSize: 0.07, transparent: true, opacity: 0.65 })
-      : new THREE.LineBasicMaterial({ color });
+      ? new THREE.LineDashedMaterial({ color, dashSize: 0.08, gapSize: 0.06, transparent: true, opacity })
+      : new THREE.LineBasicMaterial({ color, transparent: opacity < 1.0, opacity });
     const result = new THREE.Line(geometry, material);
     if (dashed) result.computeLineDistances();
     return result;
+  }
+
+  function buildDroneModel({ scale = 1.0, showAxes = true } = {}) {
+    const group = new THREE.Group();
+
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x2c2c34, metalness: 0.2, roughness: 0.55 });
+    const topMat = new THREE.MeshStandardMaterial({ color: 0x45454f, metalness: 0.15, roughness: 0.45 });
+    const armMat = new THREE.MeshStandardMaterial({ color: 0x3b3b44, metalness: 0.25, roughness: 0.5 });
+    const motorMat = new THREE.MeshStandardMaterial({ color: 0x71717a, metalness: 0.35, roughness: 0.35 });
+    const frontMat = new THREE.MeshStandardMaterial({ color: 0xf4f4f5, emissive: 0x27272a, roughness: 0.3 });
+
+    // Compact chamfered octagonal central hub
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.118, 0.036, 8), frameMat);
+    hub.rotation.x = Math.PI / 2;
+    hub.rotation.y = Math.PI / 8;
+    group.add(hub);
+
+    const topPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.082, 0.012, 8), topMat);
+    topPlate.rotation.x = Math.PI / 2;
+    topPlate.rotation.y = Math.PI / 8;
+    topPlate.position.z = 0.022;
+    group.add(topPlate);
+
+    // Sleek carbon X-arms
+    const arm1 = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.018, 0.014), armMat);
+    arm1.rotation.z = Math.PI / 4;
+    group.add(arm1);
+    const arm2 = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.018, 0.014), armMat);
+    arm2.rotation.z = -Math.PI / 4;
+    group.add(arm2);
+
+    // Subtle forward indicator bar along +X
+    const noseBar = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.052, 0.012), frontMat);
+    noseBar.position.set(0.108, 0, 0.016);
+    group.add(noseBar);
+
+    // Four motors + minimalist rotor rings (front pair lighter for clear heading)
+    const motorOffset = 0.158;
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const isFront = sx > 0;
+        const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.026, 16), motorMat);
+        motor.rotation.x = Math.PI / 2;
+        motor.position.set(sx * motorOffset, sy * motorOffset, 0.014);
+        group.add(motor);
+
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(0.088, 32),
+          new THREE.MeshBasicMaterial({
+            color: isFront ? 0xe4e4e7 : 0x71717a,
+            transparent: true,
+            opacity: isFront ? 0.12 : 0.07,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        disc.position.set(sx * motorOffset, sy * motorOffset, 0.028);
+        group.add(disc);
+
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.084, 0.091, 32),
+          new THREE.MeshBasicMaterial({
+            color: isFront ? 0xd4d4d8 : 0x63636e,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: isFront ? 0.78 : 0.48,
+          }),
+        );
+        ring.position.set(sx * motorOffset, sy * motorOffset, 0.029);
+        group.add(ring);
+      }
+    }
+
+    // Integrated compact LED ring beneath central hub
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(0.118, 0.132, 48),
+      new THREE.MeshBasicMaterial({ color: 0x52525b, side: THREE.DoubleSide, transparent: true, opacity: 0.45 }),
+    );
+    halo.position.z = -0.022;
+    group.add(halo);
+
+    if (showAxes) {
+      group.add(new THREE.AxesHelper(0.36));
+    }
+    group.scale.setScalar(scale);
+    return { group, halo };
+  }
+
+  function computeFallbackBounds(markers) {
+    let minX = 0, maxX = 0, minY = 0, maxY = 0;
+    for (const marker of markers || []) {
+      const half = Number(marker.length || 0) / 2;
+      const cosY = Math.cos(Number(marker.yaw || 0));
+      const sinY = Math.sin(Number(marker.yaw || 0));
+      for (const [dx, dy] of [[-half, half], [half, half], [half, -half], [-half, -half]]) {
+        const wx = Number(marker.x || 0) + dx * cosY - dy * sinY;
+        const wy = Number(marker.y || 0) + dx * sinY + dy * cosY;
+        minX = Math.min(minX, wx);
+        maxX = Math.max(maxX, wx);
+        minY = Math.min(minY, wy);
+        maxY = Math.max(maxY, wy);
+      }
+    }
+    const maxSpan = Math.max(maxX - minX, maxY - minY, 0.1);
+    const scale = (2000 - 200) / maxSpan;
+    return {
+      center_x: (minX + maxX) / 2,
+      center_y: (minY + maxY) / 2,
+      world_size: 2000 / scale,
+    };
+  }
+
+  function loadFloorMapTexture(revision = null) {
+    if (!state.three || !state.mapBounds) return;
+    const { floorMapGroup, renderer } = state.three;
+    const rev = revision || state.status?.aruco_map?.image_revision || "initial";
+    const url = `${mapUrl}?v=${encodeURIComponent(rev)}`;
+    const loader = new THREE.TextureLoader();
+    loader.load(
+      url,
+      (texture) => {
+        texture.encoding = THREE.sRGBEncoding;
+        texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+        while (floorMapGroup.children.length) {
+          const old = floorMapGroup.children.pop();
+          old.geometry?.dispose();
+          old.material?.map?.dispose();
+          old.material?.dispose();
+        }
+        const { center_x, center_y, world_size } = state.mapBounds;
+        const material = new THREE.MeshBasicMaterial({
+          map: texture,
+          transparent: true,
+          opacity: 0.9,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        });
+        const plane = new THREE.Mesh(new THREE.PlaneGeometry(world_size, world_size), material);
+        plane.position.set(center_x, center_y, -0.004);
+        plane.renderOrder = 1;
+        floorMapGroup.add(plane);
+        state.mapTextureRevision = rev;
+      },
+      undefined,
+      () => { /* floor texture stays hidden if /api/aruco_map.png is not yet published */ },
+    );
   }
 
   function initScene() {
@@ -564,10 +757,10 @@
       return;
     }
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x101720);
-    const camera = new THREE.PerspectiveCamera(48, 1, 0.05, 250);
+    scene.background = new THREE.Color(0x111114);
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 250);
     camera.up.set(0, 0, 1);
-    camera.position.set(6, -8, 6);
+    camera.position.set(3.2, -4.2, 3.6);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "low-power" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.outputEncoding = THREE.sRGBEncoding;
@@ -575,66 +768,81 @@
     const controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.target.set(0.5, 0.5, 0.8);
+    controls.target.set(0.5, 0.5, 0.25);
     controls.maxPolarAngle = Math.PI * 0.495;
-    scene.add(new THREE.HemisphereLight(0xc9e3ff, 0x253243, 1.7));
-    const key = new THREE.DirectionalLight(0xffffff, 1.25);
+
+    scene.add(new THREE.HemisphereLight(0xf4f4f5, 0x27272a, 1.5));
+    const key = new THREE.DirectionalLight(0xffffff, 1.0);
     key.position.set(-4, -5, 9);
     scene.add(key);
 
-    const grid = new THREE.GridHelper(20, 40, 0x405265, 0x273543);
+    const grid = new THREE.GridHelper(16, 32, 0x2e2e36, 0x1e1e24);
     grid.rotation.x = Math.PI / 2;
-    grid.position.z = 0;
+    grid.position.z = -0.008;
     grid.material.transparent = true;
-    grid.material.opacity = 0.48;
+    grid.material.opacity = 0.55;
     scene.add(grid);
-    const originAxes = new THREE.AxesHelper(0.8);
+
+    const originAxes = new THREE.AxesHelper(0.6);
+    originAxes.position.z = 0.002;
     scene.add(originAxes);
 
-    const drone = new THREE.Group();
-    scene.add(drone);
-    const bodyMaterial = new THREE.MeshStandardMaterial({ color: 0xc3d2df, metalness: 0.25, roughness: 0.5 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.22, 0.09), bodyMaterial);
-    drone.add(body);
-    drone.add(new THREE.AxesHelper(0.48));
-    const armMaterial = new THREE.MeshStandardMaterial({ color: 0x64778a, metalness: 0.2, roughness: 0.45 });
-    for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
-      const propeller = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.018, 20), new THREE.MeshStandardMaterial({ color: 0x5c7184, transparent: true, opacity: 0.52 }));
-      propeller.position.set(sx * 0.28, sy * 0.28, 0.035);
-      propeller.rotation.x = Math.PI / 2;
-      drone.add(propeller);
-      drone.add(line([[0, 0, 0], [sx * 0.28, sy * 0.28, 0]], 0x8498aa));
-    }
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.15, 16), new THREE.MeshStandardMaterial({ color: 0x5edbc9, emissive: 0x123a34 }));
-    nose.rotation.z = -Math.PI / 2;
-    nose.position.set(0.19, 0, 0.03);
-    drone.add(nose);
-    const halo = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.385, 64), new THREE.MeshBasicMaterial({ color: 0x606a76, side: THREE.DoubleSide, transparent: true, opacity: 0.92 }));
-    halo.position.z = -0.13;
-    drone.add(halo);
+    const floorMapGroup = new THREE.Group();
+    scene.add(floorMapGroup);
 
-    const groundDot = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffa04b }));
-    scene.add(groundDot);
-    const altitudeLine = line([[0, 0, 0], [0, 0, 1]], 0x8c9bad, true);
-    scene.add(altitudeLine);
-    const velocityArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 1, 0xffa04b, 0.17, 0.11);
-    scene.add(velocityArrow);
-    const speedLabel = makeTextSprite("0.00 м/с", "#ffd19d");
-    scene.add(speedLabel);
-
-    const targetDot = new THREE.Mesh(new THREE.SphereGeometry(0.11, 18, 14), new THREE.MeshStandardMaterial({ color: 0xff3d4c, emissive: 0x7d111a, emissiveIntensity: 0.65 }));
-    scene.add(targetDot);
-    const targetDrop = line([[0, 0, 0], [0, 0, 1]], 0xff4b54, true);
-    scene.add(targetDrop);
     const markerGroup = new THREE.Group();
     scene.add(markerGroup);
-    state.three = { scene, camera, renderer, controls, drone, halo, groundDot, altitudeLine, velocityArrow, speedLabel, targetDot, targetDrop, markerGroup };
+
+    const { group: drone, halo } = buildDroneModel({ scale: 1.0, showAxes: true });
+    scene.add(drone);
+
+    const groundDot = new THREE.Mesh(
+      new THREE.RingGeometry(0.03, 0.055, 24),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide }),
+    );
+    scene.add(groundDot);
+
+    const altitudeLine = line([[0, 0, 0], [0, 0, 1]], 0x71717a, true, 0.65);
+    scene.add(altitudeLine);
+
+    const velocityArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 1, 0xfbbf24, 0.14, 0.09);
+    scene.add(velocityArrow);
+    const speedLabel = makeSpeedLabel("0.00 м/с", "#fde68a");
+    scene.add(speedLabel);
+
+    const targetDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.075, 18, 14),
+      new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x450a0a, roughness: 0.35 }),
+    );
+    scene.add(targetDot);
+    const targetDrop = line([[0, 0, 0], [0, 0, 1]], 0xef4444, true, 0.65);
+    scene.add(targetDrop);
+
+    state.three = {
+      scene,
+      camera,
+      renderer,
+      controls,
+      drone,
+      halo,
+      groundDot,
+      altitudeLine,
+      velocityArrow,
+      speedLabel,
+      targetDot,
+      targetDrop,
+      markerGroup,
+      floorMapGroup,
+    };
 
     fetch("/api/aruco_map.json").then((response) => response.json()).then(renderMap3d).catch(() => {
       byId("scene-message").textContent = "Карта меток пока недоступна";
     });
-    const resize = () => resizeScene();
-    window.addEventListener("resize", resize);
+    window.addEventListener("resize", () => {
+      resizeScene();
+      resizeCalibrationScene();
+    });
+
     const draw = () => {
       requestAnimationFrame(draw);
       if (!document.hidden && byId("page-visualization").classList.contains("active")) {
@@ -647,7 +855,7 @@
         calibrationScene.renderer.render(calibrationScene.scene, calibrationScene.camera);
       }
     };
-    resize();
+    resizeScene();
     draw();
   }
 
@@ -668,56 +876,31 @@
       return;
     }
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x101720);
-    const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 40);
+    scene.background = new THREE.Color(0x111114);
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 40);
     camera.up.set(0, 0, 1);
-    camera.position.set(2.8, -3.4, 2.5);
+    camera.position.set(1.35, -1.65, 1.15);
     camera.lookAt(0, 0, 0);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "low-power" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.outputEncoding = THREE.sRGBEncoding;
     container.append(renderer.domElement);
-    scene.add(new THREE.HemisphereLight(0xc9e3ff, 0x253243, 1.7));
-    const key = new THREE.DirectionalLight(0xffffff, 1.2);
+
+    scene.add(new THREE.HemisphereLight(0xf4f4f5, 0x27272a, 1.5));
+    const key = new THREE.DirectionalLight(0xffffff, 1.0);
     key.position.set(-3, -4, 7);
     scene.add(key);
 
     const horizon = new THREE.Mesh(
-      new THREE.RingGeometry(0.82, 0.835, 96),
-      new THREE.MeshBasicMaterial({ color: 0x415767, side: THREE.DoubleSide, transparent: true, opacity: 0.7 }),
+      new THREE.RingGeometry(0.56, 0.57, 72),
+      new THREE.MeshBasicMaterial({ color: 0x3f3f46, side: THREE.DoubleSide, transparent: true, opacity: 0.7 }),
     );
-    horizon.position.z = -0.16;
+    horizon.position.z = -0.12;
     scene.add(horizon);
 
-    const drone = new THREE.Group();
+    const { group: drone } = buildDroneModel({ scale: 1.45, showAxes: true });
     scene.add(drone);
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.34, 0.25, 0.095),
-      new THREE.MeshStandardMaterial({ color: 0xc3d2df, metalness: 0.24, roughness: 0.48 }),
-    );
-    drone.add(body);
-    const armMaterial = new THREE.LineBasicMaterial({ color: 0x91a4b7 });
-    for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
-      const armGeometry = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, 0, 0), new THREE.Vector3(sx * 0.32, sy * 0.32, 0),
-      ]);
-      drone.add(new THREE.Line(armGeometry, armMaterial));
-      const rotor = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.095, 0.095, 0.025, 20),
-        new THREE.MeshStandardMaterial({ color: 0x677b8e, metalness: 0.15, roughness: 0.42 }),
-      );
-      rotor.rotation.x = Math.PI / 2;
-      rotor.position.set(sx * 0.32, sy * 0.32, 0.025);
-      drone.add(rotor);
-    }
-    const nose = new THREE.Mesh(
-      new THREE.ConeGeometry(0.065, 0.15, 16),
-      new THREE.MeshStandardMaterial({ color: 0x5edbc9, emissive: 0x123a34 }),
-    );
-    nose.rotation.z = -Math.PI / 2;
-    nose.position.set(0.2, 0, 0.04);
-    drone.add(nose);
-    drone.add(new THREE.AxesHelper(0.62));
+
     state.calibrationThree = {
       scene,
       camera,
@@ -741,34 +924,55 @@
 
   function renderMap3d(map) {
     if (!state.three) return;
-    const { markerGroup } = state.three;
+    const { markerGroup, controls, camera } = state.three;
     while (markerGroup.children.length) {
       const child = markerGroup.children.pop();
-      child.geometry?.dispose();
-      if (Array.isArray(child.material)) child.material.forEach((material) => material.dispose());
-      else child.material?.dispose();
+      child.traverse?.((node) => {
+        node.geometry?.dispose();
+        if (Array.isArray(node.material)) node.material.forEach((m) => m.dispose());
+        else {
+          node.material?.map?.dispose();
+          node.material?.dispose();
+        }
+      });
     }
     state.mapMarkers = map.enabled ? (map.markers || []) : [];
+    state.mapBounds = map.enabled && state.mapMarkers.length
+      ? (map.image_bounds || computeFallbackBounds(state.mapMarkers))
+      : null;
+
     if (!map.enabled) {
       byId("scene-message").textContent = "Карта ArUco отключена";
       byId("scene-message").classList.remove("hidden");
       return;
     }
+
     for (const marker of state.mapMarkers) {
       const group = new THREE.Group();
-      group.position.set(marker.x, marker.y, marker.z);
+      group.position.set(marker.x, marker.y, marker.z + 0.004);
       group.rotation.order = "ZYX";
       group.rotation.set(marker.roll, marker.pitch, marker.yaw);
       const half = marker.length / 2;
       const corners = [[-half, -half, 0], [half, -half, 0], [half, half, 0], [-half, half, 0], [-half, -half, 0]];
-      const square = line(corners, 0x62d8c6);
+      const square = line(corners, 0x71717a, false, 0.72);
       group.add(square);
       group.userData.markerId = marker.id;
-      const label = makeTextSprite(String(marker.id));
-      label.position.set(0, 0, 0.035);
+
+      const label = makeMarkerLabel(String(marker.id), "#e4e4e7");
+      label.position.set(half * 0.78, -half * 0.78, 0.018);
       group.add(label);
       markerGroup.add(group);
     }
+
+    if (state.mapBounds) {
+      const { center_x, center_y, world_size } = state.mapBounds;
+      controls.target.set(center_x, center_y, 0.2);
+      const dist = Math.max(2.6, world_size * 1.45);
+      camera.position.set(center_x + dist * 0.75, center_y - dist * 0.95, dist * 0.85);
+      controls.update();
+      loadFloorMapTexture(state.status?.aruco_map?.image_revision);
+    }
+
     byId("scene-message").classList.add("hidden");
   }
 
@@ -787,32 +991,38 @@
     byId("scene-speed").textContent = `${Number(data.speed_m_s || 0).toFixed(2)} м/с`;
     byId("scene-frame").textContent = data.frame_id || "ожидание";
     if (!state.three) return;
+
     const { drone, halo, groundDot, altitudeLine, velocityArrow, speedLabel, targetDot, targetDrop, markerGroup } = state.three;
     const position = data.position || { x: 0, y: 0, z: 0 };
     drone.position.set(position.x || 0, position.y || 0, position.z || 0);
     drone.rotation.order = "ZYX";
-    drone.rotation.set(Number(data.roll || 0), Number(data.pitch || 0), Number(data.yaw || 0));
+    drone.rotation.set(roll, pitch, yaw);
+
     const led = data.led || {};
     if (led.active) halo.material.color.setRGB(Number(led.r) / 255, Number(led.g) / 255, Number(led.b) / 255);
-    else halo.material.color.set(0x697582);
-    halo.material.opacity = led.active ? 0.96 : 0.48;
+    else halo.material.color.set(0x52525b);
+    halo.material.opacity = led.active ? 0.95 : 0.4;
 
-    groundDot.position.set(position.x || 0, position.y || 0, 0.04);
+    groundDot.position.set(position.x || 0, position.y || 0, 0.012);
     altitudeLine.geometry.dispose();
-    altitudeLine.geometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(position.x || 0, position.y || 0, 0.05), new THREE.Vector3(position.x || 0, position.y || 0, position.z || 0)]);
+    altitudeLine.geometry = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(position.x || 0, position.y || 0, 0.015),
+      new THREE.Vector3(position.x || 0, position.y || 0, position.z || 0),
+    ]);
     altitudeLine.computeLineDistances();
+
     const vx = Number(data.velocity?.vx || 0);
     const vy = Number(data.velocity?.vy || 0);
     const speed = Number(data.speed_m_s || 0);
     if (speed > 0.05) {
-      const length = Math.max(0.28, Math.min(3.0, speed * 1.6));
+      const length = Math.max(0.25, Math.min(2.6, speed * 1.4));
       velocityArrow.visible = true;
-      velocityArrow.position.set(position.x || 0, position.y || 0, 0.08);
+      velocityArrow.position.set(position.x || 0, position.y || 0, 0.04);
       velocityArrow.setDirection(new THREE.Vector3(vx, vy, 0).normalize());
-      velocityArrow.setLength(length, Math.min(0.22, length * 0.22), Math.min(0.14, length * 0.14));
+      velocityArrow.setLength(length, Math.min(0.18, length * 0.22), Math.min(0.11, length * 0.14));
       speedLabel.visible = true;
-      speedLabel.position.set((position.x || 0) + vx / speed * length, (position.y || 0) + vy / speed * length, 0.3);
-      updateTextSprite(speedLabel, `${speed.toFixed(2)} м/с`, "#ffd19d");
+      speedLabel.position.set((position.x || 0) + vx / speed * length, (position.y || 0) + vy / speed * length, 0.22);
+      updateCleanText(speedLabel, `${speed.toFixed(2)} м/с`, "#fde68a");
     } else {
       velocityArrow.visible = false;
       speedLabel.visible = false;
@@ -825,21 +1035,37 @@
     if (target.active && point) {
       targetDot.position.set(point.x, point.y, point.z);
       targetDrop.geometry.dispose();
-      targetDrop.geometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(point.x, point.y, 0.04), new THREE.Vector3(point.x, point.y, point.z)]);
+      targetDrop.geometry = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(point.x, point.y, 0.015),
+        new THREE.Vector3(point.x, point.y, point.z),
+      ]);
       targetDrop.computeLineDistances();
     }
+
     const targetMarker = Number(target.marker_id ?? -1);
     for (const markerObject of markerGroup.children) {
       const marker = (state.mapMarkers || []).find((item) => Number(item.id) === markerObject.userData.markerId);
       const matchesId = target.active && targetMarker >= 0 && markerObject.userData.markerId === targetMarker;
       const coincides = target.active && point && marker && Math.hypot(marker.x - point.x, marker.y - point.y, marker.z - point.z) < 0.12;
-      const material = markerObject.children[0]?.material;
-      if (material) material.color.set(matchesId || coincides ? 0xff3e4b : 0x62d8c6);
-      if (markerObject.children[1]?.material) markerObject.children[1].material.color.set(matchesId || coincides ? 0xffd0d2 : 0xe8eef5);
+      const isActive = Boolean(matchesId || coincides);
+      const outlineMat = markerObject.children[0]?.material;
+      if (outlineMat) {
+        outlineMat.color.set(isActive ? 0xef4444 : 0x71717a);
+        outlineMat.opacity = isActive ? 0.95 : 0.72;
+      }
+      if (markerObject.children[1]?.userData?.context) {
+        if (markerObject.userData.highlighted !== isActive) {
+          updateCleanText(markerObject.children[1], String(markerObject.userData.markerId), isActive ? "#fca5a5" : "#e4e4e7");
+          markerObject.userData.highlighted = isActive;
+        }
+      }
     }
   }
 
-  try { initScene(); initCalibrationScene(); } catch (error) {
+  try {
+    initScene();
+    initCalibrationScene();
+  } catch (error) {
     console.error("Unable to initialize dashboard 3D scene", error);
     byId("scene-message").textContent = "Не удалось запустить 3D визуализацию";
   }

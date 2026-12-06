@@ -45,5 +45,11 @@ install(TARGETS aruco_pose_components
   RUNTIME DESTINATION bin
 )
 
+install(PROGRAMS
+  scripts/genmap.py
+  scripts/genmap
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 ament_export_dependencies(cv_bridge clover_msgs rclcpp rclcpp_components sensor_msgs)
 ament_package()

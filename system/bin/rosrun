@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -eo pipefail
+if [[ $# -lt 2 ]]; then
+    echo "Usage: rosrun <package> <executable> [args...]" >&2
+    exit 2
+fi
+# shellcheck source=/dev/null
+[[ -f /opt/ros/jazzy/setup.bash ]] && source /opt/ros/jazzy/setup.bash
+# shellcheck source=/dev/null
+[[ -f /home/clover/clover_ws/install/setup.bash ]] && source /home/clover/clover_ws/install/setup.bash
+
+pkg="$1"
+exe="$2"
+shift 2
+
+case "$pkg:$exe" in
+    clover:selfcheck.py|clover:selfcheck)
+        exec ros2 run clover_peripherals selfcheck "$@"
+        ;;
+    clover:led|clover:clover-led)
+        exec ros2 run clover_peripherals clover-led "$@"
+        ;;
+    clover:*)
+        for candidate in clover_core clover_peripherals clover_bringup; do
+            if ros2 pkg executables "$candidate" 2>/dev/null | awk '{print $2}' | grep -qxF "$exe"; then
+                exec ros2 run "$candidate" "$exe" "$@"
+            fi
+        done
+        ;;
+    aruco_pose:genmap.py|aruco_pose:genmap)
+        exec ros2 run aruco_pose genmap.py "$@"
+        ;;
+esac
+
+exec ros2 run "$pkg" "$exe" "$@"

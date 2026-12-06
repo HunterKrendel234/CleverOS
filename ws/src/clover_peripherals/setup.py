@@ -24,6 +24,10 @@ setup(
             "led_node = clover_peripherals.led_node:main",
             "autocalib_node = clover_peripherals.autocalib_node:main",
             "selfcheck = clover_peripherals.selfcheck:main",
+            "selfcheck.py = clover_peripherals.selfcheck:main",
+            "clover-led = clover_peripherals.cli_tools:led_main",
+            "clover-telemetry = clover_peripherals.cli_tools:telemetry_main",
+            "clover-land = clover_peripherals.cli_tools:land_main",
         ],
     },
 )

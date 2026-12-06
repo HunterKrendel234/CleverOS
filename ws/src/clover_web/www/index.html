@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#10151e">
-  <title>CloverOS · Полётная станция</title>
+  <meta name="theme-color" content="#0c0c0e">
+  <title>v1.0.0</title>
   <link rel="stylesheet" href="/assets/app.css">
   <link rel="stylesheet" href="/assets/layout.css">
   <script defer src="/vendor/three.min.js"></script>
@@ -14,63 +14,143 @@
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="/" aria-label="CloverOS — обзор">
-        <span class="brand-mark">C</span><span><b>CloverOS</b><small>ПОЛЁТНАЯ СТАНЦИЯ</small></span>
+      <a class="brand" href="/" aria-label="Обзор">
+        <span class="version-badge" id="image-version">v1.0.0</span>
+        <span class="version-meta">ROS 2 Jazzy</span>
       </a>
       <nav class="navigation" aria-label="Разделы">
-        <button class="nav-item active" data-page="overview"><span class="nav-icon">◫</span>Обзор</button>
-        <button class="nav-item" data-page="topics"><span class="nav-icon">⌘</span>Топики</button>
-        <button class="nav-item" data-page="images"><span class="nav-icon">▣</span>Изображения</button>
-        <button class="nav-item" data-page="visualization"><span class="nav-icon">◇</span>3D визуализация</button>
-        <button class="nav-item" data-page="calibration"><span class="nav-icon">◉</span>Калибровка</button>
-        <button class="nav-item" data-page="terminal"><span class="nav-icon">›_</span>Терминал</button>
-        <a class="nav-item docs-link" href="/docs/" target="_blank" rel="noopener"><span class="nav-icon">⌕</span>Документация <span class="external">↗</span></a>
-        <button class="nav-item logs-link" data-page="logs"><span class="nav-icon">▤</span>Логи</button>
+        <button class="nav-item active" data-page="overview">
+          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.2"/><rect x="11" y="3" width="6" height="6" rx="1.2"/><rect x="3" y="11" width="6" height="6" rx="1.2"/><rect x="11" y="11" width="6" height="6" rx="1.2"/></svg>
+          <span>Обзор</span>
+        </button>
+        <button class="nav-item" data-page="topics">
+          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h8" stroke-linecap="round"/></svg>
+          <span>Топики</span>
+        </button>
+        <button class="nav-item" data-page="images">
+          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><circle cx="7.5" cy="8.5" r="1.2"/><path d="M4 14l4-3.5 3 2.5 2.5-2 2.5 3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Изображения</span>
+        </button>
+        <button class="nav-item" data-page="visualization">
+          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3l6.5 3.7v6.6L10 17l-6.5-3.7V6.7L10 3z" stroke-linejoin="round"/><path d="M10 10l6.5-3.3M10 10v7M10 10L3.5 6.7"/></svg>
+          <span>3D визуализация</span>
+        </button>
+        <button class="nav-item" data-page="calibration">
+          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="2"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2" stroke-linecap="round"/></svg>
+          <span>Калибровка</span>
+        </button>
+        <button class="nav-item" data-page="terminal">
+          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M6.5 8.5l2.5 2-2.5 2M10.5 12.5h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Терминал</span>
+        </button>
+        <a class="nav-item docs-link" href="/docs/" target="_blank" rel="noopener">
+          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 3.5h7.5L16 7v9.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1z" stroke-linejoin="round"/><path d="M12 3.5V7h3.5M7 10.5h6M7 13.5h4" stroke-linecap="round"/></svg>
+          <span>Документация</span>
+          <span class="external" aria-hidden="true">↗</span>
+        </a>
+        <button class="nav-item logs-link" data-page="logs">
+          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3.5" y="3.5" width="13" height="13" rx="1.5"/><path d="M6.5 7.5h7M6.5 10.5h7M6.5 13.5h4.5" stroke-linecap="round"/></svg>
+          <span>Логи</span>
+        </button>
       </nav>
-      <div class="sidebar-bottom"><span class="live-dot" id="backend-dot"></span><span id="backend-label">Подключение к ROS 2</span></div>
+      <div class="sidebar-bottom">
+        <span class="live-dot" id="backend-dot"></span>
+        <span id="backend-label">Подключение к ROS 2</span>
+      </div>
     </aside>
 
     <main class="main-area">
       <header class="topbar">
-        <div><h1 id="page-title">Обзор</h1></div>
-        <div class="topbar-right"><span class="connection-pill"><i class="live-dot" id="status-dot"></i><span id="fcu-label">Ожидание FCU</span></span><span class="clock" id="clock">--:--:--</span></div>
+        <h1 id="page-title">Обзор</h1>
+        <div class="topbar-right">
+          <span class="connection-pill"><i class="live-dot" id="status-dot"></i><span id="fcu-label">Ожидание FCU</span></span>
+          <span class="clock" id="clock">--:--:--</span>
+        </div>
       </header>
 
       <section class="page active" id="page-overview">
-        <div class="stream-tabs" data-stream-group="overview">
-          <button class="stream-tab active" data-topic="/main_camera/image_raw">main</button>
-          <button class="stream-tab" data-topic="/main_camera/image_raw_throttled">HD</button>
-          <button class="stream-tab" data-topic="/aruco_detect/debug">aruco detect debug</button>
-        </div>
-        <div class="overview-grid">
-          <article class="panel video-panel">
-            <div class="panel-heading"><div><h2 id="overview-stream-name">main</h2></div><span class="stream-live"><i></i> LIVE</span></div>
-            <div class="video-frame"><img id="overview-stream" alt="Поток камеры Clover"><div class="video-empty" id="overview-empty">Ожидание видеопотока</div></div>
-            <a class="open-stream" id="overview-open" href="#" target="_blank" rel="noopener">Открыть в отдельном окне <span>↗</span></a>
-          </article>
-          <article class="panel map-preview-panel" id="map-preview-panel">
-            <div class="panel-heading"><div><h2 id="map-title">Карта меток</h2></div><span class="badge" id="map-enabled-badge">ВЫКЛ</span></div>
-            <div class="map-preview"><img id="map-preview" alt="Предпросмотр карты ArUco"><div class="map-disabled" id="map-disabled">Изображение карты недоступно</div></div>
-            <div class="map-meta" id="map-meta">Ожидание карты</div>
-          </article>
+        <div class="status-bar" aria-label="Состояние системы">
+          <div class="status-block">
+            <span class="status-label">WI-FI</span>
+            <strong id="wifi-main">—</strong>
+            <small id="wifi-detail">Ожидание сети</small>
+          </div>
+          <div class="status-block">
+            <span class="status-label">КАРТА ARUCO</span>
+            <strong id="aruco-main">—</strong>
+            <small id="aruco-detail">—</small>
+          </div>
+          <div class="status-block">
+            <span class="status-label">БАТАРЕЯ</span>
+            <strong id="battery-main">—</strong>
+            <small id="battery-detail">Нет данных</small>
+          </div>
+          <div class="status-block">
+            <span class="status-label">ДАЛЬНОМЕР</span>
+            <strong id="range-main">—</strong>
+            <small id="range-detail">—</small>
+          </div>
+          <div class="status-block">
+            <span class="status-label">RASPBERRY PI</span>
+            <strong id="cpu-main">—</strong>
+            <small id="cpu-detail">CPU —</small>
+          </div>
         </div>
 
         <div class="critical-banner" id="critical-banner" role="alert" aria-live="assertive" hidden>
-          <div class="critical-mark">!</div><div class="critical-content"><div id="critical-list"></div></div>
+          <div class="critical-list" id="critical-list"></div>
         </div>
 
-        <div class="status-bar" aria-label="Состояние системы">
-          <div class="status-block"><span class="status-icon wifi-icon">⌁</span><div><span class="status-label">WI-FI</span><strong id="wifi-main">—</strong><small id="wifi-detail">Ожидание сети</small></div></div>
-          <div class="status-block"><span class="status-icon aruco-icon">▦</span><div><span class="status-label">АРУКО КАРТА</span><strong id="aruco-main">—</strong><small id="aruco-detail">—</small></div></div>
-          <div class="status-block"><span class="status-icon battery-icon">▰</span><div><span class="status-label">БАТАРЕЯ</span><strong id="battery-main">—</strong><small id="battery-detail">—</small></div></div>
-          <div class="status-block"><span class="status-icon range-icon">⌖</span><div><span class="status-label">ДАЛЬНОМЕР</span><strong id="range-main">—</strong><small id="range-detail">—</small></div></div>
-          <div class="status-block"><span class="status-icon cpu-icon">▤</span><div><span class="status-label">RASPBERRY PI</span><strong id="cpu-main">—</strong><small id="cpu-detail">CPU —</small></div></div>
+        <div class="overview-grid">
+          <article class="panel video-panel">
+            <div class="panel-heading">
+              <div class="panel-heading-left">
+                <h2 id="overview-stream-name">main</h2>
+                <div class="stream-tabs inline" data-stream-group="overview">
+                  <button class="stream-tab active" data-topic="/main_camera/image_raw">main</button>
+                  <button class="stream-tab" data-topic="/main_camera/image_raw_throttled">HD</button>
+                  <button class="stream-tab" data-topic="/aruco_detect/debug">aruco debug</button>
+                </div>
+              </div>
+              <div class="panel-heading-right">
+                <span class="stream-live"><i></i>LIVE</span>
+                <a class="icon-link" id="overview-open" href="#" target="_blank" rel="noopener" title="Открыть поток в новом окне">↗</a>
+              </div>
+            </div>
+            <div class="video-frame">
+              <img id="overview-stream" alt="Поток камеры">
+              <div class="video-empty" id="overview-empty">Ожидание видеопотока</div>
+            </div>
+          </article>
+
+          <article class="panel map-preview-panel" id="map-preview-panel">
+            <div class="panel-heading">
+              <div class="panel-heading-left">
+                <h2 id="map-title">Карта меток</h2>
+                <span class="map-meta-inline" id="map-meta">Ожидание карты</span>
+              </div>
+              <div class="panel-heading-right">
+                <span class="badge" id="map-enabled-badge">ВЫКЛ</span>
+                <a class="icon-link" id="map-open" href="/api/aruco_map.png" target="_blank" rel="noopener" title="Открыть карту в новом окне">↗</a>
+              </div>
+            </div>
+            <div class="map-preview">
+              <img id="map-preview" alt="Карта ArUco">
+              <div class="map-disabled" id="map-disabled">Изображение карты недоступно</div>
+            </div>
+          </article>
         </div>
       </section>
 
       <section class="page" id="page-topics">
-        <div class="page-intro"><div><h2>Активные топики</h2></div><label class="check-label"><input id="hide-mavlink" type="checkbox" checked>Скрыть MAVLink топики</label></div>
-        <div class="panel topic-panel"><div class="topic-table-head"><span>ИМЯ</span><span>ТИП</span><span>СОСТОЯНИЕ</span></div><div id="topic-list"><p class="empty-state">Ожидание списка топиков ROS 2</p></div></div>
+        <div class="page-intro">
+          <h2>Активные топики</h2>
+          <label class="check-label"><input id="hide-mavlink" type="checkbox" checked>Скрыть MAVLink топики</label>
+        </div>
+        <div class="panel topic-panel">
+          <div class="topic-table-head"><span>ИМЯ</span><span>ТИП</span><span>СОСТОЯНИЕ</span></div>
+          <div id="topic-list"><p class="empty-state">Ожидание списка топиков ROS 2</p></div>
+        </div>
       </section>
 
       <section class="page" id="page-images">
@@ -81,24 +161,53 @@
           <button class="stream-tab" data-topic="/optical_flow/debug">optical flow</button>
           <button class="stream-tab" data-topic="/aruco_map/image">Карта ArUco</button>
         </div>
-        <article class="panel large-video-panel"><div class="panel-heading"><div><h2 id="images-stream-name">main</h2></div><span class="stream-live"><i></i> LIVE</span></div><div class="video-frame large"><img id="images-stream" alt="Выбранный поток изображений"><div class="video-empty" id="images-empty">Ожидание видеопотока</div></div><a class="open-stream" id="images-open" href="#" target="_blank" rel="noopener">Открыть в новой вкладке <span>↗</span></a></article>
+        <article class="panel large-video-panel">
+          <div class="panel-heading">
+            <h2 id="images-stream-name">main</h2>
+            <div class="panel-heading-right">
+              <span class="stream-live"><i></i>LIVE</span>
+              <a class="icon-link" id="images-open" href="#" target="_blank" rel="noopener" title="Открыть в новой вкладке">↗</a>
+            </div>
+          </div>
+          <div class="video-frame large">
+            <img id="images-stream" alt="Выбранный поток изображений">
+            <div class="video-empty" id="images-empty">Ожидание видеопотока</div>
+          </div>
+        </article>
       </section>
 
       <section class="page" id="page-visualization">
-        <div class="page-intro"><div><h2>3D визуализация</h2></div><div class="legend"><span><i class="legend-drone"></i>Аппарат</span><span><i class="legend-target"></i>Цель</span><span><i class="legend-ground"></i>Проекция</span></div></div>
-        <div class="panel scene-panel"><div id="scene-container"><div class="scene-loading" id="scene-message">Загрузка 3D сцены…</div></div><div class="scene-hud"><span><b id="scene-altitude">0.00 м</b><small>ВЫСОТА</small></span><span><b id="scene-speed">0.00 м/с</b><small>СКОРОСТЬ</small></span><span><b id="scene-frame">—</b><small>СИСТЕМА КООРДИНАТ</small></span></div></div>
+        <div class="page-intro">
+          <h2>3D визуализация</h2>
+          <div class="legend">
+            <span><i class="legend-drone"></i>Аппарат</span>
+            <span><i class="legend-target"></i>Цель</span>
+            <span><i class="legend-ground"></i>Проекция</span>
+          </div>
+        </div>
+        <div class="panel scene-panel">
+          <div id="scene-container"><div class="scene-loading" id="scene-message">Загрузка 3D сцены…</div></div>
+          <div class="scene-hud">
+            <span><b id="scene-altitude">0.00 м</b><small>ВЫСОТА</small></span>
+            <span><b id="scene-speed">0.00 м/с</b><small>СКОРОСТЬ</small></span>
+            <span><b id="scene-frame">—</b><small>ФРЕЙМ</small></span>
+          </div>
+        </div>
       </section>
 
       <section class="page" id="page-calibration">
-        <div class="page-intro"><div><h2>Калибровка</h2></div><span class="calibration-connection" id="calibration-fcu-badge"><i class="live-dot offline"></i>Нет связи с FCU</span></div>
+        <div class="page-intro">
+          <h2>Калибровка</h2>
+          <span class="calibration-connection" id="calibration-fcu-badge"><i class="live-dot offline"></i>Нет связи с FCU</span>
+        </div>
         <div class="calibration-grid">
           <article class="panel calibration-scene-panel">
-            <div class="panel-heading"><div><h2>Положение аппарата</h2></div><span class="badge">3D</span></div>
+            <div class="panel-heading"><h2>Положение аппарата</h2><span class="badge">3D</span></div>
             <div id="calibration-scene-container"><div class="scene-loading" id="calibration-scene-message">Загрузка модели…</div></div>
           </article>
           <div class="calibration-side">
             <article class="panel calibration-card">
-              <div class="panel-heading"><div><h2>Ориентация</h2></div><span class="badge" id="calibration-arm-badge">DISARMED</span></div>
+              <div class="panel-heading"><h2>Ориентация</h2><span class="badge" id="calibration-arm-badge">DISARMED</span></div>
               <div class="attitude-grid">
                 <div><span>Крен (Roll)</span><strong id="calibration-roll">0.0°</strong></div>
                 <div><span>Тангаж (Pitch)</span><strong id="calibration-pitch">0.0°</strong></div>
@@ -106,7 +215,7 @@
               </div>
             </article>
             <article class="panel calibration-card auto-calibration-card">
-              <div class="panel-heading"><div><h2>Автокалибровка</h2></div><span class="badge" id="calibration-state-badge">Ожидание запуска</span></div>
+              <div class="panel-heading"><h2>Автокалибровка</h2><span class="badge" id="calibration-state-badge">Ожидание запуска</span></div>
               <div class="calibration-countdown" id="calibration-countdown">До следующей автокалибровки: --:--</div>
               <div class="calibration-result"><span>Последний результат</span><strong id="calibration-last-result">Пока нет данных</strong></div>
               <div class="calibration-actions">
@@ -119,21 +228,30 @@
         </div>
       </section>
 
-      <section class="page terminal-page" id="page-terminal"><div class="page-intro"><div><h2>Терминал</h2></div><a class="open-stream" href="/terminal/" target="_blank" rel="noopener">Открыть отдельно ↗</a></div><div class="panel terminal-panel"><iframe data-src="/terminal/" title="Веб-терминал Clover" loading="lazy"></iframe></div></section>
+      <section class="page terminal-page" id="page-terminal">
+        <div class="page-intro">
+          <h2>Терминал</h2>
+          <a class="action-link" href="/terminal/" target="_blank" rel="noopener">Открыть отдельно ↗</a>
+        </div>
+        <div class="panel terminal-panel"><iframe data-src="/terminal/" title="Веб-терминал" loading="lazy"></iframe></div>
+      </section>
 
       <section class="page" id="page-logs">
-        <div class="page-intro"><div><h2>Логи</h2></div><span class="log-connection" id="logs-connection"><i class="live-dot offline"></i>Не подключено</span></div>
+        <div class="page-intro">
+          <h2>Логи</h2>
+          <span class="log-connection" id="logs-connection"><i class="live-dot offline"></i>Не подключено</span>
+        </div>
         <article class="panel logs-panel">
           <div class="logs-toolbar">
             <label class="log-select-label">Источник
               <select id="log-source">
-                <option value="all">Все сервисы Clover</option>
+                <option value="all">Все сервисы</option>
                 <option value="clover">clover (ROS 2)</option>
                 <option value="rosout">ROS /rosout</option>
                 <option value="autocalib">Автокалибровка</option>
                 <option value="wifi">Wi-Fi</option>
                 <option value="web">Веб-сервер</option>
-                <option value="show">Clover Show</option>
+                <option value="show">Шоу дронов</option>
                 <option value="system">Ядро / Система</option>
               </select>
             </label>
@@ -157,7 +275,11 @@
           <div class="logs-footer"><span id="logs-count">0 строк</span><span>Буфер браузера ограничен 2000 строками</span></div>
         </article>
       </section>
-      <footer class="main-footer"><span>CloverOS · локальная панель управления</span><span>ROS 2 Jazzy</span></footer>
+
+      <footer class="main-footer">
+        <span id="footer-version">v1.0.0</span>
+        <span>ROS 2 Jazzy</span>
+      </footer>
     </main>
   </div>
 </body>

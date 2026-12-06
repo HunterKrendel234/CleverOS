@@ -497,9 +497,9 @@ private:
       return;
     }
     constexpr int size = 2000;
-    constexpr int margin = 30;
+    constexpr int margin = 100;
     constexpr int marker_size = 112;
-    cv::Point2f lower(INFINITY, INFINITY), upper(-INFINITY, -INFINITY);
+    cv::Point2f lower(0.0f, 0.0f), upper(0.0f, 0.0f);
     for (const auto & corners : object_points_) {
       for (const auto & point : corners) {
         lower.x = std::min(lower.x, point.x);
@@ -509,28 +509,34 @@ private:
       }
     }
     const cv::Point2f span = upper - lower;
-    const float scale = (size - 2 * margin) / std::max(span.x, span.y);
-    const cv::Point2f offset((size - span.x * scale) / 2, (size - span.y * scale) / 2);
+    const float max_span = std::max({span.x, span.y, 0.1f});
+    const float scale = (size - 2 * margin) / max_span;
+    const cv::Point2f offset((size - span.x * scale) / 2.0f, (size - span.y * scale) / 2.0f);
+    const auto to_pixel = [&](float wx, float wy) {
+      return offset + cv::Point2f(wx - lower.x, upper.y - wy) * scale;
+    };
     const cv::Point2f source[] = {{-0.5f, -0.5f}, {marker_size - 0.5f, -0.5f},
       {marker_size - 0.5f, marker_size - 0.5f}};
-    cv::Mat preview(size, size, CV_8UC1, cv::Scalar(255));
+    cv::Mat preview(size, size, CV_8UC3, cv::Scalar(255, 255, 255));
     for (size_t i = 0; i < ids_.size(); ++i) {
       cv::Point2f target[3];
       for (int j = 0; j < 3; ++j) {
         const auto & corner = object_points_[i][j];
-        target[j] = offset + cv::Point2f(corner.x - lower.x, upper.y - corner.y) * scale;
+        target[j] = to_pixel(corner.x, corner.y);
       }
       const auto a = target[1] - target[0];
       const auto b = target[2] - target[0];
       if (std::abs(a.cross(b)) < 1.0) {
         continue;  // A vertical marker has no area in the top-down projection.
       }
-      cv::Mat marker;
+      cv::Mat marker_gray;
 #if CLOVER_HAS_MODERN_ARUCO
-      cv::aruco::generateImageMarker(dictionary_, ids_[i], marker_size, marker);
+      cv::aruco::generateImageMarker(dictionary_, ids_[i], marker_size, marker_gray);
 #else
-      cv::aruco::drawMarker(dictionary_, ids_[i], marker_size, marker);
+      cv::aruco::drawMarker(dictionary_, ids_[i], marker_size, marker_gray);
 #endif
+      cv::Mat marker_bgr;
+      cv::cvtColor(marker_gray, marker_bgr, cv::COLOR_GRAY2BGR);
       const cv::Point2f fourth = target[0] + target[2] - target[1];
       const auto bounds = cv::boundingRect(std::vector<cv::Point2f>{
         target[0], target[1], target[2], fourth}) & cv::Rect(0, 0, size, size);
@@ -541,12 +547,44 @@ private:
         point -= cv::Point2f(bounds.tl());
       }
       cv::Mat roi = preview(bounds);
-      cv::warpAffine(marker, roi, cv::getAffineTransform(source, target),
+      cv::warpAffine(marker_bgr, roi, cv::getAffineTransform(source, target),
         roi.size(), cv::INTER_NEAREST, cv::BORDER_TRANSPARENT);
     }
+
+    // Draw coordinate frame axes (X red, Y green, Z blue) at map origin (0, 0).
+    // Soft alpha blending keeps axes vivid while preserving OpenCV marker border detection.
+    const cv::Point2f origin_f = to_pixel(0.0f, 0.0f);
+    const cv::Point origin(
+      std::clamp(static_cast<int>(std::lround(origin_f.x)), 20, size - 20),
+      std::clamp(static_cast<int>(std::lround(origin_f.y)), 20, size - 20));
+    const int axis_len = static_cast<int>(std::lround(std::clamp(0.45f * scale, 110.0f, 300.0f)));
+    const cv::Point x_end(std::min(size - 55, origin.x + axis_len), origin.y);
+    const cv::Point y_end(origin.x, std::max(55, origin.y - axis_len));
+    const cv::Scalar red_bgr(42, 48, 224);
+    const cv::Scalar green_bgr(48, 168, 52);
+    const cv::Scalar blue_bgr(220, 112, 36);
+
+    cv::Mat overlay = preview.clone();
+    cv::arrowedLine(overlay, origin, x_end, red_bgr, 6, cv::LINE_AA, 0, 0.14);
+    cv::arrowedLine(overlay, origin, y_end, green_bgr, 6, cv::LINE_AA, 0, 0.14);
+    cv::circle(overlay, origin, 9, blue_bgr, cv::FILLED, cv::LINE_AA);
+    cv::putText(
+      overlay, "X",
+      cv::Point(std::min(size - 45, x_end.x + 12), std::min(size - 16, origin.y + 14)),
+      cv::FONT_HERSHEY_SIMPLEX, 1.4, red_bgr, 3, cv::LINE_AA);
+    cv::putText(
+      overlay, "Y",
+      cv::Point(std::min(size - 45, origin.x + 14), std::max(44, y_end.y + 12)),
+      cv::FONT_HERSHEY_SIMPLEX, 1.4, green_bgr, 3, cv::LINE_AA);
+    cv::putText(
+      overlay, "Z",
+      cv::Point(std::max(14, origin.x - 48), std::min(size - 16, origin.y + 44)),
+      cv::FONT_HERSHEY_SIMPLEX, 1.4, blue_bgr, 3, cv::LINE_AA);
+    cv::addWeighted(overlay, 0.72, preview, 0.28, 0.0, preview);
+
     auto header = map_markers_.header;
     header.stamp = now();
-    map_image_pub_->publish(*cv_bridge::CvImage(header, "mono8", preview).toImageMsg());
+    map_image_pub_->publish(*cv_bridge::CvImage(header, "bgr8", preview).toImageMsg());
   }
 
   void publish_map()

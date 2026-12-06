@@ -153,3 +153,21 @@ class WifiStatusReader:
                 self._cached = {"mode": "client", "clients": [], "ssid": ssid or name}
         self._cached_at = now
         return dict(self._cached)
+
+
+def read_image_version(
+    paths: tuple[Path, ...] = (
+        Path("/etc/clover-version"),
+        Path("/usr/share/clover/version"),
+    ),
+    default: str = "v1.0.0",
+) -> str:
+    """Return the built image release tag written during image configuration."""
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text:
+            return text.splitlines()[0].strip()
+    return default

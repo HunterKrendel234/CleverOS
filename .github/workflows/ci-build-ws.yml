@@ -37,9 +37,10 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          for script in image_builder/*.sh system/clover-growroot system/clover-show; do bash -n "$script"; done
-          shellcheck image_builder/*.sh system/clover-growroot system/clover-show
+          for script in image_builder/*.sh system/clover-growroot system/clover-show system/bin/*; do bash -n "$script"; done
+          shellcheck image_builder/*.sh system/clover-growroot system/clover-show system/bin/*
           python3 -m compileall -q \
+            ws/src/aruco_pose/scripts \
             ws/src/clover_peripherals/clover_peripherals \
             ws/src/clover_show/clover_show \
             ws/src/clover_show/tests \

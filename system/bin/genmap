@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -eo pipefail
+# shellcheck source=/dev/null
+[[ -f /opt/ros/jazzy/setup.bash ]] && source /opt/ros/jazzy/setup.bash
+# shellcheck source=/dev/null
+[[ -f /home/clover/clover_ws/install/setup.bash ]] && source /home/clover/clover_ws/install/setup.bash
+exec ros2 run aruco_pose genmap.py "$@"

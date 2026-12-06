@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Take off and fly between coordinates in the aruco_map frame."""
+
+from __future__ import annotations
+
+import time
+
+from clover_peripherals.clover_client import CloverClient
+import rclpy
+
+
+def main() -> None:
+    rclpy.init()
+    clover = CloverClient("example_aruco_flight")
+    try:
+        print("Taking off...")
+        clover.navigate_wait(x=0.0, y=0.0, z=1.0, frame_id="body", auto_arm=True)
+        print("Flying to aruco_map (1.0, 1.0, 1.0)...")
+        clover.navigate_wait(x=1.0, y=1.0, z=1.0, frame_id="aruco_map")
+        time.sleep(2.0)
+        print("Returning to aruco_map (0.0, 0.0, 1.0)...")
+        clover.navigate_wait(x=0.0, y=0.0, z=1.0, frame_id="aruco_map")
+        time.sleep(1.0)
+        print("Landing...")
+        clover.land_wait()
+    finally:
+        clover.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

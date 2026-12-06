@@ -47,6 +47,7 @@ def status_payload(
     aruco_map: dict[str, Any],
     cpu: dict[str, float | None],
     critical_errors: list[dict[str, Any]],
+    image_version: str = "v1.0.0",
 ) -> dict[str, Any]:
     battery = snapshot.get("battery") or {}
     range_data = snapshot.get("rangefinder") or {}
@@ -55,6 +56,7 @@ def status_payload(
     percent_value = float(percent) * 100.0 if is_finite_number(percent) and float(percent) >= 0.0 else None
     return {
         "timestamp": snapshot.get("timestamp"),
+        "image_version": image_version,
         "fcu": snapshot.get("fcu", {"connected": False, "armed": False}),
         "wifi": wifi,
         "aruco_map": {

@@ -28,7 +28,7 @@ from .logs import (
 )
 from .map_data import load_map_info, render_map_svg
 from .ros_node import DashboardNode
-from .system_info import CpuMetrics, WifiStatusReader
+from .system_info import CpuMetrics, WifiStatusReader, read_image_version
 from .telemetry import (
     BATTERY_TITLE,
     CPU_TITLE,
@@ -93,6 +93,7 @@ def build_status_payload(
     wifi: dict[str, Any],
     map_info: dict[str, Any],
     cpu: dict[str, float | None],
+    image_version: str = "v1.0.0",
 ) -> dict[str, Any]:
     return status_payload(
         snapshot,
@@ -100,6 +101,7 @@ def build_status_payload(
         aruco_map=map_info,
         cpu=cpu,
         critical_errors=critical_alerts(snapshot, cpu),
+        image_version=image_version,
     )
 
 
@@ -199,10 +201,23 @@ async def stream_periodic(request, payload, period):
 
 
 def encode_map_png(image) -> bytes:
-    if image.encoding != "mono8" or image.width > image.step:
-        raise ValueError("Expected a mono8 map image")
-    pixels = np.frombuffer(image.data, dtype=np.uint8).reshape(image.height, image.step)
-    ok, encoded = cv2.imencode(".png", pixels[:, :image.width])
+    encoding = str(image.encoding)
+    if encoding == "mono8":
+        if image.width > image.step:
+            raise ValueError("Invalid mono8 row stride")
+        rows = np.frombuffer(image.data, dtype=np.uint8).reshape(image.height, image.step)
+        frame = rows[:, :image.width]
+    elif encoding in {"bgr8", "rgb8"}:
+        row_bytes = image.width * 3
+        if row_bytes > image.step:
+            raise ValueError(f"Invalid {encoding} row stride")
+        rows = np.frombuffer(image.data, dtype=np.uint8).reshape(image.height, image.step)
+        frame = rows[:, :row_bytes].reshape(image.height, image.width, 3)
+        if encoding == "rgb8":
+            frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+    else:
+        raise ValueError(f"Unsupported ArUco map image encoding: {encoding}")
+    ok, encoded = cv2.imencode(".png", frame)
     if not ok:
         raise ValueError("Unable to encode ArUco map")
     return encoded.tobytes()
@@ -215,6 +230,7 @@ def create_app(
     *,
     cpu_metrics: CpuMetrics | None = None,
     wifi_reader: WifiStatusReader | None = None,
+    image_version: str | None = None,
 ) -> web.Application:
     app = web.Application()
     app["node"] = node
@@ -229,12 +245,15 @@ def create_app(
     async def health(_request: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})
 
+    resolved_version = image_version or read_image_version()
+
     def status_snapshot():
         return build_status_payload(
             node.snapshot(),
             wifi=app["wifi_reader"].snapshot(),
             map_info=map_info,
             cpu=app["cpu_metrics"].snapshot(),
+            image_version=resolved_version,
         )
 
     async def status(_request: web.Request) -> web.Response:

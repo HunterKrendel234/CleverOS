@@ -98,11 +98,13 @@ def main():
                 assert time.monotonic() < deadline, "No retained ArUco map image"
                 rclpy.spin_once(node, timeout_sec=0.1)
             sample = image[0]
-            assert sample.encoding == "mono8"
-            pixels = np.frombuffer(sample.data, np.uint8).reshape(sample.height, sample.step)
-            assert pixels[0, 0] == 255 and pixels.min() == 0
+            assert sample.encoding == "bgr8", sample.encoding
+            rows = np.frombuffer(sample.data, np.uint8).reshape(sample.height, sample.step)
+            pixels = rows[:, : sample.width * 3].reshape(sample.height, sample.width, 3)
+            assert pixels[0, 0].tolist() == [255, 255, 255] and pixels.min() == 0
+            assert np.any(pixels[:, :, 0] != pixels[:, :, 2])
             dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_250)
-            _, ids, _ = cv2.aruco.detectMarkers(pixels[:, :sample.width], dictionary)
+            _, ids, _ = cv2.aruco.detectMarkers(pixels, dictionary)
             assert ids is not None and {1, 2, 3, 4}.issubset(set(ids.flatten()))
             node.destroy_subscription(sub)
     finally:

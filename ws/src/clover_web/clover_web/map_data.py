@@ -1,4 +1,4 @@
-"""Clover ArUco map parsing and offline SVG preview rendering."""
+"""Clover ArUco map parsing, image bounds math, and offline SVG preview rendering."""
 
 from __future__ import annotations
 
@@ -61,6 +61,46 @@ def load_map_file(path: Path) -> list[Marker]:
     return parse_map_text(path.read_text(encoding="utf-8"))
 
 
+def compute_map_image_bounds(
+    markers: list[Marker],
+    *,
+    size: int = 2000,
+    margin: int = 100,
+) -> dict[str, float]:
+    """Compute world-space center and square extent matching ArucoMapNode::publish_map_image()."""
+    min_x = 0.0
+    max_x = 0.0
+    min_y = 0.0
+    max_y = 0.0
+    for marker in markers:
+        half = marker.length / 2.0
+        cos_y = math.cos(marker.yaw)
+        sin_y = math.sin(marker.yaw)
+        for dx, dy in ((-half, half), (half, half), (half, -half), (-half, -half)):
+            wx = marker.x + dx * cos_y - dy * sin_y
+            wy = marker.y + dx * sin_y + dy * cos_y
+            min_x = min(min_x, wx)
+            max_x = max(max_x, wx)
+            min_y = min(min_y, wy)
+            max_y = max(max_y, wy)
+    span_x = max_x - min_x
+    span_y = max_y - min_y
+    max_span = max(span_x, span_y, 0.1)
+    scale = (size - 2 * margin) / max_span
+    world_size = size / scale
+    center_x = (min_x + max_x) / 2.0
+    center_y = (min_y + max_y) / 2.0
+    return {
+        "center_x": center_x,
+        "center_y": center_y,
+        "world_size": world_size,
+        "min_x": min_x,
+        "max_x": max_x,
+        "min_y": min_y,
+        "max_y": max_y,
+    }
+
+
 def load_map_info(config: dict[str, Any], maps_dir: Path) -> dict[str, Any]:
     map_settings = config.get("aruco_map", {}) or {}
     detect_settings = config.get("aruco_detect", {}) or {}
@@ -79,6 +119,7 @@ def load_map_info(config: dict[str, Any], maps_dir: Path) -> dict[str, Any]:
         "marker_size_m": float(sizes[0] if sizes else detect_settings.get("length", 0.0)),
         "marker_sizes_m": sizes,
         "marker_count": len(markers),
+        "image_bounds": compute_map_image_bounds(markers) if markers else None,
         "parameters": {
             "dictionary": int(map_settings.get("dictionary", detect_settings.get("dictionary", 2))),
             "markers_parent_frame": str(map_settings.get("markers_parent_frame", "aruco_map")),
@@ -135,19 +176,19 @@ def render_map_svg(map_info: dict[str, Any], width: int = 720, height: int = 440
         label_x, label_y = project(float(marker["x"]), float(marker["y"]))
         shapes.append(
             f'<polygon points="{points}" class="marker" data-marker-id="{int(marker["id"])}" />'
-            f'<text x="{label_x:.2f}" y="{label_y:.2f}" class="marker-label" fill="#d9e7f2" stroke="none" '
+            f'<text x="{label_x:.2f}" y="{label_y:.2f}" class="marker-label" fill="#d4d4d8" stroke="none" '
             f'font-family="system-ui,sans-serif" font-size="13" text-anchor="middle" dominant-baseline="central">{int(marker["id"])}</text>'
         )
     title = html.escape(str(map_info.get("filename", "ArUco map")))
     empty = '<text x="360" y="220" class="empty">Карта меток пуста</text>' if not markers else ""
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="{title}">'
-        '<rect width="100%" height="100%" rx="18" fill="#111722"/>'
-        '<g stroke="#6e8aa8" stroke-width="1" opacity=".55">'
+        '<rect width="100%" height="100%" rx="8" fill="#141417"/>'
+        '<g stroke="#3f3f46" stroke-width="1" opacity=".6">'
         f'<path d="M {width/2:.1f} 20 V {height-20} M 20 {height/2:.1f} H {width-20}"/>'
-        '</g><g fill="none" stroke="#64d5bf" stroke-width="2">'
+        '</g><g fill="none" stroke="#a1a1aa" stroke-width="1.8">'
         + "".join(shapes)
-        + '</g><g fill="#d9e7f2" font-family="system-ui,sans-serif" font-size="13" text-anchor="middle" dominant-baseline="central">'
+        + '</g><g fill="#d4d4d8" font-family="system-ui,sans-serif" font-size="13" text-anchor="middle" dominant-baseline="central">'
         + empty
         + '</g></svg>'
     )

@@ -20,7 +20,7 @@ from clover_web.critical import (
     is_critical_statustext,
     sensor_timeout_alerts,
 )
-from clover_web.map_data import load_map_info, parse_map_text, render_map_svg
+from clover_web.map_data import compute_map_image_bounds, load_map_info, parse_map_text, render_map_svg
 from clover_web.telemetry import telemetry_3d_payload
 from clover_web.transforms import FrameTransforms
 
@@ -49,6 +49,18 @@ class MapTests(unittest.TestCase):
         self.assertIn(">3</text>", svg)
         self.assertIn("<polygon", svg)
         self.assertIn("test.txt", svg)
+
+    def test_map_image_bounds_includes_origin_and_markers(self) -> None:
+        markers = parse_map_text(
+            "1 0.33 0 0 0 0 0 0\n"
+            "2 0.33 1 0 0 0 0 0\n"
+            "3 0.33 0 1 0 0 0 0\n"
+            "4 0.33 1 1 0 0 0 0\n"
+        )
+        bounds = compute_map_image_bounds(markers)
+        self.assertAlmostEqual(bounds["center_x"], 0.5, places=4)
+        self.assertAlmostEqual(bounds["center_y"], 0.5, places=4)
+        self.assertGreater(bounds["world_size"], 1.33)
 
     def test_map_info_rejects_path_escape(self) -> None:
         with self.assertRaises(ValueError):
@@ -201,6 +213,7 @@ class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
         payload = await response.json()
         self.assertEqual(payload["calibration"]["state"], "idle")
         self.assertEqual(payload["calibration"]["seconds_until_next"], 42)
+        self.assertTrue(payload["image_version"])
 
     async def test_status_websocket_includes_calibration_snapshot(self) -> None:
         socket = await self.client.ws_connect("/api/ws/status")
@@ -222,6 +235,19 @@ class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await response.read()).startswith(b"\x89PNG\r\n\x1a\n"))
         response = await self.client.get("/api/aruco_map.png", headers={"If-None-Match": '"1-2"'})
         self.assertEqual(response.status, 304)
+        color_image = SimpleNamespace(
+            encoding="bgr8",
+            width=2,
+            height=2,
+            step=6,
+            data=bytes((255, 255, 255, 42, 48, 224, 48, 168, 52, 0, 0, 0)),
+            header=SimpleNamespace(stamp=SimpleNamespace(sec=2, nanosec=3)),
+        )
+        self.node.map_image = lambda: color_image
+        response = await self.client.get("/api/aruco_map.png")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.content_type, "image/png")
+        self.assertTrue((await response.read()).startswith(b"\x89PNG\r\n\x1a\n"))
 
     async def test_health_responds_while_status_snapshot_waits(self):
         snapshot = self.node.snapshot

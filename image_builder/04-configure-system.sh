@@ -26,6 +26,13 @@ install -D -m 0644 "$REPO_ROOT/system/clover-wifi.ini" "$ROOTFS/boot/firmware/cl
 install -D -m 0644 "$REPO_ROOT/system/clover-wifi.ini" "$ROOTFS/usr/share/clover/clover-wifi.ini"
 install -D -m 0755 "$REPO_ROOT/system/clover-wifi-manager.py" "$ROOTFS/usr/local/sbin/clover-wifi-manager.py"
 install -D -m 0755 "$REPO_ROOT/system/clover-show" "$ROOTFS/usr/local/bin/clover-show"
+for helper in "$REPO_ROOT"/system/bin/*; do
+    [[ -f $helper ]] || continue
+    install -D -m 0755 "$helper" "$ROOTFS/usr/local/bin/$(basename "$helper")"
+done
+image_version="${RELEASE_TAG:-v1.0.0}"
+printf '%s\n' "$image_version" > "$ROOTFS/etc/clover-version"
+printf '%s\n' "$image_version" > "$ROOTFS/usr/share/clover/version"
 install -D -m 0644 "$REPO_ROOT/ws/src/clover_show/config/client.ini" "$ROOTFS/home/clover/clever-show/client.ini"
 install -D -m 0644 "$REPO_ROOT/system/nginx/clover.conf" "$ROOTFS/etc/nginx/sites-available/clover"
 rsync -a --delete "$REPO_ROOT/ws/src/clover_web/www/" "$ROOTFS/var/www/clover/"
@@ -95,6 +102,9 @@ chmod 600 "$ROOTFS/etc/netplan/99-clover.yaml"
 printf 'clover:clover\n' | chroot "$ROOTFS" /usr/sbin/chpasswd
 printf 'clover ALL=(ALL) NOPASSWD:ALL\n' > "$ROOTFS/etc/sudoers.d/90-clover"
 chmod 0440 "$ROOTFS/etc/sudoers.d/90-clover"
+ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/maps "$ROOTFS/home/clover/maps"
+ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/examples "$ROOTFS/home/clover/examples"
+ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/clover.yaml "$ROOTFS/home/clover/clover.yaml"
 chroot "$ROOTFS" /usr/bin/chown -R clover:clover /home/clover
 
 systemctl --root="$ROOTFS" enable clover-growroot.service avahi-daemon.service NetworkManager.service chrony.service \
