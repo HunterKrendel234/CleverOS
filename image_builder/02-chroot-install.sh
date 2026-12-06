@@ -17,7 +17,9 @@ if [[ -f $target/etc/apt/sources.list.d/ubuntu.sources ]]; then
 fi
 curl --fail --silent --show-error --location https://raw.githubusercontent.com/ros/rosdistro/master/ros.key | gpg --dearmor --yes --output "$keyring"
 chmod 0644 "$keyring"
-printf 'deb [arch=arm64 signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] https://packages.ros.org/ros2/ubuntu noble main\n' > "$target/etc/apt/sources.list.d/ros2.list"
+# packages.ros.org serves this repository over HTTP; APT verifies the signed
+# repository metadata and package hashes with the ROS key installed above.
+printf 'deb [arch=arm64 signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main\n' > "$target/etc/apt/sources.list.d/ros2.list"
 
 mapfile -t apt_packages < <(
     printf '%s\n' \
