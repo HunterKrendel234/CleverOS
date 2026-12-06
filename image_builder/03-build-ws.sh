@@ -34,13 +34,15 @@ chroot "$ROOTFS" /bin/bash -lc '
 '
 
 log 'Installing Raspberry Pi-only Python dependencies from the repository hardware requirement lists.'
-mapfile -t pip_requirement_lines < <(sed 's/#.*//' "$REPO_ROOT/system/peripherals-pip.txt" | sed '/^[[:space:]]*$/d')
-for requirement in "${pip_requirement_lines[@]}"; do
-    chroot "$ROOTFS" /usr/bin/python3 -m pip install --break-system-packages --no-cache-dir "$requirement"
-done
-hardware_requirements_path="$ROOTFS/home/clover/clover_ws/src/clover_peripherals/requirements-hardware.txt"
-[[ -f $hardware_requirements_path ]] || { log "Missing hardware requirements file: $hardware_requirements_path" >&2; exit 1; }
-chroot "$ROOTFS" /usr/bin/python3 -m pip install --break-system-packages --no-cache-dir --requirement=/home/clover/clover_ws/src/clover_peripherals/requirements-hardware.txt
+pip_requirements_host="$REPO_ROOT/system/peripherals-pip.txt"
+pip_requirements_chroot='/tmp/clover-peripherals-pip.txt'
+hardware_requirements_chroot='/home/clover/clover_ws/src/clover_peripherals/requirements-hardware.txt'
+[[ -f $pip_requirements_host ]] || { log "Missing pip requirements file: $pip_requirements_host" >&2; exit 1; }
+install -D -m 0644 "$pip_requirements_host" "$ROOTFS$pip_requirements_chroot"
+chroot "$ROOTFS" /usr/bin/test -f "$pip_requirements_chroot" || { log "Pip requirements file is missing in chroot: $pip_requirements_chroot" >&2; exit 1; }
+chroot "$ROOTFS" /usr/bin/test -f "$hardware_requirements_chroot" || { log "Nested pip requirements file is missing in chroot: $hardware_requirements_chroot" >&2; exit 1; }
+chroot "$ROOTFS" /usr/bin/python3 -m pip install --break-system-packages --no-cache-dir -r "$pip_requirements_chroot"
+rm -f -- "$ROOTFS$pip_requirements_chroot"
 log 'Workspace build and hardware Python dependency installation finished.'
 
 # Fetch the upstream tag directly. The gitignored reference/ checkout is never used.
