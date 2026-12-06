@@ -21,7 +21,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      IMAGE_BUILDER_WORK_DIR: ${{ runner.temp }}/clover-image-builder
       RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
     steps:
       - name: Check out source
@@ -49,19 +48,29 @@ jobs:
           shellcheck image_builder/*.sh
 
       - name: Download and mount Ubuntu image
-        run: sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/01-prepare-image.sh
+        run: |
+          export IMAGE_BUILDER_WORK_DIR="${RUNNER_TEMP}/clover-image-builder"
+          sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/01-prepare-image.sh
 
       - name: Install ROS 2 and system packages in ARM64 image
-        run: sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/02-chroot-install.sh
+        run: |
+          export IMAGE_BUILDER_WORK_DIR="${RUNNER_TEMP}/clover-image-builder"
+          sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/02-chroot-install.sh
 
       - name: Build workspace and offline GitBook docs
-        run: sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/03-build-ws.sh
+        run: |
+          export IMAGE_BUILDER_WORK_DIR="${RUNNER_TEMP}/clover-image-builder"
+          sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/03-build-ws.sh
 
       - name: Configure boot, dashboard, services, and user
-        run: sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/04-configure-system.sh
+        run: |
+          export IMAGE_BUILDER_WORK_DIR="${RUNNER_TEMP}/clover-image-builder"
+          sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/04-configure-system.sh
 
       - name: Shrink and package image
-        run: sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/05-shrink-pack.sh
+        run: |
+          export IMAGE_BUILDER_WORK_DIR="${RUNNER_TEMP}/clover-image-builder"
+          sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/05-shrink-pack.sh
 
       - name: Create or update GitHub Release
         env:
@@ -80,6 +89,7 @@ jobs:
       - name: Detach image mounts
         if: always()
         run: |
+          export IMAGE_BUILDER_WORK_DIR="${RUNNER_TEMP}/clover-image-builder"
           if [[ -f "$IMAGE_BUILDER_WORK_DIR/state.env" ]]; then
             sudo --preserve-env=IMAGE_BUILDER_WORK_DIR bash image_builder/05-shrink-pack.sh --cleanup
           fi
