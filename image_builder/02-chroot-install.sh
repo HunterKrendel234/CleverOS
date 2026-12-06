@@ -15,6 +15,18 @@ mkdir -p "$(dirname "$keyring")" "$target/etc/apt/sources.list.d"
 if [[ -f $target/etc/apt/sources.list.d/ubuntu.sources ]]; then
     sed -i '/^Components:/ { /universe/! s/$/ universe/; }' "$target/etc/apt/sources.list.d/ubuntu.sources"
 fi
+ubuntu_sources="$target/etc/apt/sources.list.d/ubuntu.sources"
+if [[ ! -f $ubuntu_sources ]] || ! grep -Eq '^Suites:.*noble-updates([[:space:]]|$)' "$ubuntu_sources"; then
+    # Ubuntu's Raspberry Pi image may omit the updates pocket. Without it,
+    # security-updated runtime libraries conflict with the matching -dev packages.
+    cat > "$target/etc/apt/sources.list.d/ubuntu-updates.sources" <<'EOF'
+Types: deb
+URIs: http://ports.ubuntu.com/ubuntu-ports
+Suites: noble-updates noble-backports
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+fi
 curl --fail --silent --show-error --location https://raw.githubusercontent.com/ros/rosdistro/master/ros.key | gpg --dearmor --yes --output "$keyring"
 chmod 0644 "$keyring"
 # packages.ros.org serves this repository over HTTP; APT verifies the signed
