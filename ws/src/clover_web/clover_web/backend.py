@@ -26,7 +26,7 @@ from .logs import (
     render_log_text,
     validate_log_source,
 )
-from .map_data import load_map_info, render_map_svg
+from .map_data import apply_live_markers, load_map_info, render_map_svg
 from .ros_node import DashboardNode
 from .system_info import CpuMetrics, WifiStatusReader, read_image_version
 from .telemetry import (
@@ -247,11 +247,16 @@ def create_app(
 
     resolved_version = image_version or read_image_version()
 
+    def current_map_info() -> dict[str, Any]:
+        getter = getattr(node, "map_markers", None)
+        live_markers = getter() if callable(getter) else None
+        return apply_live_markers(map_info, live_markers)
+
     def status_snapshot():
         return build_status_payload(
             node.snapshot(),
             wifi=app["wifi_reader"].snapshot(),
-            map_info=map_info,
+            map_info=current_map_info(),
             cpu=app["cpu_metrics"].snapshot(),
             image_version=resolved_version,
         )
@@ -260,10 +265,10 @@ def create_app(
         return web.json_response(await asyncio.to_thread(status_snapshot))
 
     async def map_json(_request: web.Request) -> web.Response:
-        return web.json_response(map_info)
+        return web.json_response(await asyncio.to_thread(current_map_info))
 
     async def map_svg(_request: web.Request) -> web.Response:
-        return web.Response(text=render_map_svg(map_info), content_type="image/svg+xml")
+        return web.Response(text=render_map_svg(await asyncio.to_thread(current_map_info)), content_type="image/svg+xml")
 
     map_lock = asyncio.Lock()
     cached_image = None

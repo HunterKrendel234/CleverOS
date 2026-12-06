@@ -8,6 +8,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .transforms import quaternion_to_euler
+
 
 @dataclass(frozen=True)
 class Marker:
@@ -36,20 +38,23 @@ class Marker:
 
 
 def parse_map_text(text: str) -> list[Marker]:
-    """Parse Clover rows: id, length, x, y, z, yaw, pitch, roll."""
+    """Parse Clover rows: id length x y [z [yaw [pitch [roll]]]]."""
     markers: list[Marker] = []
     for line_number, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
         fields = line.split()
-        if len(fields) != 8:
-            raise ValueError(f"line {line_number}: expected 8 fields, got {len(fields)}")
+        if not (4 <= len(fields) <= 8):
+            raise ValueError(f"line {line_number}: expected 4 to 8 fields, got {len(fields)}")
         try:
             marker_id = int(fields[0])
-            length, x, y, z, yaw, pitch, roll = map(float, fields[1:])
+            parsed = [float(value) for value in fields[1:]]
         except ValueError as exc:
             raise ValueError(f"line {line_number}: invalid marker value") from exc
+        while len(parsed) < 7:
+            parsed.append(0.0)
+        length, x, y, z, yaw, pitch, roll = parsed[:7]
         values = (length, x, y, z, yaw, pitch, roll)
         if not all(math.isfinite(value) for value in values) or length <= 0.0:
             raise ValueError(f"line {line_number}: marker values must be finite and length positive")
@@ -59,6 +64,31 @@ def parse_map_text(text: str) -> list[Marker]:
 
 def load_map_file(path: Path) -> list[Marker]:
     return parse_map_text(path.read_text(encoding="utf-8"))
+
+
+def markers_from_ros_msg(marker_array: Any) -> list[Marker]:
+    """Convert a live clover_msgs/msg/MarkerArray into Marker dataclasses."""
+    markers: list[Marker] = []
+    for item in getattr(marker_array, "markers", []) or []:
+        pos = item.pose.position
+        ori = item.pose.orientation
+        roll, pitch, yaw = quaternion_to_euler((float(ori.x), float(ori.y), float(ori.z), float(ori.w)))
+        length = float(item.length)
+        if not (math.isfinite(length) and length > 0.0):
+            continue
+        markers.append(
+            Marker(
+                marker_id=int(item.id),
+                length=length,
+                x=float(pos.x),
+                y=float(pos.y),
+                z=float(pos.z),
+                yaw=yaw,
+                pitch=pitch,
+                roll=roll,
+            )
+        )
+    return markers
 
 
 def compute_map_image_bounds(
@@ -101,27 +131,57 @@ def compute_map_image_bounds(
     }
 
 
+def apply_live_markers(map_info: dict[str, Any], live_markers: list[Marker] | None) -> dict[str, Any]:
+    """Overlay live /aruco_map/map markers so dashboard counts and 3D stay in sync after map edits."""
+    if not live_markers:
+        return map_info
+    sizes = sorted({round(marker.length, 6) for marker in live_markers})
+    updated = dict(map_info)
+    updated["marker_count"] = len(live_markers)
+    updated["marker_size_m"] = float(sizes[0]) if sizes else float(updated.get("marker_size_m", 0.0))
+    updated["marker_sizes_m"] = sizes
+    updated["image_bounds"] = compute_map_image_bounds(live_markers)
+    updated["markers"] = [marker.to_dict() for marker in live_markers]
+    return updated
+
+
 def load_map_info(config: dict[str, Any], maps_dir: Path) -> dict[str, Any]:
+    aruco_common = config.get("aruco", {}) or {}
     map_settings = config.get("aruco_map", {}) or {}
     detect_settings = config.get("aruco_detect", {}) or {}
-    filename = str(map_settings.get("map_file", "map.txt"))
+    filename = str(
+        aruco_common.get("map")
+        or map_settings.get("map")
+        or map_settings.get("map_file")
+        or "map.txt"
+    )
     base = maps_dir.resolve()
-    path = (base / filename).resolve()
-    if not path.is_relative_to(base):
-        raise ValueError("configured ArUco map must stay within the maps directory")
+    raw_path = Path(filename)
+    if raw_path.is_absolute():
+        path = raw_path.resolve()
+    else:
+        path = (base / filename).resolve()
+        if not path.is_relative_to(base):
+            raise ValueError("configured ArUco map must stay within the maps directory")
     markers = load_map_file(path) if path.is_file() else []
     sizes = sorted({round(marker.length, 6) for marker in markers})
+    dictionary = int(
+        aruco_common.get("dictionary", map_settings.get("dictionary", detect_settings.get("dictionary", 2)))
+    )
+    default_length = float(aruco_common.get("length", detect_settings.get("length", 0.33)))
+    features = config.get("features", {}) or {}
+    enabled = bool(features.get("aruco", True)) and bool(features.get("aruco_map", True))
     return {
-        "enabled": bool(config.get("features", {}).get("aruco", True)),
+        "enabled": enabled,
         "filename": path.name,
         "frame_id": str(map_settings.get("frame_id", "aruco_map")),
-        "dictionary": int(map_settings.get("dictionary", detect_settings.get("dictionary", 2))),
-        "marker_size_m": float(sizes[0] if sizes else detect_settings.get("length", 0.0)),
+        "dictionary": dictionary,
+        "marker_size_m": float(sizes[0] if sizes else default_length),
         "marker_sizes_m": sizes,
         "marker_count": len(markers),
         "image_bounds": compute_map_image_bounds(markers) if markers else None,
         "parameters": {
-            "dictionary": int(map_settings.get("dictionary", detect_settings.get("dictionary", 2))),
+            "dictionary": dictionary,
             "markers_parent_frame": str(map_settings.get("markers_parent_frame", "aruco_map")),
             "flip_vertical": bool(map_settings.get("flip_vertical", False)),
             "auto_flip": bool(map_settings.get("auto_flip", False)),

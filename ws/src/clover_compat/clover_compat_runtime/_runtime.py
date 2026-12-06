@@ -1,0 +1,211 @@
+"""Shared thread-safe ROS 2 Node + background MultiThreadedExecutor for ROS 1 compat APIs."""
+
+from __future__ import annotations
+
+import atexit
+import os
+import re
+import signal
+import threading
+import time
+from typing import Any, Callable
+
+
+class _CompatRuntime:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._node: Any = None
+        self._executor: Any = None
+        self._spin_thread: threading.Thread | None = None
+        self._callback_group: Any = None
+        self._shutdown_event = threading.Event()
+        self._shutdown_hooks: list[Callable[[], None]] = []
+        self._signals_installed = False
+        self._initialized_name: str | None = None
+        self._params: dict[str, Any] = {}
+        self._atexit_registered = False
+
+    @staticmethod
+    def _sanitize_node_name(name: str, anonymous: bool = False) -> str:
+        clean = re.sub(r"[^a-zA-Z0-9_]", "_", str(name or "clover_compat_node").strip("/"))
+        if not clean or clean[0].isdigit():
+            clean = "node_" + clean
+        if anonymous:
+            clean = f"{clean}_{os.getpid()}_{int(time.time() * 1000) % 100000}"
+        return clean
+
+    def init_node(
+        self,
+        name: str = "clover_compat",
+        *,
+        anonymous: bool = False,
+        disable_signals: bool = False,
+    ) -> Any:
+        import rclpy
+        from rclpy.callback_groups import ReentrantCallbackGroup
+        from rclpy.executors import MultiThreadedExecutor
+        from rclpy.node import Node
+
+        with self._lock:
+            if self._node is not None and not self._shutdown_event.is_set():
+                return self._node
+
+            self._shutdown_event.clear()
+            if not rclpy.ok():
+                rclpy.init(args=None)
+
+            node_name = self._sanitize_node_name(name, anonymous=anonymous)
+            self._initialized_name = node_name
+            self._callback_group = ReentrantCallbackGroup()
+            self._node = Node(node_name)
+            self._executor = MultiThreadedExecutor(num_threads=4)
+            self._executor.add_node(self._node)
+            self._spin_thread = threading.Thread(
+                target=self._spin_loop,
+                name=f"clover-compat-{node_name}",
+                daemon=True,
+            )
+            self._spin_thread.start()
+
+            if not disable_signals and not self._signals_installed:
+                self._install_signal_handlers()
+            if not self._atexit_registered:
+                atexit.register(self.shutdown)
+                self._atexit_registered = True
+            return self._node
+
+    def _spin_loop(self) -> None:
+        import rclpy
+
+        while not self._shutdown_event.is_set() and rclpy.ok():
+            try:
+                if self._executor is not None:
+                    self._executor.spin_once(timeout_sec=0.05)
+                else:
+                    time.sleep(0.05)
+            except Exception:
+                if self._shutdown_event.is_set() or not rclpy.ok():
+                    break
+                time.sleep(0.05)
+
+    def _install_signal_handlers(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return
+        self._signals_installed = True
+        prev_int = signal.getsignal(signal.SIGINT)
+        prev_term = signal.getsignal(signal.SIGTERM)
+
+        def _handle(signum: int, frame: Any) -> None:
+            self.signal_shutdown(f"signal {signum}")
+            prev = prev_int if signum == signal.SIGINT else prev_term
+            if signum == signal.SIGINT:
+                raise KeyboardInterrupt
+            if callable(prev):
+                prev(signum, frame)
+
+        try:
+            signal.signal(signal.SIGINT, _handle)
+            signal.signal(signal.SIGTERM, _handle)
+        except (ValueError, OSError):
+            pass
+
+    def ensure_node(self) -> Any:
+        with self._lock:
+            if self._node is None or self._shutdown_event.is_set():
+                return self.init_node("clover_compat", anonymous=True)
+            return self._node
+
+    @property
+    def callback_group(self) -> Any:
+        self.ensure_node()
+        return self._callback_group
+
+    def is_shutdown(self) -> bool:
+        if self._shutdown_event.is_set():
+            return True
+        try:
+            import rclpy
+            if self._node is not None and not rclpy.ok():
+                return True
+        except ImportError:
+            pass
+        return False
+
+    def on_shutdown(self, hook: Callable[[], None]) -> None:
+        with self._lock:
+            self._shutdown_hooks.append(hook)
+
+    def signal_shutdown(self, _reason: str = "") -> None:
+        hooks: list[Callable[[], None]] = []
+        with self._lock:
+            if not self._shutdown_event.is_set():
+                self._shutdown_event.set()
+                hooks = list(self._shutdown_hooks)
+        for hook in hooks:
+            try:
+                hook()
+            except Exception:
+                pass
+
+    def shutdown(self) -> None:
+        self.signal_shutdown("process exit")
+        with self._lock:
+            executor = self._executor
+            node = self._node
+            thread = self._spin_thread
+            self._executor = None
+            self._node = None
+            self._spin_thread = None
+
+        if executor is not None:
+            try:
+                executor.shutdown(timeout_sec=1.0)
+            except Exception:
+                pass
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+        if node is not None:
+            try:
+                node.destroy_node()
+            except Exception:
+                pass
+        try:
+            import rclpy
+            if rclpy.ok():
+                rclpy.shutdown()
+        except Exception:
+            pass
+
+    def wait_event(self, timeout_sec: float) -> bool:
+        return self._shutdown_event.wait(max(0.0, float(timeout_sec)))
+
+    def get_param(self, name: str, default: Any = ...):
+        key = "/" + str(name).lstrip("/")
+        if key in self._params:
+            return self._params[key]
+        if self._node is not None:
+            short = key.lstrip("/")
+            if self._node.has_parameter(short):
+                return self._node.get_parameter(short).value
+        if default is not ...:
+            return default
+        raise KeyError(name)
+
+    def set_param(self, name: str, value: Any) -> None:
+        key = "/" + str(name).lstrip("/")
+        self._params[key] = value
+
+    def has_param(self, name: str) -> bool:
+        key = "/" + str(name).lstrip("/")
+        if key in self._params:
+            return True
+        if self._node is not None:
+            return self._node.has_parameter(key.lstrip("/"))
+        return False
+
+    def delete_param(self, name: str) -> None:
+        key = "/" + str(name).lstrip("/")
+        self._params.pop(key, None)
+
+
+RUNTIME = _CompatRuntime()

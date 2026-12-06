@@ -105,6 +105,12 @@ chmod 0440 "$ROOTFS/etc/sudoers.d/90-clover"
 ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/maps "$ROOTFS/home/clover/maps"
 ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/examples "$ROOTFS/home/clover/examples"
 ln -sfn /home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/clover.yaml "$ROOTFS/home/clover/clover.yaml"
+install -d "$ROOTFS/home/clover/catkin_ws/src/clover/aruco_pose"
+ln -sfn /home/clover/maps "$ROOTFS/home/clover/catkin_ws/src/clover/aruco_pose/map"
+cat > "$ROOTFS/usr/lib/python3/dist-packages/clover_compat.pth" <<'EOF'
+/home/clover/clover_ws/install/clover_compat/lib/python3.12/site-packages
+import clover_compat_runtime._autoload
+EOF
 chroot "$ROOTFS" /usr/bin/chown -R clover:clover /home/clover
 
 systemctl --root="$ROOTFS" enable clover-growroot.service avahi-daemon.service NetworkManager.service chrony.service \

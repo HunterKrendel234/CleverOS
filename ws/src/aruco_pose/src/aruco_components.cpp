@@ -23,6 +23,7 @@
 #else
 #define CLOVER_HAS_MODERN_ARUCO 0
 #endif
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <sensor_msgs/image_encodings.hpp>
@@ -186,6 +187,33 @@ public:
       tf_subscription_options, tf_subscription_options);
     tf_buffer_.setUsingDedicatedThread(true);
     transform_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
+    set_parameters_callback_handle_ = add_on_set_parameters_callback(
+      [this](const std::vector<rclcpp::Parameter> & params) {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto & param : params) {
+          if (param.get_name() == "enabled" && param.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
+            enabled_ = param.as_bool();
+          } else if (param.get_name() == "estimate_poses" && param.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
+            estimate_poses_ = param.as_bool();
+          } else if (param.get_name() == "send_tf" && param.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
+            send_tf_ = param.as_bool();
+          } else if (param.get_name() == "length" &&
+            (param.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE ||
+             param.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER))
+          {
+            const double val = param.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE
+              ? param.as_double() : static_cast<double>(param.as_int());
+            if (!std::isfinite(val) || val <= 0.0) {
+              result.successful = false;
+              result.reason = "length must be positive";
+              return result;
+            }
+            length_ = val;
+          }
+        }
+        return result;
+      });
     RCLCPP_INFO(get_logger(), "ArUco detector ready with dictionary %d", dictionary_id_);
   }
 
@@ -349,6 +377,7 @@ private:
   rclcpp::Publisher<MarkerArray>::SharedPtr marker_pub_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr debug_pub_;
   rclcpp::Service<clover_msgs::srv::SetMarkers>::SharedPtr set_length_service_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr set_parameters_callback_handle_;
 };
 
 class ArucoMapNode final : public rclcpp::Node

@@ -3,3 +3,4 @@
 rpi_ws281x
 VL53L1X
 smbus2
+pymavlink

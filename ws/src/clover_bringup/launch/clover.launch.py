@@ -6,9 +6,15 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, SetEnvironmentVariable
 from launch.launch_description_sources import AnyLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
-from launch_ros.actions import ComposableNodeContainer
+from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
+
+
+def _resolve_map_path(map_name: str, bringup_share: Path) -> str:
+    candidate = Path(map_name).expanduser()
+    if candidate.is_absolute():
+        return str(candidate)
+    return str(bringup_share / "maps" / map_name)
 
 
 def _launch_camera(context, *args, **kwargs):
@@ -17,17 +23,28 @@ def _launch_camera(context, *args, **kwargs):
     with config_path.open("r", encoding="utf-8") as config_stream:
         config = yaml.safe_load(config_stream) or {}
 
-    features = config.get("features", {})
+    features = config.get("features", {}) or {}
+    aruco_common = config.get("aruco", {}) or {}
     actions = []
     components = []
-    camera_enabled = features.get("camera", True)
-    aruco_enabled = features.get("aruco", True)
-    optical_flow_enabled = features.get("optical_flow", True)
+
+    camera_enabled = bool(features.get("camera", True))
+    aruco_enabled = bool(features.get("aruco", True))
+    aruco_detect_enabled = aruco_enabled and bool(features.get("aruco_detect", True))
+    aruco_map_enabled = aruco_enabled and bool(features.get("aruco_map", True))
+    # Support both Clover v0.25 name (aruco_vpe) and legacy CloverOS name (vpe_publisher); default False.
+    vpe_enabled = bool(features.get("aruco_vpe", features.get("vpe_publisher", False)))
+    optical_flow_enabled = bool(features.get("optical_flow", True))
 
     led_nodes = []
     if features.get("leds", False):
-        led_nodes.append(Node(package="clover_peripherals", executable="led_node",
-                              name="led_node", output="screen", parameters=[config.get("led", {})]))
+        led_nodes.append(Node(
+            package="clover_peripherals",
+            executable="led_node",
+            name="led_node",
+            output="screen",
+            parameters=[config.get("led", {})],
+        ))
     led_mode = LaunchConfiguration("led_mode").perform(context)
     if led_mode == "only":
         return led_nodes
@@ -35,7 +52,7 @@ def _launch_camera(context, *args, **kwargs):
         actions.extend(led_nodes)
 
     if features.get("mavros", True):
-        mavros_config = config.get("mavros", {})
+        mavros_config = config.get("mavros", {}) or {}
         config_dir = Path(get_package_share_directory("clover_bringup")) / "config"
         mavros_launch = Path(get_package_share_directory("mavros")) / "launch" / "node.launch"
         actions.append(
@@ -54,12 +71,14 @@ def _launch_camera(context, *args, **kwargs):
 
     if features.get("web", True):
         actions.append(Node(
-            package="web_video_server", executable="web_video_server", output="screen",
+            package="web_video_server",
+            executable="web_video_server",
+            output="screen",
             parameters=[{"address": "127.0.0.1", "default_qos_profile": "sensor_data"}],
         ))
 
     if camera_enabled:
-        camera_tf = config.get("camera_tf", {})
+        camera_tf = config.get("camera_tf", {}) or {}
         actions.append(
             Node(
                 package="tf2_ros",
@@ -102,35 +121,64 @@ def _launch_camera(context, *args, **kwargs):
             ]
         )
 
-        if aruco_enabled:
+        placement = str(aruco_common.get("placement", "floor")).strip().lower()
+        ceiling_flip = placement == "ceiling"
+
+        if aruco_map_enabled:
             bringup_share = Path(get_package_share_directory("clover_bringup"))
-            aruco_map = dict(config.get("aruco_map", {}))
-            aruco_map["map"] = str(bringup_share / "maps" / aruco_map.get("map_file", "map.txt"))
-            aruco_map.pop("map_file", None)
-            if features.get("vpe_publisher", False):
-                aruco_map["frame_id"] = "aruco_map_detected"
-            components.extend(
-                [
-                    ComposableNode(
-                        package="aruco_pose",
-                        plugin="aruco_pose::ArucoMapNode",
-                        name="aruco_map",
-                        parameters=[aruco_map],
-                        extra_arguments=[{"use_intra_process_comms": True}],
-                    ),
-                    ComposableNode(
-                        package="aruco_pose",
-                        plugin="aruco_pose::ArucoDetectNode",
-                        name="aruco_detect",
-                        parameters=[config.get("aruco_detect", {})],
-                        extra_arguments=[{"use_intra_process_comms": True}],
-                    ),
-                ]
+            aruco_map = dict(config.get("aruco_map", {}) or {})
+            map_name = str(
+                aruco_common.get("map")
+                or aruco_map.get("map")
+                or aruco_map.get("map_file")
+                or "map.txt"
             )
+            aruco_map["map"] = _resolve_map_path(map_name, bringup_share)
+            aruco_map.pop("map_file", None)
+            if "dictionary" in aruco_common:
+                aruco_map["dictionary"] = int(aruco_common["dictionary"])
+            if "known_vertical" in aruco_common:
+                aruco_map["known_vertical"] = str(aruco_common["known_vertical"])
+            if ceiling_flip:
+                aruco_map["flip_vertical"] = True
+            if vpe_enabled:
+                aruco_map["frame_id"] = "aruco_map_detected"
+            else:
+                aruco_map.setdefault("frame_id", "aruco_map")
+            components.append(
+                ComposableNode(
+                    package="aruco_pose",
+                    plugin="aruco_pose::ArucoMapNode",
+                    name="aruco_map",
+                    parameters=[aruco_map],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
+            )
+
+        if aruco_detect_enabled:
+            aruco_detect = dict(config.get("aruco_detect", {}) or {})
+            if "dictionary" in aruco_common:
+                aruco_detect["dictionary"] = int(aruco_common["dictionary"])
+            if "length" in aruco_common:
+                aruco_detect["length"] = float(aruco_common["length"])
+            if "known_vertical" in aruco_common:
+                aruco_detect["known_vertical"] = str(aruco_common["known_vertical"])
+            if ceiling_flip:
+                aruco_detect["flip_vertical"] = True
+            aruco_detect["use_map_markers"] = bool(aruco_map_enabled)
+            components.append(
+                ComposableNode(
+                    package="aruco_pose",
+                    plugin="aruco_pose::ArucoDetectNode",
+                    name="aruco_detect",
+                    parameters=[aruco_detect],
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
+            )
+
         if optical_flow_enabled:
-            optical_flow = dict(config.get("optical_flow", {}))
-            if features.get("vpe_publisher", False):
-                optical_flow["disable_on_vpe"] = True
+            optical_flow = dict(config.get("optical_flow", {}) or {})
+            optical_flow["disable_on_vpe"] = bool(vpe_enabled)
             components.append(
                 ComposableNode(
                     package="clover_core",
@@ -142,7 +190,7 @@ def _launch_camera(context, *args, **kwargs):
             )
 
     if features.get("rangefinder", False):
-        rangefinder_tf = config.get("rangefinder_tf", {})
+        rangefinder_tf = config.get("rangefinder_tf", {}) or {}
         actions.append(
             Node(
                 package="tf2_ros",
@@ -171,10 +219,10 @@ def _launch_camera(context, *args, **kwargs):
             )
         )
 
-    if features.get("vpe_publisher", False):
-        vpe = dict(config.get("vpe_publisher", {}))
+    if vpe_enabled:
+        vpe = dict(config.get("vpe_publisher", {}) or {})
         vpe_remappings = [("/vpe_publisher/vpe", "/mavros/vision_pose/pose")]
-        if aruco_enabled:
+        if aruco_map_enabled:
             vpe_remappings.append(("/vpe_publisher/pose_cov", "/aruco_map/pose"))
             vpe["frame_id"] = "aruco_map_detected"
             vpe.setdefault("offset_frame_id", "aruco_map")

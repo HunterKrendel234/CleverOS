@@ -20,7 +20,7 @@ from clover_web.critical import (
     is_critical_statustext,
     sensor_timeout_alerts,
 )
-from clover_web.map_data import compute_map_image_bounds, load_map_info, parse_map_text, render_map_svg
+from clover_web.map_data import apply_live_markers, compute_map_image_bounds, load_map_info, parse_map_text, render_map_svg
 from clover_web.telemetry import telemetry_3d_payload
 from clover_web.transforms import FrameTransforms
 
@@ -61,6 +61,16 @@ class MapTests(unittest.TestCase):
         self.assertAlmostEqual(bounds["center_x"], 0.5, places=4)
         self.assertAlmostEqual(bounds["center_y"], 0.5, places=4)
         self.assertGreater(bounds["world_size"], 1.33)
+
+    def test_parse_short_map_rows_and_live_overlay(self) -> None:
+        markers = parse_map_text("17 0.18 3.5 5.0\n")
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0].marker_id, 17)
+        self.assertEqual(markers[0].z, 0.0)
+        base = {"enabled": True, "filename": "map1.txt", "marker_count": 0, "marker_size_m": 0.33, "markers": []}
+        updated = apply_live_markers(base, markers)
+        self.assertEqual(updated["marker_count"], 1)
+        self.assertAlmostEqual(updated["marker_size_m"], 0.18)
 
     def test_map_info_rejects_path_escape(self) -> None:
         with self.assertRaises(ValueError):

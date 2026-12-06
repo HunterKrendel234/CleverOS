@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any
 
-from clover_msgs.msg import LedState, NavTarget
+from clover_msgs.msg import LedState, MarkerArray, NavTarget
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from mavros_msgs.msg import State, StatusText
 from rcl_interfaces.msg import Log as RosLog
@@ -30,6 +30,7 @@ from std_srvs.srv import SetBool, Trigger
 from tf2_msgs.msg import TFMessage
 
 from .critical import CriticalErrorStore, sensor_timeout_alerts
+from .map_data import Marker, markers_from_ros_msg
 from .telemetry import range_is_valid
 from .transforms import FrameTransforms, quaternion_to_euler
 
@@ -82,6 +83,7 @@ class DashboardNode(Node):
         }
         self._last_camera_frame: float | None = None
         self._map_image: Image | None = None
+        self._map_markers: list[Marker] | None = None
         self._topics: list[dict[str, str]] = []
         self._previews: dict[str, dict[str, Any]] = {}
 
@@ -99,6 +101,7 @@ class DashboardNode(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self.create_subscription(Image, "/aruco_map/image", self._on_map_image, led_qos)
+        self.create_subscription(MarkerArray, "/aruco_map/map", self._on_map_markers, led_qos)
         self.create_subscription(LedState, "/led/state", self._on_led, led_qos)
         self.create_subscription(NavTarget, "/simple_offboard/target", self._on_target, led_qos)
         self.create_subscription(String, "/autocalib/status", self._on_calibration, led_qos)
@@ -126,6 +129,15 @@ class DashboardNode(Node):
     def map_image(self) -> Image | None:
         with self._lock:
             return self._map_image
+
+    def _on_map_markers(self, message: MarkerArray) -> None:
+        parsed = markers_from_ros_msg(message)
+        with self._lock:
+            self._map_markers = parsed
+
+    def map_markers(self) -> list[Marker] | None:
+        with self._lock:
+            return list(self._map_markers) if self._map_markers is not None else None
 
     def _on_fcu_state(self, message: State) -> None:
         with self._lock:

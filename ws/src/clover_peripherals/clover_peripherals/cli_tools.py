@@ -42,7 +42,8 @@ def led_main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         client.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 def telemetry_main(argv: list[str] | None = None) -> int:
@@ -68,7 +69,8 @@ def telemetry_main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         client.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 def land_main(argv: list[str] | None = None) -> int:
@@ -86,4 +88,5 @@ def land_main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         client.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
