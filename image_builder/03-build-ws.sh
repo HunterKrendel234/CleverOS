@@ -38,8 +38,9 @@ mapfile -t pip_requirement_lines < <(sed 's/#.*//' "$REPO_ROOT/system/peripheral
 for requirement in "${pip_requirement_lines[@]}"; do
     chroot "$ROOTFS" /usr/bin/python3 -m pip install --break-system-packages --no-cache-dir "$requirement"
 done
-chroot "$ROOTFS" /usr/bin/python3 -m pip install --break-system-packages --no-cache-dir \
-    -r /home/clover/clover_ws/src/clover_peripherals/requirements-hardware.txt
+hardware_requirements_path="$ROOTFS/home/clover/clover_ws/src/clover_peripherals/requirements-hardware.txt"
+[[ -f $hardware_requirements_path ]] || { log "Missing hardware requirements file: $hardware_requirements_path" >&2; exit 1; }
+chroot "$ROOTFS" /usr/bin/python3 -m pip install --break-system-packages --no-cache-dir --requirement=/home/clover/clover_ws/src/clover_peripherals/requirements-hardware.txt
 log 'Workspace build and hardware Python dependency installation finished.'
 
 # Fetch the upstream tag directly. The gitignored reference/ checkout is never used.
