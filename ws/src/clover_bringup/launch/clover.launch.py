@@ -13,7 +13,7 @@ from launch_ros.descriptions import ComposableNode
 
 def _launch_camera(context, *args, **kwargs):
     del args, kwargs
-    config_path = Path(context.perform_substitution(LaunchConfiguration("config_file")))
+    config_path = Path(LaunchConfiguration("config_file").perform(context))
     with config_path.open("r", encoding="utf-8") as config_stream:
         config = yaml.safe_load(config_stream) or {}
 
@@ -36,13 +36,14 @@ def _launch_camera(context, *args, **kwargs):
 
     if features.get("mavros", True):
         mavros_config = config.get("mavros", {})
+        config_dir = Path(get_package_share_directory("clover_bringup")) / "config"
         mavros_launch = Path(get_package_share_directory("mavros")) / "launch" / "node.launch"
         actions.append(
             IncludeLaunchDescription(
                 AnyLaunchDescriptionSource(str(mavros_launch)),
                 launch_arguments={
-                    "pluginlists_yaml": str(Path(get_package_share_directory("clover_bringup")) / "config/mavros_plugins.yaml"),
-                    "config_yaml": str(Path(get_package_share_directory("clover_bringup")) / "config/mavros_px4.yaml"),
+                    "pluginlists_yaml": str(config_dir / "mavros_plugins.yaml"),
+                    "config_yaml": str(config_dir / "mavros_px4.yaml"),
                     "fcu_url": mavros_config.get("fcu_url", "serial:///dev/ttyAMA0:921600"),
                     "gcs_url": mavros_config.get("gcs_url", ""),
                     "tgt_system": str(mavros_config.get("tgt_system", "1")),

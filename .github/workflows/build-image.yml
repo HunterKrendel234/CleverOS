@@ -8,6 +8,10 @@ on:
         required: true
         type: string
         default: v1.0.0-ros2
+      move_existing_tag:
+        description: Move an existing release tag to the image source commit after upload
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -26,6 +30,14 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set up host Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+
+      - name: Build and verify offline HonKit documentation
+        run: bash image_builder/build-docs.sh "${RUNNER_TEMP}/clover-image-builder/docs-site"
+
       - name: Install image build tools
         run: |
           host_arch="$(uname -m)"
@@ -39,7 +51,6 @@ jobs:
             gpg \
             kpartx \
             parted \
-            python3-markdown \
             rsync \
             shellcheck \
             xz-utils
@@ -74,7 +85,7 @@ jobs:
           export IMAGE_BUILDER_WORK_DIR="${RUNNER_TEMP}/clover-image-builder"
           sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/02-chroot-install.sh
 
-      - name: Build workspace and offline GitBook docs
+      - name: Build workspace
         run: |
           export IMAGE_BUILDER_WORK_DIR="${RUNNER_TEMP}/clover-image-builder"
           sudo --preserve-env=IMAGE_BUILDER_WORK_DIR,RELEASE_TAG,GITHUB_ENV bash image_builder/03-build-ws.sh
@@ -92,14 +103,19 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          MOVE_EXISTING_TAG: ${{ inputs.move_existing_tag }}
         run: |
           set -Eeuo pipefail
           [[ -s "$CLOVER_IMAGE_ARCHIVE" && -s "$CLOVER_IMAGE_CHECKSUM" ]]
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$CLOVER_IMAGE_ARCHIVE" "$CLOVER_IMAGE_CHECKSUM" --clobber
+            if [[ "$MOVE_EXISTING_TAG" == true ]]; then
+              gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
+                -f sha="$GITHUB_SHA" -F force=true --silent
+            fi
           else
             gh release create "$RELEASE_TAG" "$CLOVER_IMAGE_ARCHIVE" "$CLOVER_IMAGE_CHECKSUM" \
-              --title "CloverOS ${RELEASE_TAG}" \
+              --target "$GITHUB_SHA" --title "CloverOS ${RELEASE_TAG}" \
               --notes "Готовый образ CloverOS для Raspberry Pi 4 Model B (Ubuntu 24.04 LTS, ROS 2 Jazzy)."
           fi
 

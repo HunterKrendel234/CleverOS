@@ -1,0 +1,15 @@
+{
+  "name": "clover-offline-docs",
+  "private": true,
+  "dependencies": {
+    "honkit": "8.1.0",
+    "gitbook-plugin-addcssjs": "1.0.2",
+    "gitbook-plugin-anchors": "0.7.1",
+    "gitbook-plugin-collapsible-menu": "1.0.3",
+    "gitbook-plugin-image-zoom": "0.0.4",
+    "gitbook-plugin-language-picker": "https://codeload.github.com/okalachev/gitbook-plugin-language-picker/tar.gz/9ee89b1dce5de9985acc9d1a95f52412335d4502",
+    "gitbook-plugin-localized-footer": "https://codeload.github.com/okalachev/gitbook-plugin-localized-footer/tar.gz/e0a346bc18969f58e687d835b2acf49b4908c802",
+    "gitbook-plugin-richquotes": "https://codeload.github.com/okalachev/gitbook-plugin-richquotes/tar.gz/1a764f06b9465d8a0c28664a7d72ebc218c9d9f9",
+    "gitbook-plugin-toolbar": "https://codeload.github.com/hamishwillee/gitbook-plugin-toolbar/tar.gz/ac2f654ce3bce7d54344691993290427d0111441"
+  }
+}

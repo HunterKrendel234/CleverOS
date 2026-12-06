@@ -75,13 +75,13 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
   5. `Калибровка` (Calibration — live attitude, autocalibration status, and controls)
   6. `Терминал` (Terminal — embedded `ttyd` iframe)
   - *Lower sidebar section, below the main navigation:*
-  7. `Документация` (Documentation — opens local static GitBook copied/built directly from `reference/clover/docs` and served locally at `/docs/`).
+  7. `Документация` (Documentation — opens the offline HonKit build of upstream Clover `v0.25` and served locally at `/docs/`).
   8. `Логи` (Logs — on-demand system and ROS log viewer).
 - **Tab: Обзор (Overview):**
   - **Top selector bar (3 switches):** `main` (`/main_camera/image_raw`), `HD` (`/main_camera/image_raw_throttled`), `aruco detect debug` (`/aruco_detect/debug`).
   - **Main workspace (2 columns, right of sidebar):**
     - *Left column:* Live MJPEG video stream of the selected topic + button directly below the stream: **"Открыть в отдельном окне"** (opens raw stream URL in a new tab).
-    - *Right column:* If `aruco_detect` / `aruco_map` is disabled -> clean empty space. If enabled -> displays the visual preview image of the currently active ArUco map (auto-rendered SVG from the active map `.txt` file via `/api/aruco_map.svg`).
+    - *Right column:* If `aruco_detect` / `aruco_map` is disabled -> clean empty space. If enabled -> displays the actual retained `/aruco_map/image` snapshot via `/api/aruco_map.png`.
   - **Bottom Status Bar (pinned across bottom of Overview):**
     - **Wi-Fi:** Current mode (`Раздача` or `Клиент`). In AP mode -> displays IP addresses of all currently connected client devices (read from `iw` / DHCP leases). In Client mode -> displays the connected Wi-Fi SSID.
     - **ArUco карта:** Status (`Вкл`/`Выкл`), active map filename (e.g., `map.txt`), marker size & key map parameters, and total number of markers.
@@ -154,7 +154,7 @@ Create `.github/workflows/build-image.yml` and modular scripts under `image_buil
   3. Purge `snapd`, `ModemManager`, and unused packages; configure `systemd-zram-generator` for 50% of RAM with zstd.
   4. Install ROS 2 Jazzy base, MAVROS and GeographicLib datasets, `camera_ros`, `web_video_server`, `rmw_cyclonedds_cpp`, nginx, ttyd, NetworkManager, chrony, Python 3.12 dependencies, and every package in `system/peripherals-apt.txt`, `system/peripherals-pip.txt`, and `ws/src/clover_peripherals/requirements-hardware.txt`.
   5. Copy `ws/` to `/home/clover/clover_ws`, resolve `rosdep` dependencies, and build with `colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release`; remove `build/` and `log/` after preserving `install/`.
-  6. Fetch documentation directly from `https://github.com/CopterExpress/clover` at tag `v0.25` (`docs/`), render it into static HTML, and install it at `/var/www/clover/docs` for offline `/docs/` access. Do not use the gitignored `reference/` directory in the image build. Install the offline Web UI and its locally bundled Three.js assets under `/var/www/clover`.
+  6. Fetch documentation directly from `https://github.com/CopterExpress/clover` at tag `v0.25` (`docs/`), build the multilingual GitBook with pinned HonKit and Node.js on the runner host, verify both offline search indexes and the local links, and install the static site at `/var/www/clover/docs` for offline `/docs/` access. Do not use the gitignored `reference/` directory in the image build. Install the offline Web UI and its locally bundled Three.js assets under `/var/www/clover`.
   7. Install `/boot/firmware/clover-wifi.ini` with `/etc/clover/wifi.ini` symlink, `/etc/clover/autocalib.yaml`, `/usr/local/bin/clover-show`, `/home/clover/clever-show/client.ini`, nginx configuration, and the Clover systemd units. Enable `clover-wifi`, `clover`, `clover-web-backend`, `clover-web`, `clover-ttyd`, and `clover-autocalib`; install `clover-show.service` disabled by default.
   8. Create user `clover` with password `clover`, passwordless sudo, and `dialout,i2c,spi,gpio,video,systemd-journal,adm` groups so the dashboard can read journald and kernel logs without sudo.
   9. Clean apt caches, shrink the image with `pishrink.sh`, compress using `xz -T0 -6`, and create a `.sha256` checksum. Create or update a GitHub Release with only the image and checksum attached.

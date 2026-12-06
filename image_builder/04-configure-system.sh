@@ -99,6 +99,31 @@ systemctl --root="$ROOTFS" enable clover-growroot.service avahi-daemon.service N
 systemctl --root="$ROOTFS" disable clover-show.service nginx.service 2>/dev/null || true
 systemctl --root="$ROOTFS" mask ttyd.service
 chroot "$ROOTFS" /usr/sbin/nginx -t
+# Use the installed routes on a temporary loopback listener for the HTTP smoke test.
+sed -e 's/listen 80 default_server;/listen 127.0.0.1:18080 default_server;/' \
+    -e '/listen \[::\]:80 default_server;/d' \
+    "$ROOTFS/etc/nginx/sites-available/clover" > "$ROOTFS/tmp/clover-nginx-site.conf"
+cat > "$ROOTFS/tmp/clover-nginx-test.conf" <<'EOF'
+pid /tmp/clover-nginx-test.pid;
+events {}
+http {
+    include /etc/nginx/mime.types;
+    include /tmp/clover-nginx-site.conf;
+}
+EOF
+(
+    chroot "$ROOTFS" /usr/sbin/nginx -c /tmp/clover-nginx-test.conf -g 'daemon off;' &
+    nginx_pid=$!
+    trap 'kill "$nginx_pid" 2>/dev/null || true; wait "$nginx_pid" || true' EXIT
+    for route in /docs /docs/ru/ /docs/en/ /docs/ru/search_index.json /docs/en/search_index.json \
+        /docs/gitbook/style.css /docs/gitbook/gitbook.js /vendor/three.min.js /vendor/OrbitControls.js; do
+        curl --fail --silent --show-error --location --retry 5 --retry-connrefused \
+            --retry-delay 1 --max-time 10 --output /dev/null "http://127.0.0.1:18080$route"
+    done
+    [[ $(curl --silent --output /dev/null --write-out '%{http_code}' \
+        http://127.0.0.1:18080/docs/this-page-does-not-exist.html) == 404 ]]
+)
+log 'Validated installed nginx routes for both languages, offline search, and Three.js.'
 CLOVER_TEST_ROOT="$ROOTFS" expect <<'EOF'
 set timeout 20
 spawn chroot $env(CLOVER_TEST_ROOT) /usr/sbin/runuser -u nobody -- /usr/bin/su --login clover

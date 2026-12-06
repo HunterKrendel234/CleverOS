@@ -30,6 +30,11 @@ chroot "$ROOTFS" /bin/bash -lc '
     cd /home/clover/clover_ws
     rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
     colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
+    set +u
+    source install/setup.bash
+    ROS_DOMAIN_ID=57 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
+        CYCLONEDDS_URI="file://$PWD/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml" \
+        python3 src/clover_bringup/tests/check_graph.py --mavros
     rm -rf build log
 '
 
@@ -45,11 +50,8 @@ chroot "$ROOTFS" /usr/bin/python3 -m pip install --break-system-packages --no-ca
 rm -f -- "$ROOTFS$pip_requirements_chroot"
 log 'Workspace build and hardware Python dependency installation finished.'
 
-# Fetch the upstream tag directly. The gitignored reference/ checkout is never used.
-DOCS_SOURCE="$(mktemp -d "$WORK_DIR/upstream-clover-v0.25.XXXXXX")"
-rmdir "$DOCS_SOURCE"
-git -c advice.detachedHead=false clone --depth 1 --branch v0.25 https://github.com/CopterExpress/clover.git "$DOCS_SOURCE"
-[[ -d $DOCS_SOURCE/docs ]] || { log 'Upstream v0.25 checkout has no docs/ directory.' >&2; exit 1; }
-python3 -c 'import markdown' || { log 'Host Python Markdown is missing; install python3-markdown before this stage.' >&2; exit 1; }
-python3 "$REPO_ROOT/image_builder/build_docs.py" "$DOCS_SOURCE/docs" "$DOCS_SITE"
-log "Built offline documentation from upstream tag v0.25 at ${DOCS_SITE}."
+# CI builds the book as its ordinary host user before mounting the image.
+# Local builders can use a host with Node.js 22+ and npm.
+if [[ ! -s $DOCS_SITE/ru/search_index.json || ! -s $DOCS_SITE/en/search_index.json ]]; then
+    bash "$REPO_ROOT/image_builder/build-docs.sh" "$DOCS_SITE"
+fi
