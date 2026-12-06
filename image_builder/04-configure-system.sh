@@ -135,6 +135,11 @@ expect {
     timeout { exit 1 }
     eof { exit 1 }
 }
+expect {
+    -re {clover@[^\r\n]*\$ ?} {}
+    timeout { exit 1 }
+    eof { exit 1 }
+}
 send {test "$(id -un)" = clover && test "$ROS_DISTRO" = jazzy && [[ "$AMENT_PREFIX_PATH" == *clover_ws/install* ]] && printf 'AUTH_%s\n' OK}
 send "\r"
 expect {
