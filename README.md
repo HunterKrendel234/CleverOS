@@ -44,3 +44,7 @@ sudo clover-show off
 ```
 
 Проверить состояние можно командой `clover-show status`.
+
+## Сборка образа
+
+GitHub Actions собирает образ Raspberry Pi 4B нативно на `ubuntu-24.04-arm`, поэтому установка пакетов в ARM64 chroot и компиляция ROS workspace идут без QEMU. Скрипты автоматически включают QEMU fallback при запуске на `x86_64`. Для запуска сборки и публикации релиза откройте **Actions → Build and release CloverOS image → Run workflow** и укажите тег релиза.

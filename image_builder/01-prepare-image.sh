@@ -12,11 +12,20 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${IMAGE_BUILDER_WORK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/clover-image-builder}"
 STATE_FILE="${WORK_DIR}/state.env"
 BASE_URL="${UBUNTU_IMAGE_BASE_URL:-https://cdimage.ubuntu.com/releases/24.04/release}"
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    aarch64|arm64) NATIVE_ARM64=true ;;
+    x86_64) NATIVE_ARM64=false ;;
+    *) fail "Unsupported image builder host architecture: ${HOST_ARCH}" ;;
+esac
 mkdir -p "$WORK_DIR" "$WORK_DIR/downloads" "$WORK_DIR/mnt"
 
 cleanup_mounts() {
     set +e
     if [[ -n ${ROOTFS:-} && -d ${ROOTFS:-} ]]; then
+        if [[ ${NATIVE_ARM64:-false} == false ]] && mountpoint -q "$ROOTFS"; then
+            rm -f -- "$ROOTFS/usr/bin/qemu-aarch64-static"
+        fi
         for path in "$ROOTFS/run" "$ROOTFS/sys" "$ROOTFS/proc" "$ROOTFS/dev" "$BOOT_MOUNT" "$ROOTFS"; do
             mountpoint -q "$path" && umount -R "$path"
         done
@@ -104,8 +113,14 @@ mount --bind /sys "$ROOTFS/sys"
 mount --make-rslave "$ROOTFS/sys"
 mount --bind /run "$ROOTFS/run"
 mount --make-rslave "$ROOTFS/run"
-if [[ -x /usr/bin/qemu-aarch64-static ]]; then
+if [[ $NATIVE_ARM64 == true ]]; then
+    log "Host architecture ${HOST_ARCH}; using native ARM64 chroot without QEMU."
+else
+    [[ -x /usr/bin/qemu-aarch64-static ]] || fail 'x86_64 image building requires qemu-user-static.'
     install -m 0755 /usr/bin/qemu-aarch64-static "$ROOTFS/usr/bin/qemu-aarch64-static"
+    if command -v update-binfmts >/dev/null 2>&1; then
+        update-binfmts --enable qemu-aarch64 || true
+    fi
 fi
 rm -f "$ROOTFS/etc/resolv.conf"
 cp --dereference /etc/resolv.conf "$ROOTFS/etc/resolv.conf"

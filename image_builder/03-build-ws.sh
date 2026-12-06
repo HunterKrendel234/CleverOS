@@ -4,6 +4,11 @@ set -Eeuo pipefail
 log() { printf '[image-builder] %s\n' "$*"; }
 WORK_DIR="${IMAGE_BUILDER_WORK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/clover-image-builder}"
 STATE_FILE="${WORK_DIR}/state.env"
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    aarch64|arm64|x86_64) ;;
+    *) log "Unsupported image builder host architecture: ${HOST_ARCH}" >&2; exit 1 ;;
+esac
 [[ -r $STATE_FILE ]] || { log "Missing image state: $STATE_FILE" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$STATE_FILE"
@@ -13,7 +18,7 @@ workspace="$ROOTFS/home/clover/clover_ws"
 mkdir -p "$workspace"
 rsync -a --delete "$REPO_ROOT/ws/" "$workspace/"
 
-log 'Resolving ROS dependencies and compiling the complete Clover workspace for arm64.'
+log "Resolving ROS dependencies and compiling the complete Clover workspace for arm64 on ${HOST_ARCH}."
 chroot "$ROOTFS" /bin/bash -lc '
     set -euo pipefail
     if [[ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]]; then rosdep init; fi

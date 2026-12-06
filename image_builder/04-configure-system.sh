@@ -4,6 +4,11 @@ set -Eeuo pipefail
 log() { printf '[image-builder] %s\n' "$*"; }
 WORK_DIR="${IMAGE_BUILDER_WORK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/clover-image-builder}"
 STATE_FILE="${WORK_DIR}/state.env"
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    aarch64|arm64|x86_64) ;;
+    *) log "Unsupported image builder host architecture: ${HOST_ARCH}" >&2; exit 1 ;;
+esac
 [[ -r $STATE_FILE ]] || { log "Missing image state: $STATE_FILE" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$STATE_FILE"

@@ -4,6 +4,11 @@ set -Eeuo pipefail
 log() { printf '[image-builder] %s\n' "$*"; }
 WORK_DIR="${IMAGE_BUILDER_WORK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/clover-image-builder}"
 STATE_FILE="${WORK_DIR}/state.env"
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    aarch64|arm64|x86_64) ;;
+    *) log "Unsupported image builder host architecture: ${HOST_ARCH}" >&2; exit 1 ;;
+esac
 [[ -r $STATE_FILE ]] || { log "Missing image state: $STATE_FILE" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$STATE_FILE"
@@ -12,6 +17,8 @@ source "$STATE_FILE"
 target="$ROOTFS"
 keyring="$target/etc/apt/keyrings/ros-archive-keyring.gpg"
 mkdir -p "$(dirname "$keyring")" "$target/etc/apt/sources.list.d"
+mkdir -p "$target/etc/apt/apt.conf.d"
+printf 'Acquire::Languages "none";\n' > "$target/etc/apt/apt.conf.d/99clover-no-translations"
 if [[ -f $target/etc/apt/sources.list.d/ubuntu.sources ]]; then
     sed -i '/^Components:/ { /universe/! s/$/ universe/; }' "$target/etc/apt/sources.list.d/ubuntu.sources"
 fi
@@ -58,8 +65,9 @@ read_package_file() {
 read_package_file "$REPO_ROOT/system/peripherals-apt.txt"
 read_package_file "$REPO_ROOT/system/web-apt.txt"
 
-log 'Updating target apt indexes and installing ROS 2, camera, web, and hardware dependencies.'
-chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
+log "Installing packages from ${HOST_ARCH} host; the target chroot architecture is arm64."
+log 'Updating target apt indexes without translation catalogs, then installing ROS 2, camera, web, and hardware dependencies.'
+chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none update
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_packages[@]}"
 log 'Installing MAVROS GeographicLib datasets.'
 chroot "$target" /bin/bash -lc 'source /opt/ros/jazzy/setup.bash && ros2 run mavros install_geographiclib_datasets.sh'

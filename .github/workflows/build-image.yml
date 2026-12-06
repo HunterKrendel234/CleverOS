@@ -18,7 +18,7 @@ permissions:
 jobs:
   build-image:
     name: Build Raspberry Pi 4B image
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     env:
       RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
@@ -28,9 +28,8 @@ jobs:
 
       - name: Install image build tools
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            binfmt-support \
+          host_arch="$(uname -m)"
+          packages=(
             curl \
             dosfstools \
             e2fsprogs \
@@ -40,11 +39,28 @@ jobs:
             kpartx \
             parted \
             python3-markdown \
-            qemu-user-static \
             rsync \
             shellcheck \
             xz-utils
-          sudo update-binfmts --enable qemu-aarch64 || true
+          )
+          case "$host_arch" in
+            aarch64|arm64)
+              echo "Using native ARM64 host; QEMU packages and binfmt registration are not needed."
+              ;;
+            x86_64)
+              echo "Using x86_64 host; enabling QEMU ARM64 fallback."
+              packages+=(binfmt-support qemu-user-static)
+              ;;
+            *)
+              echo "Unsupported image builder host architecture: $host_arch" >&2
+              exit 1
+              ;;
+          esac
+          sudo apt-get update -o Acquire::Languages=none
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+          if [[ "$host_arch" == x86_64 ]]; then
+            sudo update-binfmts --enable qemu-aarch64 || true
+          fi
           shellcheck image_builder/*.sh
 
       - name: Download and mount Ubuntu image
