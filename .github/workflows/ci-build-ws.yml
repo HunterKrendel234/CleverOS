@@ -77,7 +77,7 @@ jobs:
         run: |
           source /opt/ros/jazzy/setup.bash
           source install/setup.bash
-          colcon test --event-handlers console_direct+
+          colcon test --return-code-on-test-failure --event-handlers console_direct+
           colcon test-result --verbose
           export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
           export CYCLONEDDS_URI="file://$PWD/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml"
