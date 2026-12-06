@@ -6,7 +6,11 @@ import os
 import signal
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import time
+from urllib.request import urlopen
+
+import yaml
 
 from ament_index_python.packages import get_package_share_directory
 import cv2
@@ -49,15 +53,17 @@ def main():
         with ExitStack() as cleanup:
             commands = [["ros2", "component", "standalone", *component] for component in components]
             if args.mavros:
-                commands.append([
-                    "ros2", "launch", "mavros", "node.launch",
-                    f"pluginlists_yaml:={share / 'config/mavros_plugins.yaml'}",
-                    f"config_yaml:={share / 'config/mavros_px4.yaml'}",
-                    "fcu_url:=udp://127.0.0.1:14550@127.0.0.1:14555", "gcs_url:=",
-                    "tgt_system:=1", "tgt_component:=1",
-                ])
+                config = Path(cleanup.enter_context(TemporaryDirectory())) / "graph.yaml"
+                config.write_text(yaml.safe_dump({
+                    "features": {"camera": False, "mavros": True, "web": True},
+                    "mavros": {"fcu_url": "udp://127.0.0.1:14550@127.0.0.1:14555"},
+                }), encoding="utf-8")
+                commands.append(["ros2", "launch", "clover_bringup", "clover.launch.py",
+                                 f"config_file:={config}"])
+            children = []
             for command in commands:
                 child = subprocess.Popen(command, start_new_session=True)
+                children.append(child)
                 cleanup.callback(stop_component, child)
             # Subscribe after discovery to test delivery to a late joiner.
             deadline = time.monotonic() + 30
@@ -77,7 +83,10 @@ def main():
                                  "/mavros/setpoint_attitude/attitude")
                 while not all(node.count_subscribers(topic) for topic in mavros_inputs):
                     assert time.monotonic() < deadline, node.get_topic_names_and_types()
+                    assert all(child.poll() is None for child in children), "ROS graph process exited"
                     rclpy.spin_once(node, timeout_sec=0.1)
+                with urlopen("http://127.0.0.1:8080/", timeout=5) as response:
+                    assert response.status == 200
                 for topic in topics[1:]:
                     publisher = node.get_publishers_info_by_topic(topic)[0]
                     for sub_info in node.get_subscriptions_info_by_topic(topic):

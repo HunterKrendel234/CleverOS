@@ -89,7 +89,7 @@ printf 'clover\n' > "$ROOTFS/etc/hostname"
 sed -i '/^127\.0\.1\.1[[:space:]]/d' "$ROOTFS/etc/hosts"
 printf '127.0.1.1 clover\n' >> "$ROOTFS/etc/hosts"
 install -d "$ROOTFS/etc/cloud/cloud.cfg.d" "$ROOTFS/etc/netplan"
-printf 'preserve_hostname: true\nmanage_etc_hosts: false\nnetwork: {config: disabled}\n' > "$ROOTFS/etc/cloud/cloud.cfg.d/99-clover.cfg"
+printf 'preserve_hostname: true\nmanage_etc_hosts: false\nnetwork: {config: disabled}\ngrowpart: {mode: off}\nresize_rootfs: false\n' > "$ROOTFS/etc/cloud/cloud.cfg.d/99-clover.cfg"
 printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > "$ROOTFS/etc/netplan/99-clover.yaml"
 chmod 600 "$ROOTFS/etc/netplan/99-clover.yaml"
 printf 'clover:clover\n' | chroot "$ROOTFS" /usr/sbin/chpasswd
