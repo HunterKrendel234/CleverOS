@@ -41,10 +41,20 @@ def ensure_config(config_path: Path, boot_config: Path, template: Path) -> Path:
     return boot_config
 
 
-def read_credentials(path: Path) -> tuple[str, str]:
+def read_wifi_config(path: Path) -> tuple[str, str, str]:
     parser = configparser.ConfigParser(interpolation=None)
     parser.read(path, encoding="utf-8")
-    return parser.get("wifi", "ssid", fallback="").strip(), parser.get("wifi", "psk", fallback="").strip()
+    return (
+        parser.get("wifi", "ssid", fallback="").strip(),
+        parser.get("wifi", "psk", fallback="").strip(),
+        parser.get("wifi", "ap_psk", fallback="cloverwifi").strip() or "cloverwifi",
+    )
+
+
+def read_credentials(path: Path) -> tuple[str, str]:
+    """Backward-compatible credentials helper for existing local automation."""
+    ssid, psk, _ap_psk = read_wifi_config(path)
+    return ssid, psk
 
 
 def wifi_interface() -> str:
@@ -60,7 +70,9 @@ def profile_exists(name: str) -> bool:
     return name in run(["nmcli", "-t", "-f", "NAME", "connection", "show"], check=False).stdout.splitlines()
 
 
-def ensure_ap_profile(interface: str, suffix: str) -> None:
+def ensure_ap_profile(interface: str, suffix: str, ap_psk: str = "cloverwifi") -> None:
+    if len(ap_psk) < 8:
+        raise ValueError("AP password must contain at least 8 characters")
     if not profile_exists(AP_PROFILE):
         run(["nmcli", "connection", "add", "type", "wifi", "ifname", interface, "con-name", AP_PROFILE, "autoconnect", "yes"])
     run([
@@ -72,7 +84,7 @@ def ensure_ap_profile(interface: str, suffix: str) -> None:
         "802-11-wireless.band", "bg",
         "802-11-wireless.channel", "6",
         "wifi-sec.key-mgmt", "wpa-psk",
-        "wifi-sec.psk", "cloverwifi",
+        "wifi-sec.psk", ap_psk,
         "ipv4.method", "shared",
         "ipv4.addresses", "192.168.11.1/24",
         "ipv6.method", "ignore",
@@ -99,9 +111,9 @@ def serial_suffix(interface: str) -> str:
     return "".join(re.findall(r"[0-9a-fA-F]", machine_id))[-4:].upper().zfill(4)
 
 
-def start_ap(interface: str) -> None:
+def start_ap(interface: str, ap_psk: str = "cloverwifi") -> None:
     suffix = serial_suffix(interface)
-    ensure_ap_profile(interface, suffix)
+    ensure_ap_profile(interface, suffix, ap_psk)
     run(["nmcli", "--wait", "20", "connection", "up", AP_PROFILE, "ifname", interface], timeout=23.0)
     LOG.info("Clover hotspot active as clover-%s at 192.168.11.1/24", suffix)
 
@@ -144,14 +156,14 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s: %(message)s")
     try:
         config_path = ensure_config(args.config, args.boot_config, args.template)
-        ssid, psk = read_credentials(config_path)
+        ssid, psk, ap_psk = read_wifi_config(config_path)
         interface = wifi_interface()
         if ssid and psk and start_client(interface, ssid, psk):
             LOG.info("Connected to configured Wi-Fi network %r", ssid)
             return 0
         if not ssid or not psk:
             LOG.warning("SSID and PSK must both be set; using Clover hotspot mode")
-        start_ap(interface)
+        start_ap(interface, ap_psk)
         return 0
     except (OSError, RuntimeError, subprocess.SubprocessError, configparser.Error) as exc:
         LOG.error("Could not configure Wi-Fi: %s", exc)

@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import importlib.util
+import math
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from clover_show.animation import Animation
+from clover_show.config import ShowConfig
+from clover_show.failsafe_logic import distance3d, evaluate_watchdog
+from clover_show.protocol import (
+    StreamDecoder,
+    create_action_message,
+    create_request,
+    create_response,
+    decode_datagram,
+    discovery_endpoint,
+)
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+WIFI_MANAGER_PATH = REPOSITORY_ROOT / "system" / "clover-wifi-manager.py"
+WIFI_SPEC = importlib.util.spec_from_file_location("clover_wifi_manager", WIFI_MANAGER_PATH)
+assert WIFI_SPEC and WIFI_SPEC.loader
+wifi_manager = importlib.util.module_from_spec(WIFI_SPEC)
+WIFI_SPEC.loader.exec_module(wifi_manager)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_loads_client_ini_and_nested_output_flags(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "client.ini"
+            path.write_text(
+                "id = /hostname\n[SERVER]\nhost = 10.1.2.3\nport = 25100\n"
+                "[ANIMATION]\nratio = 2, 3, 4\n[[OUTPUT]]\nroute = false\n",
+                encoding="utf-8",
+            )
+            config = ShowConfig(path)
+            self.assertEqual(config.server_host, "10.1.2.3")
+            self.assertEqual(config.server_port, 25100)
+            self.assertEqual(config.animation_ratio, [2.0, 3.0, 4.0])
+            self.assertFalse(config.animation_output_route)
+            self.assertTrue(config.animation_output_takeoff)
+
+    def test_missing_config_uses_compatible_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = ShowConfig(Path(temporary) / "absent.ini")
+            self.assertEqual(config.server_port, 25000)
+            self.assertEqual(config.broadcast_port, 8181)
+            self.assertTrue(config.broadcast_use)
+            self.assertEqual(config.flight_frame_id, "map")
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_action_frame_round_trip_and_exact_header_contract(self):
+        packet = create_action_message("server_ip", kwargs={"host": "10.0.0.5", "port": "25000", "id": "show"})
+        decoded = decode_datagram(packet)
+        self.assertIsNotNone(decoded)
+        header, content = decoded
+        self.assertEqual(header["message-type"], "message")
+        self.assertEqual(header["action"], "server_ip")
+        self.assertEqual(header["content-type"], "json")
+        self.assertEqual(content["kwargs"]["host"], "10.0.0.5")
+
+    def test_discovery_rejects_non_server_ip_and_extracts_server(self):
+        self.assertEqual(
+            discovery_endpoint(create_action_message("server_ip", kwargs={"host": "192.168.1.3", "port": "25000"})),
+            ("192.168.1.3", 25000),
+        )
+        self.assertIsNone(discovery_endpoint(create_action_message("telemetry", kwargs={})))
+
+    def test_tcp_decoder_handles_fragmented_and_concatenated_messages(self):
+        first = create_response("time", 4, 123.5)
+        second = create_action_message("pause")
+        decoder = StreamDecoder()
+        self.assertEqual(decoder.feed(first[:7]), [])
+        parsed = decoder.feed(first[7:] + second)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0][1]["value"], 123.5)
+        self.assertEqual(parsed[1][0]["action"], "pause")
+
+    def test_request_frame_serialization(self):
+        request = create_request("telemetry", 12, kwargs={"detail": True})
+        header, content = decode_datagram(request)
+        self.assertEqual(header["message-type"], "request")
+        self.assertEqual(content["requested_value"], "telemetry")
+        self.assertEqual(content["request_id"], 12)
+        self.assertTrue(content["kwargs"]["detail"])
+
+
+class AnimationTests(unittest.TestCase):
+    def test_csv_frames_delay_records_and_transform(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "client.ini"
+            config_path.write_text(
+                "[ANIMATION]\nratio = 2, 1, 1\nprivate_offset = 1, 0, 0\n"
+                "common_offset = 0, 0, 0\nyaw = animation\nframe_delay = 0.25\n",
+                encoding="utf-8",
+            )
+            config = ShowConfig(config_path)
+            animation_path = Path(temporary) / "animation.csv"
+            animation_path.write_text(
+                "demo_show\n0,0,0,0,0,0,0,0\n1,1,0,0,0.5,255,20,30\n0,0.5\n"
+                "2,2,0,0.5,1.0,1,2,3\n",
+                encoding="utf-8",
+            )
+            animation = Animation(animation_path, config)
+            self.assertEqual(animation.state, "OK")
+            self.assertEqual(animation.id, "demo_show")
+            self.assertEqual(len(animation.original_frames), 3)
+            self.assertEqual(animation.original_frames[2].delay, 0.5)
+            self.assertEqual(animation.transformed_frames[1].x, 3.0)
+            self.assertEqual(animation.transformed_frames[2].z, 0.5)
+            self.assertGreaterEqual(animation.start_time, 0.0)
+
+    def test_animation_reports_bad_csv(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "bad.csv"
+            path.write_text("id\nwrong,columns\n", encoding="utf-8")
+            animation = Animation(path, ShowConfig(Path(temporary) / "client.ini"))
+            self.assertNotEqual(animation.state, "OK")
+
+
+class FailsafeTests(unittest.TestCase):
+    def test_position_delta_and_enabled_thresholds(self):
+        self.assertAlmostEqual(distance3d((0, 0, 0), (1, 2, 2)), 3.0)
+        decision = evaluate_watchdog(
+            enabled=True, mode="OFFBOARD", armed=True, arm_age=4.0,
+            visual_age=0.2, visual_timeout=1.0, position_delta=4.0,
+            position_delta_max=3.0, action="emergency_land",
+        )
+        self.assertEqual(decision.action, "emergency_land")
+
+    def test_zero_threshold_disables_watchdog_check(self):
+        decision = evaluate_watchdog(
+            enabled=True, mode="OFFBOARD", armed=True, arm_age=4.0,
+            visual_age=99.0, visual_timeout=0.0, position_delta=99.0,
+            position_delta_max=0.0, action="land",
+        )
+        self.assertIsNone(decision.action)
+
+
+class WifiConfigTests(unittest.TestCase):
+    def test_optional_ap_psk_parsing_and_default(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "wifi.ini"
+            path.write_text("[wifi]\nssid=network\npsk=secretpass\nap_psk=custompass\n", encoding="utf-8")
+            self.assertEqual(wifi_manager.read_wifi_config(path), ("network", "secretpass", "custompass"))
+            path.write_text("[wifi]\nssid=\npsk=\n", encoding="utf-8")
+            self.assertEqual(wifi_manager.read_wifi_config(path), ("", "", "cloverwifi"))
+
+    def test_ap_profile_uses_configured_password(self):
+        calls = []
+        with patch.object(wifi_manager, "profile_exists", return_value=True), \
+                patch.object(wifi_manager, "run", side_effect=lambda command, **_kwargs: calls.append(command)):
+            wifi_manager.ensure_ap_profile("wlan0", "AB12", "custompass")
+        modification = next(command for command in calls if "wifi-sec.psk" in command)
+        self.assertEqual(modification[modification.index("wifi-sec.psk") + 1], "custompass")
+        with self.assertRaises(ValueError):
+            wifi_manager.ensure_ap_profile("wlan0", "AB12", "short")
+
+
+if __name__ == "__main__":
+    unittest.main()

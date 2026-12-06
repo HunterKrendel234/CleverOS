@@ -1,0 +1,161 @@
+"""ROS 2 adapters for the Clover and MAVROS services used by Clever Show."""
+
+from __future__ import annotations
+
+import math
+import threading
+from typing import Any
+
+from clover_msgs.srv import (
+    GetTelemetry,
+    Navigate,
+    NavigateGlobal,
+    SetAttitude,
+    SetLEDEffect,
+    SetPosition,
+    SetRates,
+    SetVelocity,
+)
+from mavros_msgs.srv import CommandBool, CommandLong, ParamGet, ParamSet, SetMode
+from mavros_msgs.msg import ParamValue
+from rclpy.node import Node
+from std_srvs.srv import Trigger
+
+
+class CloverControl:
+    """Thin synchronous facade; callbacks are serviced by a separate executor thread."""
+
+    def __init__(self, node: Node):
+        self.node = node
+        self.clients = {
+            "navigate": node.create_client(Navigate, "/navigate"),
+            "navigate_global": node.create_client(NavigateGlobal, "/navigate_global"),
+            "set_position": node.create_client(SetPosition, "/set_position"),
+            "set_velocity": node.create_client(SetVelocity, "/set_velocity"),
+            "set_attitude": node.create_client(SetAttitude, "/set_attitude"),
+            "set_rates": node.create_client(SetRates, "/set_rates"),
+            "get_telemetry": node.create_client(GetTelemetry, "/get_telemetry"),
+            "land": node.create_client(Trigger, "/land"),
+            "release": node.create_client(Trigger, "/simple_offboard/release"),
+            "emergency_land": node.create_client(Trigger, "/emergency_land"),
+            "led": node.create_client(SetLEDEffect, "/led/set_effect"),
+            "set_mode": node.create_client(SetMode, "/mavros/set_mode"),
+            "arming": node.create_client(CommandBool, "/mavros/cmd/arming"),
+            "command_long": node.create_client(CommandLong, "/mavros/cmd/command"),
+            "param_get": node.create_client(ParamGet, "/mavros/param/get"),
+            "param_set": node.create_client(ParamSet, "/mavros/param/set"),
+        }
+
+    def call(self, key: str, request: Any, timeout: float = 5.0) -> Any | None:
+        client = self.clients[key]
+        if not client.service_is_ready() and not client.wait_for_service(timeout_sec=min(timeout, 0.5)):
+            self.node.get_logger().warning(f"Service {key} is unavailable")
+            return None
+        future = client.call_async(request)
+        finished = threading.Event()
+        future.add_done_callback(lambda _future: finished.set())
+        if not finished.wait(timeout):
+            self.node.get_logger().warning(f"Service {key} timed out")
+            return None
+        try:
+            return future.result()
+        except Exception as exc:  # ROS reports transport/service exceptions through the future.
+            self.node.get_logger().warning(f"Service {key} failed: {exc}")
+            return None
+
+    def get_telemetry(self, frame_id: str = "map") -> Any | None:
+        request = GetTelemetry.Request()
+        request.frame_id = frame_id
+        return self.call("get_telemetry", request, timeout=2.0)
+
+    def navigate(self, *, x: float = math.nan, y: float = math.nan, z: float = math.nan,
+                 yaw: float = math.nan, speed: float = 1.0, frame_id: str = "map",
+                 auto_arm: bool = False) -> Any | None:
+        request = Navigate.Request()
+        request.x, request.y, request.z, request.yaw = map(float, (x, y, z, yaw))
+        request.speed = float(speed)
+        request.frame_id = frame_id
+        request.auto_arm = bool(auto_arm)
+        return self.call("navigate", request)
+
+    def set_position(self, *, x: float = math.nan, y: float = math.nan, z: float = math.nan,
+                     yaw: float = math.nan, frame_id: str = "map", auto_arm: bool = False) -> Any | None:
+        request = SetPosition.Request()
+        request.x, request.y, request.z, request.yaw = map(float, (x, y, z, yaw))
+        request.frame_id = frame_id
+        request.auto_arm = bool(auto_arm)
+        return self.call("set_position", request)
+
+    def set_velocity(self, *, vx: float = math.nan, vy: float = math.nan, vz: float = math.nan,
+                     yaw: float = math.nan, frame_id: str = "map", auto_arm: bool = False) -> Any | None:
+        request = SetVelocity.Request()
+        request.vx, request.vy, request.vz, request.yaw = map(float, (vx, vy, vz, yaw))
+        request.frame_id = frame_id
+        request.auto_arm = bool(auto_arm)
+        return self.call("set_velocity", request)
+
+    def set_rates(self, *, roll_rate: float = math.nan, pitch_rate: float = math.nan,
+                  yaw_rate: float = math.nan, thrust: float = math.nan,
+                  auto_arm: bool = False) -> Any | None:
+        request = SetRates.Request()
+        request.roll_rate = float(roll_rate)
+        request.pitch_rate = float(pitch_rate)
+        request.yaw_rate = float(yaw_rate)
+        request.thrust = float(thrust)
+        request.auto_arm = bool(auto_arm)
+        return self.call("set_rates", request)
+
+    def set_attitude(self, *, roll: float = math.nan, pitch: float = math.nan,
+                     yaw: float = math.nan, thrust: float = math.nan,
+                     frame_id: str = "body", auto_arm: bool = False) -> Any | None:
+        request = SetAttitude.Request()
+        request.roll, request.pitch, request.yaw, request.thrust = map(float, (roll, pitch, yaw, thrust))
+        request.frame_id = frame_id
+        request.auto_arm = bool(auto_arm)
+        return self.call("set_attitude", request)
+
+    def set_led(self, effect: str = "", r: int = 0, g: int = 0, b: int = 0) -> Any | None:
+        request = SetLEDEffect.Request()
+        request.effect = effect
+        request.r, request.g, request.b = (max(0, min(255, int(value))) for value in (r, g, b))
+        return self.call("led", request, timeout=2.0)
+
+    def trigger(self, key: str) -> Any | None:
+        return self.call(key, Trigger.Request())
+
+    def set_armed(self, armed: bool) -> Any | None:
+        request = CommandBool.Request()
+        request.value = bool(armed)
+        return self.call("arming", request)
+
+    def set_mode(self, mode: str) -> Any | None:
+        request = SetMode.Request()
+        request.base_mode = 0
+        request.custom_mode = mode
+        return self.call("set_mode", request)
+
+    def command_long(self, command: int, params: tuple[float, ...]) -> Any | None:
+        request = CommandLong.Request()
+        request.broadcast = False
+        request.command = int(command)
+        request.confirmation = 0
+        padded = tuple(params[:7]) + (0.0,) * max(0, 7 - len(params))
+        for index, value in enumerate(padded[:7], start=1):
+            setattr(request, f"param{index}", float(value))
+        return self.call("command_long", request)
+
+    def get_param(self, name: str) -> Any | None:
+        request = ParamGet.Request()
+        request.param_id = name
+        return self.call("param_get", request, timeout=1.0)
+
+    def set_param(self, name: str, *, integer: int | None = None,
+                  real: float | None = None) -> Any | None:
+        request = ParamSet.Request()
+        request.param_id = name
+        request.value = ParamValue()
+        if integer is not None:
+            request.value.integer = int(integer)
+        if real is not None:
+            request.value.real = float(real)
+        return self.call("param_set", request, timeout=1.0)

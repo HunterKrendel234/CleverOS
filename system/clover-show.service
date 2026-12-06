@@ -1,0 +1,22 @@
+[Unit]
+Description=CopterExpress Clever Show ROS 2 drone client
+Wants=network-online.target
+After=network-online.target NetworkManager.service clover.service chrony.service
+ConditionPathExists=/home/clover/clover_ws/install/setup.bash
+
+[Service]
+Type=simple
+User=clover
+Group=clover
+SupplementaryGroups=dialout
+WorkingDirectory=/home/clover
+Environment=CLOVER_SHOW_CONFIG=/home/clover/clever-show/client.ini
+ExecStartPre=+/usr/bin/install -d -o clover -g clover /home/clover/clever-show
+ExecStartPre=/bin/bash -lc 'if [ ! -e /home/clover/clever-show/client.ini ]; then ln -s /home/clover/clover_ws/install/clover_show/share/clover_show/config/client.ini /home/clover/clever-show/client.ini; fi'
+ExecStart=/bin/bash -lc 'cd /home/clover/clever-show && source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec ros2 run clover_show clover-show-client'
+Restart=on-failure
+RestartSec=5
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

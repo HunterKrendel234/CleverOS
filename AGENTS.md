@@ -44,10 +44,21 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
   [wifi]
   ssid=
   psk=
+  ap_psk=cloverwifi
   ```
 - Implement a systemd service `clover-wifi.service` (using NetworkManager/`nmcli`) running on boot:
   - If `ssid` is empty: configure **Access Point (Hotspot) mode** with SSID `clover-XXXX` (last 4 hex chars of Pi serial/MAC), password `cloverwifi`, static IP `192.168.11.1/24` with DHCP.
   - If `ssid` and `psk` are filled: connect in **Client (STA) mode** to that network (if connection fails after 30s, fall back to AP mode so the user is never locked out).
+  - `ap_psk` optionally overrides the hotspot password; it defaults to `cloverwifi` and must be at least 8 characters.
+
+### 3.5. Clever Show Client (Optional Mode)
+- ROS 2 Python 3.12 package `ws/src/clover_show` ports the drone client and failsafe from `reference/clever-show/drone/` while preserving the laptop server's UDP `server_ip` discovery, TCP message framing, telemetry requests, CSV animation format, and LED synchronization.
+- The active config is `/home/clover/clever-show/client.ini`; package defaults are installed under `share/clover_show/config/client.ini` and linked on the first service start. Animation uploads are stored next to the config.
+- `system/clover-show.service` runs the ROS 2 client and `/emergency_land` watchdog, but remains **disabled by default**. It is enabled only by `sudo clover-show on`.
+- Install `system/clover-show` as `/usr/local/bin/clover-show`. `on` enables/starts `clover-show.service` and `chrony`, then reports Wi-Fi mode and addresses; `off` stops/disables the show client; `status` reports service, Wi-Fi/SSID/IP, and chrony synchronization.
+- `chrony` provides the system clock synchronization used for scheduled animation start times. The network client continues to follow the original server's broadcast discovery and optional NTP config settings.
+- The Wi-Fi manager reads `[wifi] ap_psk=` from `/boot/firmware/clover-wifi.ini` (default `cloverwifi`) and uses it for the recoverable hotspot password.
+- Stage 6 does not create `image_builder/`; image integration is reserved for Stage 7.
 
 ### 3.3. Web Dashboard (Port 80)
 - **Tech Stack:** Ultra-lightweight and **100% offline-capable** (zero external CDN links, since the Pi often runs in Hotspot AP mode without internet):

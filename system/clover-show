@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SERVICE="clover-show.service"
+CHRONY_SERVICE="chrony.service"
+
+require_root() {
+    if [[ ${EUID} -ne 0 ]]; then
+        echo "Run this command with sudo: sudo clover-show $1" >&2
+        exit 1
+    fi
+}
+
+wifi_status() {
+    local interface active ssid address mode
+    interface="$(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2 == "wifi" && $1 != "--" { print $1; exit }' || true)"
+    active="$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null || true)"
+    if grep -Fq 'clover-hotspot:' <<<"${active}"; then
+        mode="AP"
+        ssid="$(nmcli -g 802-11-wireless.ssid connection show clover-hotspot 2>/dev/null || echo clover-hotspot)"
+    elif grep -Fq 'clover-client:' <<<"${active}"; then
+        mode="Client"
+        ssid="$(nmcli -t -f ACTIVE,SSID device wifi 2>/dev/null | awk -F: '$1 == "yes" { sub(/^[^:]*:/, ""); print; exit }' || true)"
+    else
+        mode="Unknown"
+        ssid="not connected"
+    fi
+    if [[ -n ${interface} ]]; then
+        address="$(ip -4 -o addr show dev "${interface}" 2>/dev/null | awk '{print $4}' | paste -sd, -)"
+    else
+        address="$(hostname -I 2>/dev/null | xargs || true)"
+    fi
+    [[ -n ${address} ]] || address="no IPv4 address"
+    printf 'Wi-Fi: %s | SSID: %s | IP: %s\n' "${mode}" "${ssid}" "${address}"
+    if [[ ${mode} == "Client" ]]; then
+        printf 'WIFI_MODE=client\n'
+    elif [[ ${mode} == "AP" ]]; then
+        printf 'WIFI_MODE=ap\n'
+    else
+        printf 'WIFI_MODE=unknown\n'
+    fi
+}
+
+show_status() {
+    systemctl --no-pager --full status "${SERVICE}" 2>/dev/null | sed -n '1,3p' || true
+    local wifi_line wifi_mode
+    wifi_line="$(wifi_status)"
+    printf '%s\n' "${wifi_line%%$'\n'*}"
+    wifi_mode="$(sed -n 's/^WIFI_MODE=//p' <<<"${wifi_line}")"
+    if command -v chronyc >/dev/null 2>&1; then
+        chronyc tracking 2>/dev/null | awk -F': ' '/Leap status/ { print "Chrony: " $2; found=1 } END { if (!found) print "Chrony: status unavailable" }'
+    else
+        printf 'Chrony: not installed\n'
+    fi
+    if [[ ${wifi_mode} != "client" ]]; then
+        printf 'Warning: Wi-Fi is not in Client mode; Clever Show laptop discovery requires both devices on the router LAN.\n'
+    fi
+}
+
+command="${1:-status}"
+case "${command}" in
+    on)
+        require_root on
+        systemctl enable --now "${CHRONY_SERVICE}"
+        systemctl enable --now "${SERVICE}"
+        show_status
+        ;;
+    off)
+        require_root off
+        systemctl disable --now "${SERVICE}"
+        echo "Clever Show disabled; standard Clover services remain unchanged."
+        ;;
+    status)
+        show_status
+        ;;
+    *)
+        echo "Usage: clover-show {on|off|status}" >&2
+        exit 2
+        ;;
+esac

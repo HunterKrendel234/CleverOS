@@ -38,10 +38,13 @@ jobs:
         run: |
           python3 -m compileall -q \
             ws/src/clover_peripherals/clover_peripherals \
+            ws/src/clover_show/clover_show \
+            ws/src/clover_show/tests \
             ws/src/clover_web/clover_web \
             ws/src/clover_web/tests \
             ws/src/clover_bringup/launch \
             system/clover-wifi-manager.py
+          bash -n system/clover-show
           node --check ws/src/clover_web/www/assets/app.js
           python3 - <<'PY'
           from pathlib import Path
