@@ -73,12 +73,13 @@ genmap 0.33 4 4 1 1 0 --bottom-left --x0 0.5 --y0 0.5 -o ~/maps/custom.txt</code
 2       0.33    0    0    0    0      0      0
 3       0.33    1    0    0    0      0      0</code></pre></div>
 
-<h2>2. Настройка ArUco в <code>~/clover.yaml</code></h2>
+<h2 id="enable-aruco">2. Настройка ArUco в <code>~/clover.yaml</code></h2>
+<p>По умолчанию <code>aruco</code>, <code>aruco_detect</code>, <code>aruco_map</code> и <code>aruco_vpe</code> выключены. Это экономит CPU и оставляет Optical Flow активным. Для полёта по карте измените значения в существующих секциях <code>features:</code> и <code>aruco:</code>, сохраните файл и перезапустите стек.</p>
 <div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
-  aruco: true          # общий рубильник
+  aruco: true          # общий переключатель
   aruco_detect: true   # одиночные маркеры (фреймы aruco_N)
   aruco_map: true      # карта маркеров (фрейм aruco_map)
-  aruco_vpe: true      # передавать положение по карте в PX4 (по умолчанию)
+  aruco_vpe: true      # передавать положение по карте в PX4
 
 aruco:
   map: map.txt         # файл карты из ~/maps/
@@ -93,7 +94,7 @@ aruco:
 <h3 id="first-hover">Первое висение в Position (POSCTL)</h3>
 <ol>
   <li>Разложите матовые метки на ровном, хорошо освещённом полу. Номера, размеры и расположение должны совпадать с файлом карты в <code>~/maps/</code>. Проверьте резкость в потоке HD и рамки в <code>aruco detect debug</code>.</li>
-  <li>Убедитесь, что <code>features.aruco_vpe</code> установлено в <code>true</code> в <code>~/clover.yaml</code>. CloverOS отправляет оценку положения и курса по карте в <code>/mavros/vision_pose/pose</code>. Пока поступают свежие данные VPE, Optical Flow временно уступает ему.</li>
+  <li>Убедитесь, что <a href="#enable-aruco">включили все четыре параметра ArUco</a> и перезапустили <code>clover</code>. CloverOS отправляет оценку положения и курса по карте в <code>/mavros/vision_pose/pose</code>. Пока поступают свежие данные VPE, Optical Flow временно уступает ему.</li>
   <li>В QGroundControl откройте параметры PX4. В <code>EKF2_EV_CTRL</code> включите <strong>Horizontal position</strong> (бит 0) и <strong>Yaw</strong> (бит 3). Если установлены только эти два флага, значение равно <code>9</code>. На старых PX4 с <code>EKF2_AID_MASK</code> включите флаги <em>vision position</em> и <em>vision yaw</em> (биты 3 и 4), сохранив параметры других используемых датчиков. Для Position также нужен рабочий источник высоты.</li>
   <li>Пройдите <a href="config.html#selfcheck">selfcheck</a> и проверьте в «3D визуализация», что дрон отображается над нужным участком карты. Убедитесь в QGroundControl, что PX4 получает стабильную локальную позицию, и назначьте режим <strong>Position</strong> на переключатель пульта.</li>
   <li>На свободной площадке над метками выберите <strong>Position</strong> (<code>POSCTL</code>) на пульте, взлетите вручную на небольшую высоту и отпустите стики горизонтального движения. Дрон должен удерживать место. Если он заметно дрейфует или теряет метки, посадите его и проверьте карту, освещение и параметры PX4 перед автономным полётом.</li>
@@ -143,16 +144,38 @@ if __name__ == &quot;__main__&quot;:
     main()</code></pre></div>
 
 <h2>4. Чтение загруженной карты (<code>/aruco_map/map</code>)</h2>
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from clover_msgs.msg import MarkerArray
 
-latched_qos = QoSProfile(
-    history=HistoryPolicy.KEEP_LAST,
-    depth=1,
-    reliability=ReliabilityPolicy.RELIABLE,
-    durability=DurabilityPolicy.TRANSIENT_LOCAL,
-)
-node.create_subscription(MarkerArray, &quot;/aruco_map/map&quot;, callback, latched_qos)</code></pre></div>
+
+def show_map(msg: MarkerArray) -&gt; None:
+    print(&quot;Метки на карте:&quot;, [marker.id for marker in msg.markers])
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = Node(&quot;aruco_map_watcher&quot;)
+    try:
+        qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        node.create_subscription(MarkerArray, &quot;/aruco_map/map&quot;, show_map, qos)
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
 
 <h2>5. Динамическое управление детектором и размерами маркеров</h2>
 <p>В ROS 2 параметры узла <code>/aruco_detect</code> (<code>enabled</code>, <code>length</code>, <code>estimate_poses</code>, <code>send_tf</code>) можно менять на лету без перезапуска:</p>
@@ -161,20 +184,39 @@ ros2 param set /aruco_detect enabled false
 ros2 param set /aruco_detect enabled true
 ros2 param set /aruco_detect length 0.18</code></pre></div>
 
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Из Python (переопределение размера конкретного маркера id=175 -&gt; 0.12 м)
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
 from clover_msgs.msg import Marker
 from clover_msgs.srv import SetMarkers
 
-cli = node.create_client(SetMarkers, &quot;/aruco_detect/set_length_override&quot;)
-cli.wait_for_service(timeout_sec=3.0)
 
-marker = Marker()
-marker.id = 175
-marker.length = 0.12
-req = SetMarkers.Request(markers=[marker])
-future = cli.call_async(req)
-rclpy.spin_until_future_complete(node, future)
-print(future.result().success, future.result().message)</code></pre></div>
+def main() -&gt; None:
+    rclpy.init()
+    node = Node(&quot;aruco_length_override&quot;)
+    try:
+        client = node.create_client(SetMarkers, &quot;/aruco_detect/set_length_override&quot;)
+        if not client.wait_for_service(timeout_sec=3.0):
+            raise TimeoutError(&quot;Сервис детектора ArUco недоступен&quot;)
+
+        future = client.call_async(SetMarkers.Request(markers=[Marker(id=175, length=0.12)]))
+        rclpy.spin_until_future_complete(node, future, timeout_sec=3.0)
+        if not future.done():
+            raise TimeoutError(&quot;Детектор ArUco не ответил&quot;)
+        result = future.result()
+        if not result.success:
+            raise RuntimeError(result.message)
+        print(&quot;Установлен размер метки 175: 0.12 м&quot;)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">
           <a class="pager-link prev" href="camera_setup.html"><small>← Назад</small><strong>Настройка камеры</strong></a>

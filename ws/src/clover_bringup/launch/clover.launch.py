@@ -69,11 +69,16 @@ def _launch_camera(context, *args, **kwargs):
     components = []
 
     camera_enabled = bool(features.get("camera", True))
-    aruco_enabled = bool(features.get("aruco", True))
-    aruco_detect_enabled = aruco_enabled and bool(features.get("aruco_detect", True))
-    aruco_map_enabled = aruco_enabled and bool(features.get("aruco_map", True))
+    aruco_enabled = bool(features.get("aruco", False))
+    aruco_detect_enabled = aruco_enabled and bool(features.get("aruco_detect", False))
+    aruco_map_enabled = aruco_enabled and bool(features.get("aruco_map", False))
     # Prefer aruco_vpe and keep vpe_publisher as a fallback for older configs.
-    vpe_enabled = bool(features.get("aruco_vpe", features.get("vpe_publisher", True)))
+    vpe_enabled = (
+        camera_enabled
+        and aruco_enabled
+        and aruco_map_enabled
+        and bool(features.get("aruco_vpe", features.get("vpe_publisher", False)))
+    )
     optical_flow_enabled = bool(features.get("optical_flow", True))
 
     led_nodes = []
@@ -269,11 +274,12 @@ def _launch_camera(context, *args, **kwargs):
 
     if vpe_enabled:
         vpe = dict(config.get("vpe_publisher", {}) or {})
-        vpe_remappings = [("/vpe_publisher/vpe", "/mavros/vision_pose/pose")]
-        if aruco_map_enabled:
-            vpe_remappings.append(("/vpe_publisher/pose_cov", "/aruco_map/pose"))
-            vpe["frame_id"] = "aruco_map_detected"
-            vpe.setdefault("offset_frame_id", "aruco_map")
+        vpe_remappings = [
+            ("/vpe_publisher/vpe", "/mavros/vision_pose/pose"),
+            ("/vpe_publisher/pose_cov", "/aruco_map/pose"),
+        ]
+        vpe["frame_id"] = "aruco_map_detected"
+        vpe.setdefault("offset_frame_id", "aruco_map")
         components.append(
             ComposableNode(
                 package="clover_core",

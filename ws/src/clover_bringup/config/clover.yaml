@@ -5,10 +5,11 @@
 
 features:
   camera: true           # основная камера (main_camera)
-  aruco: true            # общий рубильник модуля ArUco
-  aruco_detect: true     # распознавание одиночных маркеров (aruco_detect)
-  aruco_map: true        # распознавание карты маркеров (aruco_map)
-  aruco_vpe: true        # позиция карты ArUco поступает в PX4 как VPE; пока VPE активно, Optical Flow уступает ему
+  # Для полётов по карте меток ArUco установите все четыре параметра ниже в true.
+  aruco: false           # общий переключатель ArUco
+  aruco_detect: false    # распознавание одиночных меток
+  aruco_map: false       # локализация по карте меток
+  aruco_vpe: false       # передача позиции и курса по карте в PX4
   optical_flow: true     # навигация по Optical Flow
   rangefinder: true      # лазерный дальномер VL53L1X
   leds: true             # светодиодная лента WS281x

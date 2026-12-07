@@ -6,6 +6,12 @@
   --surface-2: #1a1a1f;
   --surface-hover: #222228;
   --code-bg: #111114;
+  --syntax-comment: #9c9cac;
+  --syntax-string: #addb92;
+  --syntax-keyword: #d7b6ff;
+  --syntax-name: #9acfff;
+  --syntax-number: #ffc184;
+  --syntax-symbol: #f7a7bf;
   --border: #26262c;
   --border-strong: #3a3a44;
   --text: #f1f1f4;
@@ -33,6 +39,12 @@
   --surface-2: #efeff3;
   --surface-hover: #e6e6ec;
   --code-bg: #f4f4f7;
+  --syntax-comment: #58596c;
+  --syntax-string: #306220;
+  --syntax-keyword: #7525a0;
+  --syntax-name: #145493;
+  --syntax-number: #8a4510;
+  --syntax-symbol: #a32c59;
   --border: #e2e2e8;
   --border-strong: #c8c8d4;
   --text: #141418;
@@ -50,6 +62,13 @@
 }
 
 * { box-sizing: border-box; }
+
+.syntax-comment { color: var(--syntax-comment); }
+.syntax-string { color: var(--syntax-string); }
+.syntax-keyword, .syntax-section { color: var(--syntax-keyword); font-weight: 600; }
+.syntax-builtin, .syntax-call, .syntax-command, .syntax-key { color: var(--syntax-name); }
+.syntax-number { color: var(--syntax-number); }
+.syntax-decorator, .syntax-variable, .syntax-flag { color: var(--syntax-symbol); }
 
 html, body {
   margin: 0;

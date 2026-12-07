@@ -315,6 +315,8 @@ class DashboardNode(Node):
             active = {topic["name"] for topic in topics}
             if "/aruco_map/image" not in active:
                 self._map_image = None
+            if "/aruco_map/map" not in active:
+                self._map_markers = None
             stale = [
                 topic
                 for topic, preview in self._previews.items()

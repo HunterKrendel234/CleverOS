@@ -52,6 +52,10 @@
 <h2>1. Включение в <code>~/clover.yaml</code></h2>
 <div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
   camera: true
+  aruco: false
+  aruco_detect: false
+  aruco_map: false
+  aruco_vpe: false
   optical_flow: true
   rangefinder: true
 
@@ -61,7 +65,7 @@ optical_flow:
   roi_rad: 0.8
   calc_flow_gyro: true</code></pre></div>
 
-<p>При запуске <code>optical_flow.disable_on_vpe</code> берётся из <code>features.aruco_vpe</code>. По умолчанию VPE включено, поэтому Optical Flow приостанавливается при свежих сообщениях <code>/mavros/vision_pose/pose</code> и возобновляется, когда они перестают поступать. Для отдельной проверки Optical Flow установите <code>features.aruco_vpe: false</code> и перезапустите <code>clover</code>.</p>
+<p>По умолчанию все четыре переключателя ArUco в <code>~/clover.yaml</code> выключены, чтобы сократить нагрузку на CPU и оставить Optical Flow активным. Если <a href="aruco.html#enable-aruco">включить ArUco и VPE</a>, Optical Flow будет приостанавливаться при свежих сообщениях <code>/mavros/vision_pose/pose</code> и возобновляться, когда они перестанут поступать.</p>
 <p>Топики узла <code>/optical_flow</code>:</p>
 <ul>
   <li><code>/mavros/px4flow/raw/send</code> — поток <code>mavros_msgs/msg/OpticalFlowRad</code>, отправляемый в PX4;</li>
@@ -76,6 +80,7 @@ optical_flow:
 <p>Перед автономными полётами обязательно проверьте удержание позиции в ручном режиме <strong>Position (POSCTL)</strong> над поверхностью с чёткой текстурой (не над однотонным блестящим полом). После этого можно запускать автономный полёт на ROS 2:</p>
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from clover_peripherals.clover_client import CloverClient
 
 
@@ -90,6 +95,8 @@ def main() -&gt; None:
         # Полёт назад на 1 м относительно предыдущей целевой точки
         clover.navigate_wait(x=-1.0, frame_id=&quot;navigate_target&quot;)
         clover.land_wait()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         clover.destroy_node()
         if rclpy.ok():

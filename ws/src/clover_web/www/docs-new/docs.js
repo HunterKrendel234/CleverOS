@@ -37,7 +37,90 @@
   if (menuBtn) menuBtn.addEventListener("click", () => toggleMenu());
   if (backdrop) backdrop.addEventListener("click", () => toggleMenu(false));
 
-  // Copy buttons for every code block
+  function tokenPattern(rules, flags = "gm") {
+    return new RegExp(
+      Object.entries(rules).map(([kind, pattern]) => "(?<" + kind + ">" + pattern.source + ")").join("|"),
+      flags,
+    );
+  }
+
+  const configTokens = tokenPattern({
+    comment: /[#;].*/,
+    section: /^[ \t]*\[[^\]\r\n]+\]/,
+    key: /\b[\w.-]+(?=[ \t]*(?::(?!\/)|=))/,
+    string: /"(?:\\.|[^"\\\r\n])*"|'(?:''|[^'\r\n])*'/,
+    keyword: /\b(?:true|false|null|yes|no|on|off)\b/,
+    number: /[+-]?\b(?:0x[\da-f]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b/,
+  }, "gim");
+  const shellVariable = /\$(?:\{[^}\r\n]+\}|[A-Za-z_]\w*|[0-9?#!$@*-])/;
+  const shellExpansion = new RegExp("\\\\.|(" + shellVariable.source + ")", "g");
+  const syntax = {
+    python: tokenPattern({
+      comment: /#.*/,
+      string: /(?:\b(?:[bBfF][rR]|[rR][bBfF]|[bBrRfFuU]))?(?:"""(?:\\[\s\S]|(?!""")[^\\])*"""|'''(?:\\[\s\S]|(?!''')[^\\])*'''|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*')/,
+      decorator: /^[ \t]*@[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/,
+      keyword: /\b(?:def|class|import|from|as|return|if|elif|else|for|while|try|except|finally|with|pass|break|continue|True|False|None|and|or|not|in|is|lambda|yield|raise|async|await|assert|del|global|nonlocal)\b/,
+      number: /(?<!\w)(?:0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)[jJ]?(?!\w)/,
+      builtin: /(?<!\.)\b(?:abs|all|any|bool|dict|enumerate|float|int|len|list|max|min|object|open|print|range|round|set|str|sum|super|tuple|type|zip|Exception|KeyboardInterrupt|RuntimeError|TimeoutError|ValueError|__name__)\b/,
+      call: /\b[A-Za-z_]\w*(?=[ \t]*\()/,
+    }),
+    bash: tokenPattern({
+      escape: /\\./,
+      comment: /(?<![^\s;|&(])#.*/,
+      string: /"(?:\\[\s\S]|[^"\\])*"|'[^']*'/,
+      variable: shellVariable,
+      flag: /(?<![\w-])--?[A-Za-z][\w-]*/,
+      keyword: /\b(?:if|then|else|elif|fi|for|in|do|done|while|case|esac|function|export|source|exec)\b/,
+      command: /(?<![\w/-])(?:sudo|ros2|rosrun|rostopic|rosservice|rosnode|systemctl|journalctl|python3?|bash|cd|ls|cat|nano|echo|chmod|sha256sum|shasum|ssh|passwd|apt(?:-get)?|colcon|genmap|i2cdetect|rpicam-hello|clover-(?:led|telemetry|land|show)|rviz2|rqt)(?![\w/-])/,
+    }),
+    yaml: configTokens,
+    ini: configTokens,
+    text: /(?<comment>#.*)|(?<number>[+-]?\b\d+(?:\.\d+)?\b)/g,
+  };
+
+  function appendToken(fragment, kind, value) {
+    const span = document.createElement("span");
+    span.className = "syntax-" + kind;
+    span.textContent = value;
+    fragment.append(span);
+  }
+
+  function highlight(codeEl, language) {
+    if (!Object.hasOwn(syntax, language)) return;
+    const source = codeEl.textContent;
+    const fragment = document.createDocumentFragment();
+    let offset = 0;
+    for (const match of source.matchAll(syntax[language])) {
+      fragment.append(document.createTextNode(source.slice(offset, match.index)));
+      const kind = Object.keys(match.groups).find((key) => match.groups[key] !== undefined);
+      const value = match[0];
+      if (kind === "escape") {
+        fragment.append(document.createTextNode(value));
+      } else if (language === "bash" && kind === "string" && value.startsWith('"')) {
+        let start = 0;
+        // Consume escaped characters before looking for expansion inside double quotes.
+        for (const part of value.matchAll(shellExpansion)) {
+          if (!part[1]) continue;
+          appendToken(fragment, "string", value.slice(start, part.index));
+          appendToken(fragment, "variable", part[0]);
+          start = part.index + part[0].length;
+        }
+        appendToken(fragment, "string", value.slice(start));
+      } else {
+        appendToken(fragment, kind, value);
+      }
+      offset = match.index + value.length;
+    }
+    fragment.append(document.createTextNode(source.slice(offset)));
+    codeEl.replaceChildren(fragment);
+  }
+
+  document.querySelectorAll(".code-block pre code").forEach((codeEl) => {
+    const label = codeEl.closest(".code-block")?.querySelector(".code-head span");
+    if (label) highlight(codeEl, label.textContent.trim().toLowerCase());
+  });
+
+  // Copy the original text, including whitespace and decoded entities.
   document.querySelectorAll(".code-copy").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const codeEl = btn.closest(".code-block")?.querySelector("pre code");

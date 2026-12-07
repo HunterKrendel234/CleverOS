@@ -48,11 +48,13 @@
         <p class="docs-lead">Руководство по настройке и программированию Clover 4 на Ubuntu Server 24.04 LTS, ROS 2 Jazzy и Python 3.12.</p>
         
 <p><strong>Простыми словами.</strong> Включите дрон, подключитесь к его Wi-Fi и откройте панель в браузере. В панели видно, что показывает камера, подключён ли полётный контроллер PX4 и откуда дрон получает координаты.</p>
+<p>ArUco по умолчанию отключён в <code>~/clover.yaml</code>. Это экономит ресурсы Raspberry Pi и оставляет Optical Flow активным. Для полёта по меткам <a href="aruco.html#enable-aruco">включите четыре параметра ArUco</a> и перезапустите <code>clover</code>.</p>
+
 <h2>С чего начать</h2>
 <ol>
   <li><a href="image.html">Запишите образ на microSD</a> и <a href="wifi.html">подключитесь к дрону по Wi-Fi</a>.</li>
   <li><a href="config.html#selfcheck">Проверьте датчики в панели и через selfcheck</a>.</li>
-  <li><a href="aruco.html#first-hover">Проверьте ручное висение в Position (POSCTL) над картой ArUco</a>.</li>
+  <li>Проверьте ручное висение в Position (POSCTL) с <a href="optical_flow.html">Optical Flow</a> или <a href="aruco.html#first-hover">после настройки карты ArUco</a>.</li>
   <li><a href="programming.html#first-flight">Запустите первый сценарий взлёта и посадки на Python</a>.</li>
 </ol>
 

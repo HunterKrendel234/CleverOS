@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Take off and fly between coordinates in the aruco_map frame."""
+"""Fly in aruco_map after enabling ArUco and verifying the map position."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import time
 
 from clover_peripherals.clover_client import CloverClient
 import rclpy
+from rclpy.executors import ExternalShutdownException
 
 
 def main() -> None:
@@ -23,9 +24,12 @@ def main() -> None:
         time.sleep(1.0)
         print("Landing...")
         clover.land_wait()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         clover.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ CloverOS — образ для Clover 4 на Ubuntu Server 24.04 LTS и ROS 2 Ja
 - Для первого полётного сценария используйте `CloverClient`. Для собственных узлов доступен нативный `rclpy`, а слой совместимости позволяет запускать поддерживаемые скрипты Clover v0.25 на `rospy` и `clover.srv`.
 - Настройка под Raspberry Pi 4B с 2 GB RAM: CycloneDDS, zram с zstd и облегчённые сервисы.
 - Камера CSI снимает в 800×600 (4:3) с калибровкой `fisheye_cam_800x600.yaml`. Поток `/main_camera/image_raw` (320×240, 30 кадров/с) используется для компьютерного зрения, ArUco и Optical Flow. Поток `/main_camera/image_raw_throttled` (800×600, 5 кадров/с) подходит для распознавания QR-кодов, а его JPEG-вариант `/main_camera/image_raw_throttled/compressed` — для HD в панели и просмотра с ПК.
-- По умолчанию `features.aruco_vpe: true` в `~/clover.yaml` передаёт оценку положения и курса по карте ArUco в PX4. Optical Flow временно уступает VPE, пока поступают свежие сообщения.
+- ArUco по умолчанию отключён в `~/clover.yaml`. Это снижает нагрузку на Raspberry Pi и позволяет использовать Optical Flow без переключения на оценку позиции по меткам (VPE).
 - Локальная офлайн-панель с 3D-визуализацией (включая карту ArUco на полу), картой маркеров с осями X/Y/Z, вкладкой «Калибровка», журналами, веб-терминалом и офлайн-документацией GitBook.
 - Настройки модулей собраны в `~/clover.yaml`, карты доступны в `~/maps`, примеры программ — в `~/examples`.
 - Wi-Fi настраивается через один файл `clover-wifi.ini`; без учётных данных включается точка доступа.
@@ -57,6 +57,22 @@ passwd
 
 ## Первое висение над метками ArUco
 
+Для полёта по меткам в существующей секции `features:` файла `~/clover.yaml` установите следующие значения.
+
+```yaml
+features:
+  aruco: true
+  aruco_detect: true
+  aruco_map: true
+  aruco_vpe: true
+```
+
+Сохраните файл и перезапустите стек.
+
+```bash
+sudo systemctl restart clover
+```
+
 1. Разложите на ровном полу метки, которые соответствуют файлу карты в `~/maps/`. Проверьте освещение, резкость и распознавание в потоке `aruco detect debug`.
 2. В QGroundControl включите в `EKF2_EV_CTRL` флаги **Horizontal position** и **Yaw** (биты 0 и 3, значение `9`, если включены только они). Для PX4 со старым `EKF2_AID_MASK` включите флаги **vision position** и **vision yaw** (биты 3 и 4). Проверьте, что PX4 получает стабильную локальную позицию и высоту.
 3. На свободной площадке над метками включите с пульта режим **Position** (`POSCTL`), взлетите вручную на небольшую высоту и проверьте, что дрон держит место при отпущенных стиках горизонтального движения. Если он дрейфует или теряет метки, посадите его и проверьте настройки перед автономным полётом.
@@ -68,16 +84,28 @@ passwd
 После успешного висения в Position освободите пространство вокруг дрона и держите пульт под рукой. Сохраните пример как `flight.py` и запустите в терминале дрона командой `python3 flight.py`. Дрон поднимется примерно на метр и сядет.
 
 ```python
+#!/usr/bin/env python3
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from clover_peripherals.clover_client import CloverClient
-rclpy.init()
-clover = CloverClient("first_flight")
-try:
-    clover.navigate_wait(z=1.0, frame_id="body", auto_arm=True)
-    clover.land_wait()
-finally:
-    clover.destroy_node()
-    rclpy.try_shutdown()
+
+
+def main() -> None:
+    rclpy.init()
+    clover = CloverClient("first_flight")
+    try:
+        clover.navigate_wait(z=1.0, frame_id="body", auto_arm=True)
+        clover.land_wait()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        clover.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
 ```
 
 `navigate_wait` ждёт достижения цели, а `land_wait` — разоружения после посадки. `get_telemetry` читает режим, позицию и батарею, `set_effect` меняет цвет и эффект ленты. Остальные примеры есть в [руководстве по Python](ws/src/clover_web/www/docs-new/programming.html) и на дроне в `~/examples/`.

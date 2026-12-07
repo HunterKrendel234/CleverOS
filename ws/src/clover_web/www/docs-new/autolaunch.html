@@ -55,7 +55,7 @@
   <table>
     <thead><tr><th>Служба</th><th>Назначение</th></tr></thead>
     <tbody>
-      <tr><td><code>clover.service</code></td><td>Основной ROS 2 launch (MAVROS 2, камера, ArUco, Optical Flow, дальномер, <code>simple_offboard</code>)</td></tr>
+      <tr><td><code>clover.service</code></td><td>Основной ROS 2 launch (MAVROS 2, камера, Optical Flow, ArUco при включении, дальномер, <code>simple_offboard</code>)</td></tr>
       <tr><td><code>clover-led.service</code></td><td>Драйвер светодиодной ленты WS281x (<code>led_node</code>)</td></tr>
       <tr><td><code>clover-autocalib.service</code></td><td><a href="config.html#autocalib">Автокалибровка гироскопа и уровня горизонта PX4</a> на земле с проверкой VL53L1X</td></tr>
       <tr><td><code>clover-web-backend.service</code></td><td>Бэкенд телеметрии и API веб-панели</td></tr>
@@ -74,6 +74,8 @@ journalctl -u clover -f
 
 # Остановка и ручной запуск в текущей консоли для отладки
 sudo systemctl stop clover
+source /opt/ros/jazzy/setup.bash
+source ~/clover_ws/install/setup.bash
 ros2 launch clover_bringup clover.launch.py led_mode:=external
 
 # Отключить автозапуск при загрузке (если требуется)
@@ -116,16 +118,21 @@ WantedBy=multi-user.target</code></pre></div>
 sudo systemctl enable --now my-mission.service
 journalctl -u my-mission.service -f</code></pre></div>
 
-<h2>3. Добавление своего узла в <code>clover.launch.py</code></h2>
-<p>Если вы оформили свой код как ROS 2 пакет в <code>~/clover_ws/src/</code> и собрали его через <code>colcon build</code>, вы также можете добавить запуск узла напрямую в <code>~/clover_ws/src/clover_bringup/launch/clover.launch.py</code>:</p>
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>actions.append(
-    Node(
-        package=&quot;my_package&quot;,
-        executable=&quot;my_node&quot;,
-        name=&quot;my_node&quot;,
-        output=&quot;screen&quot;,
-    )
-)</code></pre></div>
+<h2>3. Свой launch-файл для узла</h2>
+<p>Если вы оформили свой код как ROS 2 пакет в <code>~/clover_ws/src/</code> и собрали его через <code>colcon build</code>, вы также можете создать стандартный launch-файл для своего узла. Сохраните пример как <code>my_node.launch.py</code>, установите его в каталог <code>share/my_package/launch/</code> при сборке пакета и запустите <code>ros2 launch my_package my_node.launch.py</code>.</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from launch import LaunchDescription
+from launch_ros.actions import Node
+
+
+def generate_launch_description() -&gt; LaunchDescription:
+    return LaunchDescription([
+        Node(
+            package=&quot;my_package&quot;,
+            executable=&quot;my_node&quot;,
+            name=&quot;my_node&quot;,
+            output=&quot;screen&quot;,
+        ),
+    ])</code></pre></div>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">
           <a class="pager-link prev" href="rviz.html"><small>← Назад</small><strong>Визуализация: панель, RViz2 и rqt</strong></a>

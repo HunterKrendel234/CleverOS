@@ -6,6 +6,7 @@ import asyncio
 from concurrent.futures import Future
 import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -193,6 +194,18 @@ class MapTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_map_info({"aruco_map": {"map_file": "../secret.txt"}}, Path("."))
 
+    def test_graph_refresh_drops_markers_when_publisher_disappears(self) -> None:
+        node = SimpleNamespace(
+            _lock=threading.Lock(),
+            _previews={},
+            _map_markers=parse_map_text("1 0.3 0 0"),
+            _map_image=None,
+            get_topic_names_and_types=lambda: [("/aruco_map/map", ["clover_msgs/msg/MarkerArray"])],
+            get_publishers_info_by_topic=lambda _topic: [],
+        )
+        DashboardNode._refresh_topics(node)
+        self.assertIsNone(DashboardNode.map_markers(node))
+
 
 class CriticalAlertTests(unittest.TestCase):
     def test_statustext_error_severity_and_keywords(self) -> None:
@@ -333,10 +346,11 @@ class TransformTests(unittest.TestCase):
 class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.node = _FakeDashboardNode()
+        self.node.topics = [{"name": "/aruco_map/map", "type": "clover_msgs/msg/MarkerArray"}]
         app = create_app(
             self.node,
-            {},
-            {"enabled": False, "filename": "", "markers": []},
+            {"features": {"aruco": True, "aruco_map": True}},
+            {"enabled": True, "filename": "", "markers": []},
             cpu_metrics=_FakeReader({"temperature_c": 50.0, "load_pct": 10.0}),
             wifi_reader=_FakeReader({"mode": "ap", "clients": []}),
         )
@@ -453,14 +467,73 @@ class _FakeReader:
         return self.value
 
 
+class MapReloadTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.map_path = directory / "map.txt"
+        self.map_path.write_text("1 0.3 0 0\n", encoding="utf-8")
+        self.config_path = directory / "clover.yaml"
+        self.config_path.write_text("features: {aruco: true, aruco_map: true}\n", encoding="utf-8")
+        config = {"features": {"aruco": True, "aruco_map": True}}
+        self.node = _FakeDashboardNode()
+        self.node.topics = [{"name": "/aruco_map/map", "type": "clover_msgs/msg/MarkerArray"}]
+        app = create_app(
+            self.node, config, load_map_info(config, directory),
+            config_path=self.config_path, maps_dir=directory,
+            cpu_metrics=_FakeReader({}), wifi_reader=_FakeReader({}),
+        )
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+    async def test_config_reload_disables_map_with_cached_ros_markers(self) -> None:
+        self.node.markers = parse_map_text("7 0.3 0 0")
+        self.node.map_image_revision = "1-0"
+        async with self.client.ws_connect("/api/ws/status") as socket:
+            status = await socket.receive_json(timeout=3.0)
+            self.assertTrue(status["aruco_map"]["enabled"])
+            self.assertEqual(status["aruco_map"]["marker_count"], 1)
+            self.assertEqual(status["aruco_map"]["image_revision"], "1-0")
+            self.config_path.write_text("features: {aruco: true, aruco_map: false}\n", encoding="utf-8")
+            status = await socket.receive_json(timeout=3.0)
+            self.assertFalse(status["aruco_map"]["enabled"])
+            self.assertFalse(status["features"]["aruco_map"])
+            self.assertIsNone(status["aruco_map"]["image_revision"])
+        response = await self.client.get("/api/aruco_map.json")
+        map_info = await response.json()
+        self.assertFalse(map_info["enabled"])
+        self.assertEqual(map_info["markers"], [])
+
+    async def test_file_reload_and_loss_of_map_publisher(self) -> None:
+        first_status = await (await self.client.get("/api/status")).json()
+        self.map_path.write_text("2 0.35 2 0\n", encoding="utf-8")
+        new_status = await (await self.client.get("/api/status")).json()
+        self.assertNotEqual(first_status["aruco_map"]["marker_revision"], new_status["aruco_map"]["marker_revision"])
+        map_info = await (await self.client.get("/api/aruco_map.json")).json()
+        self.assertEqual([marker["id"] for marker in map_info["markers"]], [2])
+
+        self.node.markers = parse_map_text("7 0.3 0 0")
+        self.node.topics = []
+        status = await (await self.client.get("/api/status")).json()
+        self.assertFalse(status["aruco_map"]["enabled"])
+        self.assertFalse(status["features"]["aruco_map"])
+        map_info = await (await self.client.get("/api/aruco_map.json")).json()
+        self.assertFalse(map_info["enabled"])
+        self.assertEqual(map_info["markers"], [])
+
+
 class _FakeDashboardNode:
     def __init__(self) -> None:
         self.trigger_called = False
         self.pause_value: bool | None = None
+        self.topics: list[dict[str, str]] = []
+        self.markers = None
+        self.map_image_revision = None
 
     def snapshot(self, *, include_topics: bool = True) -> dict:
         return {
             "timestamp": 1.0,
+            "map_image_revision": self.map_image_revision,
             "fcu": {"connected": True, "armed": False},
             "battery": {"available": False},
             "rangefinder": {"enabled": False, "valid": False, "range_m": None},
@@ -474,10 +547,13 @@ class _FakeDashboardNode:
                 "last_result": "",
                 "last_completed_ts": None,
             },
-            "topics": [],
+            "topics": self.topics if include_topics else [],
             "persistent_errors": [],
             "transient_errors": [],
         }
+
+    def map_markers(self):
+        return self.markers
 
     def calibration_trigger_future(self):
         self.trigger_called = True

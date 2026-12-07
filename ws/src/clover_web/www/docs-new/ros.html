@@ -68,14 +68,14 @@ ros2 topic list -t
 ros2 topic info /main_camera/image_raw -v        # показать типы и QoS
 ros2 topic hz /main_camera/image_raw             # частота публикации
 ros2 topic echo /rangefinder/range --qos-reliability best_effort
-ros2 topic echo /led/state --qos-durability transient_local --once
+ros2 topic echo /led/state --qos-durability transient_local --qos-reliability reliable --once
 
 # Сервисы
 ros2 service list -t
 ros2 service type /get_telemetry
 ros2 service call /get_telemetry clover_msgs/srv/GetTelemetry &quot;{frame_id: &#x27;map&#x27;}&quot;
 
-# Параметры узлов
+# Параметры узлов (сначала включите ArUco для этих команд)
 ros2 param list /aruco_detect
 ros2 param get /aruco_detect length
 ros2 param set /aruco_detect enabled false
@@ -85,8 +85,8 @@ ros2 interface show clover_msgs/srv/Navigate
 ros2 interface show clover_msgs/msg/MarkerArray
 
 # Запись и воспроизведение логов (rosbag2)
-ros2 bag record /mavros/local_position/pose /rangefinder/range /aruco_detect/markers
-ros2 bag play rosbag2_*</code></pre></div>
+ros2 bag record -o flight_bag /mavros/local_position/pose /rangefinder/range
+ros2 bag play flight_bag</code></pre></div>
 
 <h2>3. Сборка собственного пакета в <code>~/clover_ws</code></h2>
 <p>Если вы модифицируете исходники C++/Python в <code>~/clover_ws/src/</code> или добавляете свой пакет ROS 2, пересоберите только нужный пакет через <code>colcon</code>:</p>

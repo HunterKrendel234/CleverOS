@@ -53,10 +53,10 @@
 <p>В начале файла перечислены модули. Значение <code>true</code> включает модуль, <code>false</code> его выключает.</p>
 <div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
   camera: true           # основная CSI-камера
-  aruco: true            # общий рубильник ArUco
-  aruco_detect: true     # распознавание одиночных маркеров
-  aruco_map: true        # распознавание карты маркеров
-  aruco_vpe: true        # позиция по карте ArUco для PX4 (VPE)
+  aruco: false            # общий рубильник ArUco
+  aruco_detect: false     # распознавание одиночных маркеров
+  aruco_map: false        # распознавание карты маркеров
+  aruco_vpe: false        # позиция по карте ArUco для PX4 (VPE)
   optical_flow: true     # навигация по Optical Flow
   rangefinder: true      # лазерный дальномер VL53L1X
   leds: true             # светодиодная лента WS281x
@@ -76,6 +76,13 @@ aruco:
   <br><code>sudo systemctl restart clover</code>
 </div>
 
+<p>Четыре параметра ArUco по умолчанию выключены. Это снижает нагрузку на CPU и сохраняет непрерывную работу Optical Flow. Для полёта по карте измените эти строки в существующей секции <code>features:</code>.</p>
+<div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
+  aruco: true
+  aruco_detect: true
+  aruco_map: true
+  aruco_vpe: true</code></pre></div>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo systemctl restart clover</code></pre></div>
 <p>При <code>aruco_vpe: true</code> данные карты поступают в PX4, а Optical Flow автоматически приостанавливается на время поступления VPE. Для удержания позиции включите <a href="aruco.html#first-hover">слияние данных зрения в PX4</a>.</p>
 
 <h2 id="selfcheck">2. Самодиагностика (<code>selfcheck</code>) и быстрые утилиты</h2>

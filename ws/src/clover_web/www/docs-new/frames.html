@@ -75,11 +75,12 @@
 
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
 import time
+
 import rclpy
-from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
-from geometry_msgs.msg import Point, PointStamped, PoseStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 import tf2_ros
 import tf2_geometry_msgs
 
@@ -87,40 +88,37 @@ import tf2_geometry_msgs
 class FrameHelper(Node):
     def __init__(self) -&gt; None:
         super().__init__(&quot;frame_helper&quot;)
-        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_buffer = tf2_ros.Buffer(node=self)
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
-    def transform_pose(self, pose: PoseStamped, target_frame: str, timeout_sec: float = 0.5) -&gt; PoseStamped:
-        # Time() (ноль) запрашивает самую свежую доступную трансформацию
-        transform = self.tf_buffer.lookup_transform(
-            target_frame,
-            pose.header.frame_id,
-            Time(),
-            timeout=Duration(seconds=timeout_sec),
-        )
+    def latest_transform(self, target: str, source: str) -&gt; TransformStamped:
+        deadline = time.monotonic() + 3.0
+        while rclpy.ok():
+            try:
+                # Time() (ноль) запрашивает самую свежую трансформацию.
+                return self.tf_buffer.lookup_transform(target, source, Time())
+            except tf2_ros.TransformException:
+                remaining = deadline - time.monotonic()
+                if remaining &lt;= 0.0:
+                    raise
+                rclpy.spin_once(self, timeout_sec=min(0.05, remaining))
+        raise ExternalShutdownException()
+
+    def transform_pose(self, pose: PoseStamped, target_frame: str) -&gt; PoseStamped:
+        transform = self.latest_transform(target_frame, pose.header.frame_id)
         return tf2_geometry_msgs.do_transform_pose_stamped(pose, transform)
 
     def get_frame_position(self, target_frame: str, source_frame: str) -&gt; tuple[float, float, float]:
-        transform = self.tf_buffer.lookup_transform(
-            target_frame, source_frame, Time(), timeout=Duration(seconds=0.2)
-        )
-        origin = PointStamped(point=Point(x=0.0, y=0.0, z=0.0))
-        transformed = tf2_geometry_msgs.do_transform_point(origin, transform)
-        return transformed.point.x, transformed.point.y, transformed.point.z
+        position = self.latest_transform(target_frame, source_frame).transform.translation
+        return position.x, position.y, position.z
 
 
 def main() -&gt; None:
     rclpy.init()
     node = FrameHelper()
     try:
-        # Прогреваем TF-буфер 0.5 с
-        deadline = time.monotonic() + 0.5
-        while time.monotonic() &lt; deadline:
-            rclpy.spin_once(node, timeout_sec=0.05)
-
         pose = PoseStamped()
         pose.header.frame_id = &quot;map&quot;
-        pose.header.stamp = node.get_clock().now().to_msg()
         pose.pose.position.x = 1.0
         pose.pose.position.y = 2.0
         pose.pose.position.z = 3.0
@@ -128,6 +126,10 @@ def main() -&gt; None:
 
         in_base = node.transform_pose(pose, &quot;base_link&quot;)
         print(&quot;Позиция в base_link:&quot;, in_base.pose.position)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    except tf2_ros.TransformException as exc:
+        print(f&quot;Трансформация недоступна: {exc}&quot;)
     finally:
         node.destroy_node()
         if rclpy.ok():
@@ -140,10 +142,11 @@ if __name__ == &quot;__main__&quot;:
 <h2>3. Диагностика дерева TF из терминала</h2>
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Вывод живой трансформации между двумя фреймами
 ros2 run tf2_ros tf2_echo map base_link
+# После включения ArUco и получения положения по меткам:
 ros2 run tf2_ros tf2_echo aruco_map body
 
 # Проверить наличие топиков /tf и /tf_static
-ros2 topic echo /tf_static --once</code></pre></div>
+ros2 topic echo /tf_static --qos-durability transient_local --once</code></pre></div>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">
           <a class="pager-link prev" href="optical_flow.html"><small>← Назад</small><strong>Навигация по Optical Flow</strong></a>

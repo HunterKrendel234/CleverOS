@@ -7,6 +7,7 @@ import time
 
 from clover_peripherals.clover_client import CloverClient
 import rclpy
+from rclpy.executors import ExternalShutdownException
 
 
 def main() -> None:
@@ -20,11 +21,12 @@ def main() -> None:
                 f"xyz=({t.x:.2f}, {t.y:.2f}, {t.z:.2f}) V={t.voltage:.2f}"
             )
             time.sleep(0.5)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         clover.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

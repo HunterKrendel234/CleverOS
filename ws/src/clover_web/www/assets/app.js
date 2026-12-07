@@ -26,7 +26,11 @@
     calibrationThree: null,
     mapMarkers: [],
     mapBounds: null,
+    mapStatusSignature: null,
+    mapRequest: null,
+    mapGeometrySignature: null,
     mapTextureRevision: null,
+    mapTextureRequest: null,
     logs: { socket: null, paused: false, records: [], reconnectTimer: null },
   };
 
@@ -183,6 +187,7 @@
     const fallback = byId("map-disabled");
     const openLink = byId("map-open");
     if (!revision) {
+      clearFloorMapTexture();
       image.removeAttribute("src");
       fallback.classList.add("visible");
       if (openLink) openLink.href = mapUrl;
@@ -190,9 +195,6 @@
     }
     const url = mapUrl + "?v=" + encodeURIComponent(revision);
     if (openLink) openLink.href = url;
-    if (state.three && state.mapBounds && state.mapTextureRevision !== revision) {
-      loadFloorMapTexture(revision);
-    }
     if (image.getAttribute("src") === url) return;
     image.onload = () => { fallback.classList.remove("visible"); };
     image.onerror = () => { fallback.classList.add("visible"); };
@@ -220,8 +222,20 @@
     byId("map-enabled-badge").textContent = map.enabled ? "ВКЛ" : "ВЫКЛ";
     byId("map-enabled-badge").classList.toggle("on", Boolean(map.enabled));
     byId("map-title").textContent = map.filename || "Карта меток";
-    if (map.enabled) {
-      refreshMap(map.image_revision);
+    refreshMap(map.enabled ? map.image_revision : null);
+    const signature = JSON.stringify([
+      Boolean(map.enabled), map.filename, map.marker_count, map.image_revision, map.marker_revision,
+    ]);
+    if (signature !== state.mapStatusSignature) {
+      state.mapStatusSignature = signature;
+      state.mapRequest = null;
+      if (map.enabled && state.three) {
+        fetchMap3d();
+      } else {
+        renderMap3d({ enabled: false, markers: [] });
+      }
+    } else if (map.enabled) {
+      loadFloorMapTexture(map.image_revision);
     }
     const markerSize = Number(map.marker_size_m || 0);
     const metaText = map.enabled
@@ -255,11 +269,13 @@
     const checks = {
       "/optical_flow/debug": features.optical_flow !== false,
       "/aruco_detect/debug": features.aruco_detect !== false,
+      "/aruco_map/image": features.aruco_map !== false,
     };
     for (const [topic, enabled] of Object.entries(checks)) {
       document.querySelectorAll(`.stream-tab[data-topic="${topic}"]`).forEach((tab) => {
         tab.disabled = !enabled;
-        tab.title = enabled ? "" : "Модуль отключён в ~/clover.yaml";
+        const unavailable = topic === "/aruco_map/image" ? "Карта ArUco недоступна" : "Модуль отключён в ~/clover.yaml";
+        tab.title = enabled ? "" : unavailable;
         if (!enabled && tab.classList.contains("active")) {
           const groupEl = tab.closest("[data-stream-group]");
           const fallbackTab = groupEl?.querySelector(".stream-tab:not(:disabled)");
@@ -799,23 +815,38 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     };
   }
 
-  function loadFloorMapTexture(revision = null) {
-    if (!state.three || !state.mapBounds) return;
+  function clearFloorMapTexture() {
+    state.mapTextureRevision = null;
+    state.mapTextureRequest = null;
+    const group = state.three?.floorMapGroup;
+    if (!group) return;
+    while (group.children.length) {
+      const child = group.children[0];
+      group.remove(child);
+      child.geometry.dispose();
+      child.material.map.dispose();
+      child.material.dispose();
+    }
+  }
+
+  function loadFloorMapTexture(revision) {
+    if (!revision || !state.three || !state.mapBounds || state.mapTextureRevision === revision ||
+        state.mapTextureRequest?.revision === revision) return;
     const { floorMapGroup, renderer } = state.three;
-    const rev = revision || state.status?.aruco_map?.image_revision || "initial";
-    const url = `${mapUrl}?v=${encodeURIComponent(rev)}`;
+    const request = { revision };
+    state.mapTextureRequest = request;
+    const url = `${mapUrl}?v=${encodeURIComponent(revision)}`;
     const loader = new THREE.TextureLoader();
     loader.load(
       url,
       (texture) => {
+        if (state.mapTextureRequest !== request || state.status?.aruco_map?.image_revision !== revision) {
+          texture.dispose();
+          return;
+        }
         texture.encoding = THREE.sRGBEncoding;
         texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-        while (floorMapGroup.children.length) {
-          const old = floorMapGroup.children.pop();
-          old.geometry?.dispose();
-          old.material?.map?.dispose();
-          old.material?.dispose();
-        }
+        clearFloorMapTexture();
         const { center_x, center_y, world_size } = state.mapBounds;
         const material = new THREE.MeshBasicMaterial({
           map: texture,
@@ -830,10 +861,12 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
         plane.position.set(center_x, center_y, -0.004);
         plane.renderOrder = 1;
         floorMapGroup.add(plane);
-        state.mapTextureRevision = rev;
+        state.mapTextureRevision = revision;
       },
       undefined,
-      () => { /* floor texture stays hidden if /api/aruco_map.png is not yet published */ },
+      () => {
+        if (state.mapTextureRequest === request) state.mapTextureRequest = null;
+      },
     );
   }
 
@@ -925,9 +958,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       floorMapGroup,
     };
 
-    fetch("/api/aruco_map.json").then((response) => response.json()).then(renderMap3d).catch(() => {
-      byId("scene-message").textContent = "Карта меток пока недоступна";
-    });
     window.addEventListener("resize", () => {
       resizeScene();
       resizeCalibrationScene();
@@ -1013,11 +1043,40 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     renderer.setSize(box.width, box.height, false);
   }
 
+  async function fetchMap3d() {
+    const request = Symbol();
+    state.mapRequest = request;
+    try {
+      const response = await fetch("/api/aruco_map.json", { cache: "no-store" });
+      if (!response.ok) throw new Error(`ArUco map HTTP ${response.status}`);
+      const map = await response.json();
+      if (state.mapRequest === request) renderMap3d(map);
+    } catch (_error) {
+      if (state.mapRequest !== request) return;
+      state.mapStatusSignature = null;
+      byId("scene-message").textContent = "Карта меток пока недоступна";
+      byId("scene-message").classList.remove("hidden");
+    }
+  }
+
   function renderMap3d(map) {
+    const markers = map.enabled ? (map.markers || []) : [];
+    const signature = JSON.stringify([map.enabled, map.filename, markers]);
+    const revision = state.status?.aruco_map?.image_revision;
+    if (!map.enabled || !markers.length) clearFloorMapTexture();
     if (!state.three) return;
+    if (state.mapGeometrySignature === signature) {
+      loadFloorMapTexture(revision);
+      if (map.enabled) byId("scene-message").classList.add("hidden");
+      return;
+    }
+    state.mapGeometrySignature = signature;
+    const firstBounds = state.mapBounds === null;
+    clearFloorMapTexture();
     const { markerGroup, controls, camera } = state.three;
     while (markerGroup.children.length) {
-      const child = markerGroup.children.pop();
+      const child = markerGroup.children[0];
+      markerGroup.remove(child);
       child.traverse?.((node) => {
         node.geometry?.dispose();
         if (Array.isArray(node.material)) node.material.forEach((m) => m.dispose());
@@ -1027,10 +1086,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
         }
       });
     }
-    state.mapMarkers = map.enabled ? (map.markers || []) : [];
-    state.mapBounds = map.enabled && state.mapMarkers.length
-      ? (map.image_bounds || computeFallbackBounds(state.mapMarkers))
-      : null;
+    state.mapMarkers = markers;
+    state.mapBounds = markers.length ? (map.image_bounds || computeFallbackBounds(markers)) : null;
 
     if (!map.enabled) {
       byId("scene-message").textContent = "Карта ArUco отключена";
@@ -1055,14 +1112,14 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       markerGroup.add(group);
     }
 
-    if (state.mapBounds) {
+    if (state.mapBounds && firstBounds) {
       const { center_x, center_y, world_size } = state.mapBounds;
       controls.target.set(center_x, center_y, 0.2);
       const dist = Math.max(2.6, world_size * 1.45);
       camera.position.set(center_x + dist * 0.75, center_y - dist * 0.95, dist * 0.85);
       controls.update();
-      loadFloorMapTexture(state.status?.aruco_map?.image_revision);
     }
+    loadFloorMapTexture(revision);
 
     byId("scene-message").classList.add("hidden");
   }

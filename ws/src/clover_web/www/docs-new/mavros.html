@@ -95,11 +95,11 @@
   <li><code>/mavros/setpoint_attitude/attitude</code> (<code>PoseStamped</code>) и <code>/mavros/setpoint_attitude/thrust</code> (<code>mavros_msgs/msg/Thrust</code>) — ориентация и газ.</li>
   <li><code>/mavros/setpoint_raw/local</code> (<code>PositionTarget</code>) — пакет <code>SET_POSITION_TARGET_LOCAL_NED</code> с битовой маской <code>type_mask</code>.</li>
   <li><code>/mavros/setpoint_raw/attitude</code> (<code>AttitudeTarget</code>) — пакет <code>SET_ATTITUDE_TARGET</code> (углы/угловые скорости + тяга).</li>
-  <li><code>/mavros/vision_pose/pose</code> (<code>PoseStamped</code>) — внешняя оценка позиции и курса (VPE) по карте ArUco. Публикация включена по умолчанию. Слияние данных задаётся <a href="aruco.html#first-hover">параметрами EKF2 в PX4</a>.</li>
+  <li><code>/mavros/vision_pose/pose</code> (<code>PoseStamped</code>) — внешняя оценка позиции и курса (VPE) по карте ArUco. Публикация начинается после <a href="aruco.html#enable-aruco">включения ArUco и VPE</a>. Слияние данных задаётся <a href="aruco.html#first-hover">параметрами EKF2 в PX4</a>.</li>
   <li><code>/mavros/px4flow/raw/send</code> (<code>OpticalFlowRad</code>) — данные оптического потока в PX4.</li>
 </ul>
 
-<h2>5. Пример чтения статуса FCU в терминале и Python</h2>
+<h2>5. Проверка статуса FCU и смена режима из терминала</h2>
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 topic echo /mavros/state --qos-reliability best_effort
 ros2 service call /mavros/set_mode mavros_msgs/srv/SetMode &quot;{custom_mode: &#x27;AUTO.LAND&#x27;}&quot; </code></pre></div>
 

@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import threading
 from typing import Any
@@ -26,7 +27,7 @@ from .logs import (
     render_log_text,
     validate_log_source,
 )
-from .map_data import apply_live_markers, load_map_info, render_map_svg
+from .map_data import apply_live_markers, load_map_info, render_map_svg, resolve_map_path
 from .ros_node import DashboardNode
 from .system_info import CpuMetrics, WifiStatusReader, read_image_version
 from .telemetry import (
@@ -42,24 +43,56 @@ from .telemetry import (
 LOG = logging.getLogger("clover_web_backend")
 
 
-def load_config(path: Path | None = None) -> tuple[dict[str, Any], Path]:
-    if path is None:
-        import os
+def resolve_config_path() -> Path:
+    env_path = os.environ.get("CLOVER_CONFIG")
+    if env_path:
+        return Path(env_path).expanduser()
+    from ament_index_python.packages import get_package_share_directory
 
-        env_path = os.environ.get("CLOVER_CONFIG")
-        if env_path:
-            path = Path(env_path)
-        else:
-            from ament_index_python.packages import get_package_share_directory
+    return Path(get_package_share_directory("clover_bringup")) / "config" / "clover.yaml"
 
-            path = Path(get_package_share_directory("clover_bringup")) / "config" / "clover.yaml"
+
+def read_config(path: Path) -> dict[str, Any]:
     config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(config, dict):
+        raise ValueError(f"{path}: expected a YAML mapping")
+    for section in ("features", "aruco", "aruco_detect", "aruco_map", "clover_web"):
+        if config.get(section) is not None and not isinstance(config[section], dict):
+            raise ValueError(f"{path}: {section} must be a YAML mapping")
+    return config
+
+
+def load_config(path: Path | None = None) -> tuple[dict[str, Any], Path]:
+    path = path if path is not None else resolve_config_path()
+    config = read_config(path)
     from ament_index_python.packages import get_package_share_directory
 
     maps_dir = Path(get_package_share_directory("clover_bringup")) / "maps"
     if path.parent.name == "config" and path.parent.parent.name == "clover_bringup":
         maps_dir = path.parent.parent / "maps"
     return config, maps_dir
+
+
+def dashboard_features(config: dict[str, Any]) -> dict[str, bool]:
+    features = config.get("features") or {}
+    camera_on = bool(features.get("camera", True))
+    aruco_on = camera_on and bool(features.get("aruco", False))
+    return {
+        "camera": camera_on,
+        "optical_flow": camera_on and bool(features.get("optical_flow", True)),
+        "aruco_detect": aruco_on and bool(features.get("aruco_detect", False)),
+        "aruco_map": aruco_on and bool(features.get("aruco_map", False)),
+    }
+
+
+def file_revision(path: Path | None) -> tuple[int, int, int] | None:
+    if path is None:
+        return None
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
 
 def critical_alerts(snapshot: dict[str, Any], cpu: dict[str, float | None]) -> list[dict[str, Any]]:
@@ -230,14 +263,15 @@ def create_app(
     config: dict[str, Any],
     map_info: dict[str, Any],
     *,
+    config_path: Path | None = None,
+    maps_dir: Path | None = None,
     cpu_metrics: CpuMetrics | None = None,
     wifi_reader: WifiStatusReader | None = None,
     image_version: str | None = None,
 ) -> web.Application:
+    """Create the dashboard API. Supply config_path and maps_dir to watch the files."""
     app = web.Application()
     app["node"] = node
-    app["config"] = config
-    app["map_info"] = map_info
     app["cpu_metrics"] = cpu_metrics or CpuMetrics()
     app["wifi_reader"] = wifi_reader or WifiStatusReader()
     web_config = config.get("clover_web", {}) or {}
@@ -248,30 +282,64 @@ def create_app(
         return web.json_response({"status": "ok"})
 
     resolved_version = image_version or read_image_version()
+    config_lock = threading.Lock()
+    features = dashboard_features(config)
+    loaded_revision = None
+    last_reload_error = None
+    map_path = resolve_map_path(config, maps_dir) if maps_dir is not None else None
 
-    def current_map_info() -> dict[str, Any]:
+    def current_configuration():
+        nonlocal map_info, features, loaded_revision, last_reload_error, map_path
+        with config_lock:
+            if config_path is not None and maps_dir is not None:
+                try:
+                    config_revision = file_revision(config_path)
+                    revision = (config_revision, map_path, file_revision(map_path))
+                    if revision != loaded_revision:
+                        updated_config = read_config(config_path)
+                        map_path = resolve_map_path(updated_config, maps_dir)
+                        revision = (config_revision, map_path, file_revision(map_path))
+                        map_info = load_map_info(updated_config, maps_dir)
+                        features = dashboard_features(updated_config)
+                        loaded_revision = revision
+                    last_reload_error = None
+                except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                    if str(exc) != last_reload_error:
+                        LOG.warning("Unable to reload Clover dashboard configuration: %s", exc)
+                        last_reload_error = str(exc)
+            return map_info, features, loaded_revision
+
+    def current_map_state(snapshot):
+        info, features, revision = current_configuration()
+        topics = snapshot.get("topics")
+        enabled = features["aruco_map"] and info.get("enabled", False) and (
+            topics is None or any(topic["name"] == "/aruco_map/map" for topic in topics)
+        )
+        if not enabled:
+            return {
+                **info, "enabled": False, "markers": [], "marker_count": 0,
+                "marker_sizes_m": [], "image_bounds": None,
+            }, {**features, "aruco_map": False}
         getter = getattr(node, "map_markers", None)
         live_markers = getter() if callable(getter) else None
-        return apply_live_markers(map_info, live_markers)
+        info = apply_live_markers(info, live_markers)
+        marker_revision = str(hash((revision, tuple(live_markers or ()), live_markers is None)))
+        return {**info, "marker_revision": marker_revision}, features
 
-    raw_features = config.get("features", {}) or {}
-    camera_on = bool(raw_features.get("camera", True))
-    aruco_on = camera_on and bool(raw_features.get("aruco", True))
-    dashboard_features = {
-        "camera": camera_on,
-        "optical_flow": camera_on and bool(raw_features.get("optical_flow", True)),
-        "aruco_detect": aruco_on and bool(raw_features.get("aruco_detect", True)),
-        "aruco_map": aruco_on and bool(raw_features.get("aruco_map", True)),
-    }
+    def current_map_info() -> dict[str, Any]:
+        info, _features = current_map_state(node.snapshot())
+        return info
 
     def status_snapshot():
+        snapshot = node.snapshot()
+        info, features = current_map_state(snapshot)
         return build_status_payload(
-            node.snapshot(),
+            snapshot,
             wifi=app["wifi_reader"].snapshot(),
-            map_info=current_map_info(),
+            map_info=info,
             cpu=app["cpu_metrics"].snapshot(),
             image_version=resolved_version,
-            features=dashboard_features,
+            features=features,
         )
 
     async def status(_request: web.Request) -> web.Response:
@@ -287,10 +355,13 @@ def create_app(
     cached_image = None
     cached_png = b""
 
+    def current_map_image():
+        return node.map_image() if current_map_info()["enabled"] else None
+
     async def map_image(request: web.Request) -> web.Response:
         nonlocal cached_image, cached_png
         async with map_lock:
-            image = await asyncio.to_thread(node.map_image)
+            image = await asyncio.to_thread(current_map_image)
             if image is None:
                 cached_image, cached_png = None, b""
                 raise web.HTTPNotFound(text="No ArUco map image received")
@@ -550,7 +621,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     try:
-        config, maps_dir = load_config(args.config)
+        path = args.config or resolve_config_path()
+        config, maps_dir = load_config(path)
         map_info = load_map_info(config, maps_dir)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         LOG.exception("Unable to load Clover dashboard configuration: %s", exc)
@@ -568,7 +640,7 @@ def main(argv: list[str] | None = None) -> int:
     executor.add_node(node)
     spin_thread = threading.Thread(target=executor.spin, name="clover-web-ros", daemon=True)
     spin_thread.start()
-    app = create_app(node, config, map_info)
+    app = create_app(node, config, map_info, config_path=path, maps_dir=maps_dir)
     try:
         host = args.host or str(web_config.get("host", "127.0.0.1"))
         port = args.port or int(web_config.get("port", 8000))

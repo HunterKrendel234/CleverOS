@@ -69,13 +69,14 @@
 source /opt/ros/jazzy/setup.bash
 export ROS_DOMAIN_ID=0
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export CYCLONEDDS_URI=&quot;file://$HOME/cyclonedds-lan.xml&quot;  # ваш файл для сети
 
 # Запуск RViz2 (установите Fixed Frame = map или aruco_map, добавьте TF, Pose, Range, Image)
-rviz2
+rviz2 &amp;
 
 # Запуск rqt и отдельных плагинов
-rqt
-ros2 run rqt_image_view rqt_image_view
+rqt &amp;
+ros2 run rqt_image_view rqt_image_view &amp;
 ros2 run rqt_plot rqt_plot /rangefinder/range/range</code></pre></div>
 
 <h3>Советы по настройке RViz2</h3>

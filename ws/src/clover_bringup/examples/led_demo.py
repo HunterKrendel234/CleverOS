@@ -7,22 +7,29 @@ import time
 
 from clover_peripherals.clover_client import CloverClient
 import rclpy
+from rclpy.executors import ExternalShutdownException
 
 
 def main() -> None:
     rclpy.init()
     clover = CloverClient("example_led_demo")
     try:
-        clover.set_effect("fill", 0, 180, 255)
-        time.sleep(2.0)
-        clover.set_effect("blink", 255, 160, 0)
-        time.sleep(2.0)
-        clover.set_effect("rainbow")
-        time.sleep(3.0)
-        clover.set_effect("fill", 0, 0, 0)
+        for effect, rgb, duration in (
+            ("fill", (0, 180, 255), 2.0),
+            ("blink", (255, 160, 0), 2.0),
+            ("rainbow", (0, 0, 0), 3.0),
+            ("fill", (0, 0, 0), 0.0),
+        ):
+            result = clover.set_effect(effect, *rgb)
+            if not result.success:
+                raise RuntimeError(result.message)
+            time.sleep(duration)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         clover.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

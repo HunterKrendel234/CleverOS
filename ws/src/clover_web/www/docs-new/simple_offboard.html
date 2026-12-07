@@ -51,27 +51,26 @@
 
 <h2>1. Подключение сервисов в Python (ROS 2)</h2>
 <p>Начните с <a href="programming.html#first-flight">примера на CloverClient</a>. <code>navigate_wait</code> ждёт прибытия, <code>land_wait</code> — разоружения после посадки. Читайте состояние через <code>get_telemetry</code>, а цвет ленты меняйте через <code>set_effect</code>.</p>
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>import rclpy
-from clover_peripherals.clover_client import CloverClient
+<div class="code-block"><div class="code-head"><span>text</span><button class="code-copy" type="button">Копировать</button></div><pre><code>nan = float(&quot;nan&quot;)
 
-rclpy.init()
-clover = CloverClient(&quot;flight&quot;)
-# Доступные методы:
-# clover.get_telemetry(frame_id=&quot;map&quot;)
-# clover.navigate(x, y, z, yaw, speed, frame_id, auto_arm)
-# clover.navigate_wait(x, y, z, yaw, speed, frame_id, auto_arm, tolerance)
-# clover.navigate_global(lat, lon, z, yaw, speed, frame_id, auto_arm)
-# clover.set_altitude(z, frame_id)
-# clover.set_yaw(yaw, frame_id)
-# clover.set_yaw_rate(yaw_rate)
-# clover.set_position(x, y, z, yaw, frame_id, auto_arm)
-# clover.set_velocity(vx, vy, vz, yaw, frame_id, auto_arm)
-# clover.set_attitude(roll, pitch, yaw, thrust, frame_id, auto_arm)
-# clover.set_rates(roll_rate, pitch_rate, yaw_rate, thrust, auto_arm)
-# clover.land() / clover.land_wait() / clover.release()
-# clover.set_effect(effect, r, g, b)</code></pre></div>
+get_telemetry(frame_id=&quot;map&quot;, timeout_sec=5.0)
+navigate(x=0.0, y=0.0, z=0.0, yaw=nan, speed=0.5, frame_id=&quot;&quot;, auto_arm=False, timeout_sec=10.0)
+navigate_wait(x=0.0, y=0.0, z=0.0, yaw=nan, speed=0.5, frame_id=&quot;body&quot;, auto_arm=False, tolerance=0.2)
+navigate_global(lat, lon, z=0.0, yaw=nan, speed=0.5, frame_id=&quot;map&quot;, auto_arm=False, timeout_sec=10.0)
+set_altitude(z, frame_id=&quot;map&quot;)
+set_yaw(yaw, frame_id=&quot;map&quot;)
+set_yaw_rate(yaw_rate)
+set_position(x=0.0, y=0.0, z=0.0, yaw=nan, frame_id=&quot;&quot;, auto_arm=False)
+set_velocity(vx=0.0, vy=0.0, vz=0.0, yaw=nan, frame_id=&quot;&quot;, auto_arm=False)
+set_attitude(roll=0.0, pitch=0.0, yaw=0.0, thrust=0.5, frame_id=&quot;body&quot;, auto_arm=False)
+set_rates(roll_rate=0.0, pitch_rate=0.0, yaw_rate=0.0, thrust=0.5, auto_arm=False)
+land(timeout_sec=5.0)
+land_wait()
+release()
+set_effect(effect=&quot;fill&quot;, r=0, g=0, b=0, timeout_sec=5.0)</code></pre></div>
 
 <h2>2. Подробное описание API</h2>
+<p>Примеры ниже определяют функции. Добавьте нужную функцию в сценарий и вызовите её из <code>main()</code>, передав созданный там <code>CloverClient</code>. Для примеров с фреймом <code>aruco_map</code> сначала <a href="aruco.html#enable-aruco">включите ArUco</a> и убедитесь, что дрон определяет положение по меткам.</p>
 
 <h3><code>/get_telemetry</code> (<code>clover_msgs/srv/GetTelemetry</code>)</h3>
 <p>Возвращает полную телеметрию коптера в заданной системе координат <code>frame_id</code> (по умолчанию <code>map</code>). Недоступные значения возвращаются как <code>NaN</code>.</p>
@@ -80,71 +79,129 @@ clover = CloverClient(&quot;flight&quot;)
 </ul>
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>import math
 
-t = clover.get_telemetry(frame_id=&quot;map&quot;)
-print(f&quot;xyz=({t.x:.2f}, {t.y:.2f}, {t.z:.2f}) mode={t.mode} V={t.voltage:.2f}&quot;)
+from clover_peripherals.clover_client import CloverClient
 
-t_map = clover.get_telemetry(frame_id=&quot;aruco_map&quot;)
-print(&quot;Высота над картой ArUco:&quot;, t_map.z)
 
-if not math.isnan(t.lat):
-    print(&quot;GPS доступен:&quot;, t.lat, t.lon)</code></pre></div>
-<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 service call /get_telemetry clover_msgs/srv/GetTelemetry &quot;{frame_id: &#x27;aruco_map&#x27;}&quot; </code></pre></div>
+def show_telemetry(clover: CloverClient, use_aruco: bool = False) -&gt; None:
+    telem = clover.get_telemetry(frame_id=&quot;map&quot;)
+    print(f&quot;xyz=({telem.x:.2f}, {telem.y:.2f}, {telem.z:.2f}) mode={telem.mode} V={telem.voltage:.2f}&quot;)
+
+    if use_aruco:
+        print(&quot;Высота над картой ArUco:&quot;, clover.get_telemetry(frame_id=&quot;aruco_map&quot;).z)
+    if math.isfinite(telem.lat) and math.isfinite(telem.lon):
+        print(&quot;GPS доступен:&quot;, telem.lat, telem.lon)</code></pre></div>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 service call /get_telemetry clover_msgs/srv/GetTelemetry &quot;{frame_id: &#x27;map&#x27;}&quot;</code></pre></div>
 
 <h3><code>/navigate</code> (<code>clover_msgs/srv/Navigate</code>)</h3>
-<p>Плавный полёт по прямой в точку <code>(x, y, z)</code> со скоростью <code>speed</code> (м/с). Чтобы не менять курс, передайте <code>yaw=float("nan")</code>. При серии перемещений «вперёд-влево-назад» используйте <code>frame_id="navigate_target"</code>, чтобы не накапливать погрешность.</p>
+<p>Плавный полёт по прямой в точку <code>(x, y, z)</code> со скоростью <code>speed</code> (м/с). При <code>yaw=float("nan")</code> узел сохраняет текущую настройку рысканья. Если курс ещё не задан, он берётся из текущей ориентации. При серии перемещений «вперёд-влево-назад» используйте <code>frame_id="navigate_target"</code>, чтобы не накапливать погрешность.</p>
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>import math
 
-# Взлёт на 1.5 м со скоростью 0.5 м/с
-clover.navigate_wait(x=0.0, y=0.0, z=1.5, speed=0.5, frame_id=&quot;body&quot;, auto_arm=True)
+from clover_peripherals.clover_client import CloverClient
 
-# Полёт в точку (3, 2, 2) карты ArUco без изменения курса
-clover.navigate_wait(x=3.0, y=2.0, z=2.0, speed=1.0, yaw=float(&quot;nan&quot;), frame_id=&quot;aruco_map&quot;)
 
-# Полёт влево на 2 м от предыдущей целевой точки
-clover.navigate_wait(x=0.0, y=2.0, z=0.0, speed=1.0, frame_id=&quot;navigate_target&quot;)
-
-# Поворот на 90° по часовой стрелке
-clover.navigate(yaw=math.radians(-90.0), frame_id=&quot;body&quot;)</code></pre></div>
+def fly_over_map(clover: CloverClient) -&gt; None:
+    clover.navigate_wait(z=1.5, speed=0.5, frame_id=&quot;body&quot;, auto_arm=True)
+    clover.navigate_wait(x=3.0, y=2.0, z=2.0, speed=1.0, frame_id=&quot;aruco_map&quot;)
+    # Влево на 2 м от предыдущей цели.
+    clover.navigate_wait(y=2.0, speed=1.0, frame_id=&quot;navigate_target&quot;)
+    # Поворот относительно текущего курса без изменения координат цели.
+    result = clover.set_yaw(yaw=math.radians(-90.0), frame_id=&quot;body&quot;)
+    if not result.success:
+        raise RuntimeError(result.message)
+    clover.land_wait()</code></pre></div>
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 service call /navigate clover_msgs/srv/Navigate &quot;{x: 0.0, y: 0.0, z: 1.5, yaw: .nan, speed: 0.5, frame_id: &#x27;body&#x27;, auto_arm: true}&quot; </code></pre></div>
 
 <h3><code>/navigate_global</code> (<code>clover_msgs/srv/NavigateGlobal</code>)</h3>
 <p>Полёт по прямой в глобальные координаты <code>lat, lon</code> (градусы) на высоте <code>z</code> (в фрейме <code>frame_id</code>):</p>
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>clover.navigate_global(
-    lat=55.707033, lon=37.725010, z=0.0, yaw=float(&quot;nan&quot;), speed=5.0, frame_id=&quot;body&quot;
-)</code></pre></div>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from clover_peripherals.clover_client import CloverClient
+
+
+def fly_to_gps(clover: CloverClient, lat: float, lon: float, altitude_m: float) -&gt; None:
+    # Высота в локальном фрейме map. Выберите точку и высоту для своей площадки.
+    result = clover.navigate_global(lat=lat, lon=lon, z=altitude_m, speed=1.0, frame_id=&quot;map&quot;)
+    if not result.success:
+        raise RuntimeError(result.message)</code></pre></div>
 
 <h3><code>/set_altitude</code>, <code>/set_yaw</code>, <code>/set_yaw_rate</code></h3>
 <p>Позволяют независимо менять высоту или курс, не прерывая текущее движение по <code>/navigate</code> или <code>/set_position</code>:</p>
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>import math
 
-clover.set_altitude(z=2.0, frame_id=&quot;terrain&quot;)           # 2 м от пола по дальномеру
-clover.set_altitude(z=1.0, frame_id=&quot;aruco_map&quot;)         # 1 м над картой ArUco
-clover.set_yaw(yaw=math.radians(-90.0), frame_id=&quot;body&quot;) # поворот на 90° по часовой
-clover.set_yaw(yaw=0.0, frame_id=&quot;aruco_map&quot;)            # выравнивание по оси X карты
-clover.set_yaw_rate(yaw_rate=0.5)                        # вращение против часовой (рад/с)
-clover.set_yaw(yaw=float(&quot;nan&quot;))                         # остановить вращение</code></pre></div>
+from clover_peripherals.clover_client import CloverClient
+
+
+def set_height_and_yaw(clover: CloverClient) -&gt; None:
+    result = clover.set_altitude(z=2.0, frame_id=&quot;terrain&quot;)
+    if not result.success:
+        raise RuntimeError(result.message)
+    result = clover.set_yaw(yaw=math.radians(-90.0), frame_id=&quot;body&quot;)
+    if not result.success:
+        raise RuntimeError(result.message)
+
+
+def start_turn(clover: CloverClient) -&gt; None:
+    result = clover.set_yaw_rate(yaw_rate=0.5)  # Против часовой стрелки, рад/с.
+    if not result.success:
+        raise RuntimeError(result.message)
+
+
+def hold_current_yaw(clover: CloverClient) -&gt; None:
+    result = clover.set_yaw(yaw=float(&quot;nan&quot;))  # Зафиксировать текущий курс.
+    if not result.success:
+        raise RuntimeError(result.message)</code></pre></div>
 
 <h3><code>/set_position</code> и <code>/set_velocity</code></h3>
 <p><code>set_position</code> задаёт мгновенную целевую точку (подходит для кривых траекторий и слежения за движущейся целью); <code>set_velocity</code> задаёт вектор скорости <code>(vx, vy, vz)</code> (<code>frame_id</code> определяет только направление вектора):</p>
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>clover.set_position(x=0.0, y=0.0, z=0.0, frame_id=&quot;body&quot;)      # зависнуть на месте
-clover.set_velocity(vx=1.0, vy=0.0, vz=0.0, frame_id=&quot;body&quot;)   # лететь вперёд 1 м/с</code></pre></div>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from clover_peripherals.clover_client import CloverClient
+
+
+def hold_position(clover: CloverClient) -&gt; None:
+    result = clover.set_position(x=0.0, y=0.0, z=0.0, frame_id=&quot;body&quot;)
+    if not result.success:
+        raise RuntimeError(result.message)
+
+
+def fly_forward(clover: CloverClient) -&gt; None:
+    result = clover.set_velocity(vx=1.0, vy=0.0, vz=0.0, frame_id=&quot;body&quot;)
+    if not result.success:
+        raise RuntimeError(result.message)</code></pre></div>
 
 <h3><code>/set_attitude</code> и <code>/set_rates</code></h3>
 <p>Низкоуровневое управление углами ориентации (аналог <code>STABILIZED</code>) и угловыми скоростями (аналог <code>ACRO</code>). <code>thrust</code> задаётся от <code>0.0</code> до <code>1.0</code>. Положительные направления: <code>yaw_rate</code> — против часовой, <code>pitch_rate</code> — вперёд, <code>roll_rate</code> — влево.</p>
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>clover.set_attitude(roll=0.0, pitch=0.1, yaw=0.0, thrust=0.55, frame_id=&quot;body&quot;, auto_arm=True)
-clover.set_rates(roll_rate=0.0, pitch_rate=0.5, yaw_rate=0.0, thrust=0.55)</code></pre></div>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from clover_peripherals.clover_client import CloverClient
+
+
+def set_pitch(clover: CloverClient) -&gt; None:
+    result = clover.set_attitude(roll=0.0, pitch=0.1, yaw=0.0, thrust=0.55, frame_id=&quot;body&quot;)
+    if not result.success:
+        raise RuntimeError(result.message)
+
+
+def set_pitch_rate(clover: CloverClient) -&gt; None:
+    result = clover.set_rates(roll_rate=0.0, pitch_rate=0.5, yaw_rate=0.0, thrust=0.55)
+    if not result.success:
+        raise RuntimeError(result.message)</code></pre></div>
 
 <h3><code>/land</code> и <code>/simple_offboard/release</code></h3>
 <p><code>/land</code> переводит PX4 в <code>AUTO.LAND</code> (для автодизарма после касания параметр PX4 <code>COM_DISARM_LAND</code> должен быть <code>&gt; 0</code>). <code>/simple_offboard/release</code> прекращает публикацию setpoints.</p>
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>res = clover.land()
-if res.success:
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from clover_peripherals.clover_client import CloverClient
+
+
+def start_landing(clover: CloverClient) -&gt; None:
+    result = clover.land()
+    if not result.success:
+        raise RuntimeError(result.message)
     print(&quot;Начата посадка&quot;)
 
-# или дождаться полного дизарма:
-clover.land_wait()
 
-# Отпустить управление offboard:
-clover.release()</code></pre></div>
+# Вариант с ожиданием разоружения. Выберите одну функцию посадки.
+def land_and_wait(clover: CloverClient) -&gt; None:
+    clover.land_wait()
+
+
+def release_offboard(clover: CloverClient) -&gt; None:
+    result = clover.release()
+    if not result.success:
+        raise RuntimeError(result.message)</code></pre></div>
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 service call /land std_srvs/srv/Trigger &quot;{}&quot;
 ros2 service call /simple_offboard/release std_srvs/srv/Trigger &quot;{}&quot; </code></pre></div>
 

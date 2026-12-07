@@ -133,22 +133,21 @@ def compute_map_image_bounds(
 
 def apply_live_markers(map_info: dict[str, Any], live_markers: list[Marker] | None) -> dict[str, Any]:
     """Overlay live /aruco_map/map markers so dashboard counts and 3D stay in sync after map edits."""
-    if not live_markers:
+    if live_markers is None:
         return map_info
     sizes = sorted({round(marker.length, 6) for marker in live_markers})
     updated = dict(map_info)
     updated["marker_count"] = len(live_markers)
     updated["marker_size_m"] = float(sizes[0]) if sizes else float(updated.get("marker_size_m", 0.0))
     updated["marker_sizes_m"] = sizes
-    updated["image_bounds"] = compute_map_image_bounds(live_markers)
+    updated["image_bounds"] = compute_map_image_bounds(live_markers) if live_markers else None
     updated["markers"] = [marker.to_dict() for marker in live_markers]
     return updated
 
 
-def load_map_info(config: dict[str, Any], maps_dir: Path) -> dict[str, Any]:
+def resolve_map_path(config: dict[str, Any], maps_dir: Path) -> Path:
     aruco_common = config.get("aruco", {}) or {}
     map_settings = config.get("aruco_map", {}) or {}
-    detect_settings = config.get("aruco_detect", {}) or {}
     filename = str(
         aruco_common.get("map")
         or map_settings.get("map")
@@ -156,21 +155,28 @@ def load_map_info(config: dict[str, Any], maps_dir: Path) -> dict[str, Any]:
         or "map.txt"
     )
     base = maps_dir.resolve()
-    raw_path = Path(filename)
-    if raw_path.is_absolute():
-        path = raw_path.resolve()
-    else:
-        path = (base / filename).resolve()
-        if not path.is_relative_to(base):
-            raise ValueError("configured ArUco map must stay within the maps directory")
-    markers = load_map_file(path) if path.is_file() else []
-    sizes = sorted({round(marker.length, 6) for marker in markers})
+    raw_path = Path(filename).expanduser()
+    path = raw_path if raw_path.is_absolute() else base / raw_path
+    if not raw_path.is_absolute() and not path.resolve().is_relative_to(base):
+        raise ValueError("configured ArUco map must stay within the maps directory")
+    return path
+
+
+def load_map_info(config: dict[str, Any], maps_dir: Path) -> dict[str, Any]:
+    path = resolve_map_path(config, maps_dir)
+    aruco_common = config.get("aruco", {}) or {}
+    map_settings = config.get("aruco_map", {}) or {}
+    detect_settings = config.get("aruco_detect", {}) or {}
     dictionary = int(
         aruco_common.get("dictionary", map_settings.get("dictionary", detect_settings.get("dictionary", 2)))
     )
     default_length = float(aruco_common.get("length", detect_settings.get("length", 0.33)))
     features = config.get("features", {}) or {}
-    enabled = bool(features.get("aruco", True)) and bool(features.get("aruco_map", True))
+    enabled = all(features.get(name, default) for name, default in (
+        ("camera", True), ("aruco", False), ("aruco_map", False),
+    ))
+    markers = load_map_file(path) if enabled and path.is_file() else []
+    sizes = sorted({round(marker.length, 6) for marker in markers})
     return {
         "enabled": enabled,
         "filename": path.name,

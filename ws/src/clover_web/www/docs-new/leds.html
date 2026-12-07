@@ -106,7 +106,9 @@ led:
 <h3>Управление из Python (ROS 2)</h3>
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
 import time
+
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from clover_peripherals.clover_client import CloverClient
 
 
@@ -114,19 +116,20 @@ def main() -&gt; None:
     rclpy.init()
     clover = CloverClient(&quot;led_demo&quot;)
     try:
-        clover.set_effect(&quot;fill&quot;, 255, 0, 0)       # красный
-        time.sleep(2.0)
-        clover.set_effect(&quot;fill&quot;, 0, 120, 0)       # зелёный
-        time.sleep(2.0)
-        clover.set_effect(&quot;fade&quot;, 0, 0, 255)       # плавно в синий
-        time.sleep(2.0)
-        clover.set_effect(&quot;flash&quot;, 255, 0, 0)      # двойная красная вспышка
-        time.sleep(2.0)
-        clover.set_effect(&quot;blink&quot;, 255, 255, 255)  # мигание белым
-        time.sleep(3.0)
-        clover.set_effect(&quot;rainbow&quot;)               # радуга
-        time.sleep(3.0)
-        clover.set_effect(&quot;fill&quot;, 0, 0, 0)         # выключить
+        for effect, rgb, duration in (
+            (&quot;fill&quot;, (255, 0, 0), 2.0),
+            (&quot;fade&quot;, (0, 0, 255), 2.0),
+            (&quot;flash&quot;, (255, 0, 0), 2.0),
+            (&quot;blink&quot;, (255, 255, 255), 3.0),
+            (&quot;rainbow&quot;, (0, 0, 0), 3.0),
+            (&quot;fill&quot;, (0, 0, 0), 0.0),
+        ):
+            result = clover.set_effect(effect, *rgb)
+            if not result.success:
+                raise RuntimeError(result.message)
+            time.sleep(duration)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         clover.destroy_node()
         if rclpy.ok():
@@ -148,7 +151,7 @@ ros2 service call /led/set_effect clover_msgs/srv/SetLEDEffect &quot;{effect: &#
 
 <h2>3. Чтение текущего состояния ленты (<code>/led/state</code>)</h2>
 <p>Текущее состояние (эффект, усреднённый RGB-цвет и флаг активности) публикуется в топик <code>/led/state</code> (<code>clover_msgs/msg/LedState</code>, <code>TRANSIENT_LOCAL</code>) и автоматически отображается на светодиодном кольце дрона в 3D-визуализации веб-панели.</p>
-<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 topic echo /led/state --qos-durability transient_local --once</code></pre></div>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 topic echo /led/state --qos-durability transient_local --qos-reliability reliable --once</code></pre></div>
 
 <p>Для попиксельных анимаций используется режим <a href="wifi.html">Clever Show</a>.</p>
 
