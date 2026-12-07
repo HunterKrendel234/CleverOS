@@ -38,10 +38,7 @@ curl --fail --silent --show-error --location https://raw.githubusercontent.com/r
 chmod 0644 "$keyring"
 # packages.ros.org serves this repository over HTTP; APT verifies the signed
 # repository metadata and package hashes with the ROS key installed above.
-printf '%s\n' \
-    'deb [arch=arm64 signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main' \
-    'deb-src [signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main' \
-    > "$target/etc/apt/sources.list.d/ros2.list"
+printf 'deb [arch=arm64 signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main\n' > "$target/etc/apt/sources.list.d/ros2.list"
 
 mapfile -t apt_packages < <(
     printf '%s\n' \
@@ -49,10 +46,12 @@ mapfile -t apt_packages < <(
         build-essential cmake pkg-config python3-dev python3-pip python3-setuptools \
         python3-colcon-common-extensions python3-rosdep python3-vcstool \
         python3-aiohttp python3-yaml python3-numpy python3-opencv \
-        libopencv-dev libopencv-contrib-dev libgeographiclib-dev geographiclib-tools \
+        libopencv-dev libopencv-contrib-dev libgeographiclib-dev geographiclib-tools libudev-dev \
         i2c-tools python3-smbus rfkill iw \
         ros-jazzy-ros-base ros-jazzy-mavros ros-jazzy-mavros-extras \
         ros-jazzy-camera-ros ros-jazzy-web-video-server ros-jazzy-rmw-cyclonedds-cpp \
+        ros-jazzy-ament-cmake ros-jazzy-camera-info-manager ros-jazzy-image-transport ros-jazzy-libcamera \
+        ros-jazzy-rclcpp ros-jazzy-rclcpp-components ros-jazzy-sensor-msgs ros-jazzy-diagnostic-msgs \
         ros-jazzy-tf2-geometry-msgs ros-jazzy-cv-bridge python3-flask python3-requests \
         chrony ttyd systemd-zram-generator avahi-daemon dnsmasq-base nftables cloud-guest-utils wpasupplicant wireless-regdb \
     | sed '/^[[:space:]]*$/d'
@@ -79,25 +78,44 @@ chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y 
 # deserialize FrameDurationLimits and other overrides at Camera::start().
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive /bin/bash -s <<'CAMERA_ROS'
 set -Eeuo pipefail
-version=$(dpkg-query -W -f='${source:Version}' ros-jazzy-camera-ros)
+version=$(dpkg-query -W -f='${Version}' ros-jazzy-camera-ros)
+version=${version%%-*}
 case "$version" in
-    0.8.0-*|0.8.1-*) ;;
+    0.8.0|0.8.1) ;;
     *) exit 0 ;;
 esac
-export DEB_BUILD_PROFILES=nocheck
-apt-get build-dep -y --no-install-recommends "ros-jazzy-camera-ros=$version"
+
 build_dir=$(mktemp -d)
 trap 'rm -rf -- "$build_dir"' EXIT
-cd "$build_dir"
-apt-get source "ros-jazzy-camera-ros=$version"
-cd ros-jazzy-camera-ros-*/
+repo=https://github.com/christianrauch/camera_ros.git
+refs=$(git ls-remote --refs "$repo" "refs/tags/$version" refs/heads/ros2)
+clone_args=(--depth 1)
+if [[ $refs == *$'\t'"refs/tags/$version"* ]]; then
+    clone_args+=(--branch "$version")
+elif [[ $refs == *$'\t'refs/heads/ros2* ]]; then
+    printf 'camera_ros tag %s unavailable; using ros2 branch.\n' "$version" >&2
+    clone_args+=(--branch ros2)
+else
+    printf 'camera_ros tag %s and ros2 branch unavailable; using upstream default branch.\n' "$version" >&2
+fi
+git clone "${clone_args[@]}" "$repo" "$build_dir/camera_ros"
+cd "$build_dir/camera_ros"
 grep -Fxq '    : node(node)' src/ParameterHandler.cpp
 sed -i 's/^    : node(node)$/    : node(node), control_values(libcamera::controls::controls)/' src/ParameterHandler.cpp
-sed -i '1s/) /+clover1) /' debian/changelog
-DEB_BUILD_OPTIONS="nocheck noddebs parallel=2" dpkg-buildpackage -b -us -uc
-dpkg -i ../ros-jazzy-camera-ros_*_arm64.deb
+
+ros_prefix=/opt/ros/jazzy
+set +u
+# shellcheck disable=SC1091
+source "$ros_prefix/setup.bash"
+set -u
+export PKG_CONFIG_PATH="$ros_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+cmake -S . -B "$build_dir/build" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$ros_prefix" -DBUILD_TESTING=OFF
+cmake --build "$build_dir/build" --parallel 2
+cmake --install "$build_dir/build"
+grep -Fxq "$ros_prefix/lib/libcamera_component.so" "$build_dir/build/install_manifest.txt"
+test -s "$ros_prefix/lib/libcamera_component.so"
 CAMERA_ROS
-sed -i '/^deb-src /d' "$target/etc/apt/sources.list.d/ros2.list"
 
 log 'Installing MAVROS GeographicLib datasets.'
 chroot "$target" /bin/bash -lc 'source /opt/ros/jazzy/setup.bash && ros2 run mavros install_geographiclib_datasets.sh'
