@@ -24,7 +24,7 @@ def _resolve_camera_info_url(camera_cfg: dict, bringup_share: Path) -> str:
     default_info_file = (
         "fisheye_cam_1280x960.yaml"
         if (camera_cfg.get("width"), camera_cfg.get("height")) == (1280, 960)
-        else "fisheye_cam_640x480.yaml"
+        else "fisheye_cam_800x600.yaml"
     )
     info_file = str(camera_cfg.get("camera_info_file") or default_info_file).strip()
     if not info_file:

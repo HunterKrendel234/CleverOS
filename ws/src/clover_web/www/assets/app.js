@@ -146,7 +146,7 @@
   }
 
   document.querySelectorAll("[data-stream-group]").forEach((group) => {
-    group.querySelectorAll(".stream-tab").forEach((tab) => tab.addEventListener("click", () => setStream(group.dataset.streamGroup, tab.dataset.topic)));
+    group.querySelectorAll(".stream-tab").forEach((tab) => tab.addEventListener("click", () => { if (!tab.disabled) setStream(group.dataset.streamGroup, tab.dataset.topic); }));
     const first = group.querySelector(".stream-tab");
     if (first && group.dataset.streamGroup === "overview") setStream(group.dataset.streamGroup, first.dataset.topic);
     if (first && group.dataset.streamGroup === "images") {
@@ -247,12 +247,32 @@
     byId("cpu-detail").textContent = Number.isFinite(cpu.load_pct) ? `CPU ${cpu.load_pct.toFixed(0)}%` : "CPU —";
     renderCritical(data.critical_errors || []);
     renderTopics(data.topics || []);
+    renderStreamAvailability(data.features || {});
     renderCalibrationStatus(data.calibration || {}, fcu);
   }
 
+  function renderStreamAvailability(features = {}) {
+    const checks = {
+      "/optical_flow/debug": features.optical_flow !== false,
+      "/aruco_detect/debug": features.aruco_detect !== false,
+    };
+    for (const [topic, enabled] of Object.entries(checks)) {
+      document.querySelectorAll(`.stream-tab[data-topic="${topic}"]`).forEach((tab) => {
+        tab.disabled = !enabled;
+        tab.title = enabled ? "" : "Модуль отключён в ~/clover.yaml";
+        if (!enabled && tab.classList.contains("active")) {
+          const groupEl = tab.closest("[data-stream-group]");
+          const fallbackTab = groupEl?.querySelector(".stream-tab:not(:disabled)");
+          if (groupEl && fallbackTab) setStream(groupEl.dataset.streamGroup, fallbackTab.dataset.topic);
+        }
+      });
+    }
+  }
+
   function renderCalibrationStatus(calibration = {}, fcu = {}) {
-    const connected = Boolean(calibration.connected ?? fcu.connected);
-    const armed = Boolean(calibration.armed ?? fcu.armed);
+    const hasLiveFcu = typeof fcu.connected === "boolean" && fcu.connected;
+    const connected = Boolean(hasLiveFcu ? fcu.connected : (calibration.connected ?? fcu.connected));
+    const armed = Boolean(hasLiveFcu ? fcu.armed : (calibration.armed ?? fcu.armed));
     const calibrating = calibration.state === "calibrating";
     const paused = Boolean(calibration.paused) || calibration.state === "paused";
     const fcuBadge = byId("calibration-fcu-badge");

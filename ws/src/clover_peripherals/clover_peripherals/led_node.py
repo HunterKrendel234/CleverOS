@@ -367,9 +367,9 @@ class LedNode(Node):
                 )
             self._driver.show()
         if changed:
-            self._publish_state()
+            self._publish_state(only_if_changed=True)
 
-    def _publish_state(self) -> None:
+    def _publish_state(self, *, only_if_changed: bool = False) -> None:
         if not rclpy.ok():
             return
         if not self._pixels:
@@ -386,6 +386,8 @@ class LedNode(Node):
             average[2],
             any(pixel != BLACK for pixel in self._pixels),
         )
+        if only_if_changed and state == self._last_state:
+            return
         message = LedState()
         message.effect = state[0]
         message.r, message.g, message.b = state[1], state[2], state[3]

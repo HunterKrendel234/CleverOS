@@ -70,11 +70,11 @@ vpe_publisher:
 
 camera_ros:
   role: video
-  width: 640
-  height: 480
+  width: 800
+  height: 600
   format: BGR888
   frame_id: main_camera_optical
-  camera_info_file: fisheye_cam_640x480.yaml
+  camera_info_file: fisheye_cam_800x600.yaml
   FrameDurationLimits: [33333, 33333]
 
 # Крепление камеры по умолчанию в Clover: direction_z=down, direction_y=backward.
@@ -98,7 +98,7 @@ camera_splitter:
   output_height: 240
   output_fps: 30.0
   throttled_fps: 5.0
-  jpeg_quality: 80
+  jpeg_quality: 88
 
 rangefinder_tf:
   parent_frame: base_link

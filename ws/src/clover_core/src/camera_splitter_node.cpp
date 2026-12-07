@@ -208,6 +208,12 @@ private:
           const double scale_y = static_cast<double>(output_height_) / source_height;
           camera_info_publisher_->publish(
             scaled_camera_info(*camera_info, message->header, scale_x, scale_y));
+        } else {
+          auto fallback_info = std::make_unique<sensor_msgs::msg::CameraInfo>();
+          fallback_info->header = message->header;
+          fallback_info->width = static_cast<std::uint32_t>(output_width_);
+          fallback_info->height = static_cast<std::uint32_t>(output_height_);
+          camera_info_publisher_->publish(std::move(fallback_info));
         }
       } catch (const cv_bridge::Exception & error) {
         RCLCPP_ERROR_THROTTLE(

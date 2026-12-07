@@ -50,6 +50,11 @@ class FrameTransforms:
     def __init__(self) -> None:
         self._edges: dict[tuple[str, str], tuple[Vector3, Quaternion]] = {}
 
+    def copy(self) -> "FrameTransforms":
+        clone = FrameTransforms()
+        clone._edges = dict(self._edges)
+        return clone
+
     def update(self, parent: str, child: str, translation: Vector3, rotation: Quaternion) -> None:
         parent, child = parent.lstrip("/"), child.lstrip("/")
         if not parent or not child or parent == child:

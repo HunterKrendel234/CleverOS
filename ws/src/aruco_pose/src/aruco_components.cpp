@@ -267,11 +267,17 @@ private:
       std::vector<cv::Vec3d> rotations, translations;
       geometry_msgs::msg::TransformStamped vertical;
       if (estimate_poses_ && !ids.empty() && !known_vertical_.empty()) {
+        const auto stamp = rclcpp::Time(message->header.stamp, get_clock()->get_clock_type());
         try {
-          vertical = tf_buffer_.lookupTransform(
-            message->header.frame_id, known_vertical_,
-            rclcpp::Time(message->header.stamp, get_clock()->get_clock_type()),
-            std::chrono::duration_cast<std::chrono::nanoseconds>(transform_timeout_));
+          if (tf_buffer_.canTransform(message->header.frame_id, known_vertical_, stamp)) {
+            vertical = tf_buffer_.lookupTransform(
+              message->header.frame_id, known_vertical_, stamp);
+          } else if (tf_buffer_.canTransform(
+              message->header.frame_id, known_vertical_, tf2::TimePointZero))
+          {
+            vertical = tf_buffer_.lookupTransform(
+              message->header.frame_id, known_vertical_, tf2::TimePointZero);
+          }
         } catch (const tf2::TransformException & error) {
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
             "Known vertical transform unavailable: %s", error.what());
@@ -704,10 +710,19 @@ private:
       transform.transform.rotation = quaternion_from_rvec(rotation);
       if (!known_vertical_.empty()) {
         try {
-          const auto vertical = tf_buffer_.lookupTransform(
-            detected.header.frame_id, known_vertical_, markers_stamp, 20ms);
-          transform.transform.rotation = align_to_vertical(
-            transform.transform.rotation, vertical.transform.rotation, flip_vertical_, auto_flip_);
+          if (tf_buffer_.canTransform(detected.header.frame_id, known_vertical_, markers_stamp)) {
+            const auto vertical = tf_buffer_.lookupTransform(
+              detected.header.frame_id, known_vertical_, markers_stamp);
+            transform.transform.rotation = align_to_vertical(
+              transform.transform.rotation, vertical.transform.rotation, flip_vertical_, auto_flip_);
+          } else if (tf_buffer_.canTransform(
+              detected.header.frame_id, known_vertical_, tf2::TimePointZero))
+          {
+            const auto vertical = tf_buffer_.lookupTransform(
+              detected.header.frame_id, known_vertical_, tf2::TimePointZero);
+            transform.transform.rotation = align_to_vertical(
+              transform.transform.rotation, vertical.transform.rotation, flip_vertical_, auto_flip_);
+          }
         } catch (const tf2::TransformException & error) {
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
             "Known vertical transform unavailable: %s", error.what());

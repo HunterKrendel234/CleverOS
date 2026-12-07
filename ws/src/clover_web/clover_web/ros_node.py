@@ -24,7 +24,7 @@ from rclpy.qos import (
 )
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.utilities import get_message
-from sensor_msgs.msg import BatteryState, Image, Imu, Range
+from sensor_msgs.msg import BatteryState, CameraInfo, Image, Imu, Range
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 from tf2_msgs.msg import TFMessage
@@ -97,7 +97,7 @@ class DashboardNode(Node):
         self.create_subscription(Imu, "/mavros/imu/data", self._on_imu, qos_profile_sensor_data)
         self.create_subscription(TwistStamped, "/mavros/local_position/velocity_local", self._on_velocity, qos_profile_sensor_data)
         self.create_subscription(Range, "/rangefinder/range", self._on_range, qos_profile_sensor_data)
-        self.create_subscription(Image, "/main_camera/image_raw", self._on_camera, qos_profile_sensor_data)
+        self.create_subscription(CameraInfo, "/main_camera/camera_info", self._on_camera, qos_profile_sensor_data)
         led_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
@@ -123,7 +123,7 @@ class DashboardNode(Node):
         )
         self._calibration_trigger_client = self.create_client(Trigger, "/autocalib/trigger")
         self._calibration_pause_client = self.create_client(SetBool, "/autocalib/set_paused")
-        self._topic_timer = self.create_timer(1.0, self._refresh_topics)
+        self._topic_timer = self.create_timer(3.0, self._refresh_topics)
         self._refresh_topics()
 
     def _on_map_image(self, message: Image) -> None:
@@ -215,7 +215,7 @@ class DashboardNode(Node):
                 "received_at": time.monotonic(),
             }
 
-    def _on_camera(self, _message: Image) -> None:
+    def _on_camera(self, _message: Any) -> None:
         with self._lock:
             self._last_camera_frame = time.monotonic()
 
@@ -420,18 +420,20 @@ class DashboardNode(Node):
     def snapshot(self, *, include_topics: bool = True) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:
-            fcu = copy.deepcopy(self._fcu)
-            battery = copy.deepcopy(self._battery)
-            rangefinder = copy.deepcopy(self._rangefinder)
-            pose = copy.deepcopy(self._pose)
+            fcu = dict(self._fcu)
+            battery = {**self._battery, "cell_voltage": list(self._battery.get("cell_voltage", ()))}
+            rangefinder = dict(self._rangefinder)
+            pose = dict(self._pose) if self._pose is not None else None
             imu_attitude = self._imu_attitude
-            velocity = copy.deepcopy(self._velocity)
-            led = copy.deepcopy(self._led)
-            target = copy.deepcopy(self._target)
-            calibration = copy.deepcopy(self._calibration)
+            velocity = dict(self._velocity) if self._velocity is not None else None
+            led = dict(self._led)
+            target = dict(self._target)
+            if target.get("position_in_map") is not None:
+                target["position_in_map"] = dict(target["position_in_map"])
+            calibration = dict(self._calibration)
             last_camera = self._last_camera_frame
-            topics = copy.deepcopy(self._topics) if include_topics else []
-            transforms = copy.deepcopy(self._transforms)
+            topics = [dict(item) for item in self._topics] if include_topics else []
+            transforms = self._transforms.copy()
             map_stamp = self._map_image.header.stamp if self._map_image is not None else None
             target_received = self._target_received
             px4_alerts = self._critical_errors.snapshot()
@@ -497,11 +499,22 @@ class DashboardNode(Node):
                 target["marker_id"] = -1
                 target["position_in_map"] = dict(zip(("x", "y", "z"), target_origin))
 
+        fcu_fresh = fcu["last_received"] is not None and fcu_age <= self._stale_timeout_sec
+        fcu_connected = bool(fcu["connected"] and fcu_fresh)
+        fcu_armed = bool(fcu["armed"] and fcu_fresh)
+        if fcu_fresh:
+            calibration["connected"] = fcu_connected
+            calibration["armed"] = fcu_armed
+            if fcu_armed and calibration.get("state") not in {"calibrating", "paused"}:
+                calibration["state"] = "armed"
+            elif not fcu_armed and calibration.get("state") == "armed":
+                calibration["state"] = "idle" if fcu_connected else "disconnected"
+
         return {
             "timestamp": time.time(),
             "fcu": {
-                "connected": fcu["connected"] and fcu_age <= self._stale_timeout_sec,
-                "armed": fcu["armed"],
+                "connected": fcu_connected,
+                "armed": fcu_armed,
                 "age_sec": fcu_age,
             },
             "map_image_revision": f"{map_stamp.sec}-{map_stamp.nanosec}" if map_stamp else None,

@@ -119,7 +119,7 @@ def _client_ips(interface: str) -> list[str]:
 class WifiStatusReader:
     """Poll NetworkManager only once per cache interval for the 2 Hz UI."""
 
-    def __init__(self, cache_seconds: float = 5.0) -> None:
+    def __init__(self, cache_seconds: float = 15.0) -> None:
         self._cache_seconds = cache_seconds
         self._cached_at = 0.0
         self._cached: dict[str, Any] = {"mode": "unknown", "clients": [], "ssid": None}
@@ -141,16 +141,23 @@ class WifiStatusReader:
             self._cached = {"mode": "unknown", "clients": [], "ssid": None}
         else:
             name, _kind, interface = wifi
-            mode = _run(["nmcli", "-g", "802-11-wireless.mode", "connection", "show", name])
-            if name == "clover-hotspot" or mode == "ap":
+            if name == "clover-hotspot":
                 self._cached = {
                     "mode": "ap",
                     "clients": _client_ips(interface),
                     "ssid": name,
                 }
             else:
-                ssid = _run(["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", name])
-                self._cached = {"mode": "client", "clients": [], "ssid": ssid or name}
+                mode = _run(["nmcli", "-g", "802-11-wireless.mode", "connection", "show", name])
+                if mode == "ap":
+                    self._cached = {
+                        "mode": "ap",
+                        "clients": _client_ips(interface),
+                        "ssid": name,
+                    }
+                else:
+                    ssid = _run(["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", name])
+                    self._cached = {"mode": "client", "clients": [], "ssid": ssid or name}
         self._cached_at = now
         return dict(self._cached)
 

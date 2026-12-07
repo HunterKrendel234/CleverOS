@@ -440,6 +440,12 @@ body {
   color: var(--bg);
 }
 
+.stream-tab:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 /* Overview main grid */
 .overview-grid {
   display: grid;

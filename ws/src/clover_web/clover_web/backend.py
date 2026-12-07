@@ -94,6 +94,7 @@ def build_status_payload(
     map_info: dict[str, Any],
     cpu: dict[str, float | None],
     image_version: str = "v1.0.0",
+    features: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     return status_payload(
         snapshot,
@@ -102,6 +103,7 @@ def build_status_payload(
         cpu=cpu,
         critical_errors=critical_alerts(snapshot, cpu),
         image_version=image_version,
+        features=features,
     )
 
 
@@ -252,6 +254,16 @@ def create_app(
         live_markers = getter() if callable(getter) else None
         return apply_live_markers(map_info, live_markers)
 
+    raw_features = config.get("features", {}) or {}
+    camera_on = bool(raw_features.get("camera", True))
+    aruco_on = camera_on and bool(raw_features.get("aruco", True))
+    dashboard_features = {
+        "camera": camera_on,
+        "optical_flow": camera_on and bool(raw_features.get("optical_flow", True)),
+        "aruco_detect": aruco_on and bool(raw_features.get("aruco_detect", True)),
+        "aruco_map": aruco_on and bool(raw_features.get("aruco_map", True)),
+    }
+
     def status_snapshot():
         return build_status_payload(
             node.snapshot(),
@@ -259,6 +271,7 @@ def create_app(
             map_info=current_map_info(),
             cpu=app["cpu_metrics"].snapshot(),
             image_version=resolved_version,
+            features=dashboard_features,
         )
 
     async def status(_request: web.Request) -> web.Response:

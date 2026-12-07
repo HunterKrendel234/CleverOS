@@ -56,6 +56,7 @@ def status_payload(
     cpu: dict[str, float | None],
     critical_errors: list[dict[str, Any]],
     image_version: str = "v1.0.0",
+    features: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     battery = snapshot.get("battery") or {}
     range_data = snapshot.get("rangefinder") or {}
@@ -110,6 +111,12 @@ def status_payload(
                 "last_completed_ts": None,
             },
         ),
+        "features": {
+            "camera": bool((features or {}).get("camera", True)),
+            "optical_flow": bool((features or {}).get("optical_flow", True)),
+            "aruco_detect": bool((features or {}).get("aruco_detect", True)),
+            "aruco_map": bool((features or {}).get("aruco_map", True)),
+        },
         "critical_errors": critical_errors,
     }
 

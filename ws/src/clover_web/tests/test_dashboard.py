@@ -61,6 +61,19 @@ class AttitudeTests(unittest.TestCase):
         self.assert_imu_attitude(telemetry)
         self.assertEqual(telemetry["position"], {"x": 0.0, "y": 0.0, "z": 0.0})
 
+    def test_live_fcu_armed_updates_calibration_snapshot(self) -> None:
+        self.node._on_fcu_state(SimpleNamespace(connected=True, armed=True))
+        snap = self.node.snapshot(include_topics=False)
+        self.assertTrue(snap["fcu"]["connected"])
+        self.assertTrue(snap["fcu"]["armed"])
+        self.assertTrue(snap["calibration"]["armed"])
+        self.assertEqual(snap["calibration"]["state"], "armed")
+
+        self.node._on_fcu_state(SimpleNamespace(connected=True, armed=False))
+        snap = self.node.snapshot(include_topics=False)
+        self.assertFalse(snap["calibration"]["armed"])
+        self.assertEqual(snap["calibration"]["state"], "idle")
+
     def test_fresh_pose_takes_precedence_and_stale_pose_keeps_position(self) -> None:
         pose = PoseStamped()
         pose.pose.position.x = 2.0
@@ -292,6 +305,18 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(payload["led"]["r"], 255)
         snapshot["rangefinder"]["valid"] = False
         self.assertEqual(telemetry_3d_payload(snapshot)["position"]["z"], 3.5)
+
+
+    def test_status_payload_includes_feature_flags(self) -> None:
+        payload = build_status_payload(
+            {"fcu": {"connected": True, "armed": False}, "battery": {}, "rangefinder": {}, "topics": []},
+            wifi={},
+            map_info={},
+            cpu={},
+            features={"camera": True, "optical_flow": False, "aruco_detect": True, "aruco_map": True},
+        )
+        self.assertFalse(payload["features"]["optical_flow"])
+        self.assertTrue(payload["features"]["aruco_detect"])
 
 
 class TransformTests(unittest.TestCase):
