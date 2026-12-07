@@ -26,7 +26,8 @@ class LogSourceTests(unittest.TestCase):
             build_journal_command("all", lines=200, follow=True),
             [
                 "journalctl", "-f", "-n", "200", "--no-pager", "-o", "json",
-                "-u", "clover.service", "-u", "clover-web.service", "-u", "clover-wifi.service",
+                "-u", "clover.service", "-u", "clover-led.service",
+                "-u", "clover-web.service", "-u", "clover-wifi.service",
                 "-u", "clover-autocalib.service", "-u", "clover-show.service",
             ],
         )
@@ -49,6 +50,15 @@ class LogSourceTests(unittest.TestCase):
 
 
 class LogSeverityTests(unittest.TestCase):
+    def test_all_logs_retains_led_service_errors(self) -> None:
+        record = parse_journal_line(
+            '{"PRIORITY":"3","_SYSTEMD_UNIT":"clover-led.service","MESSAGE":"Failed to open mailbox"}',
+            source="all",
+        )
+        self.assertEqual(record["unit"], "clover-led.service")
+        self.assertEqual(record["message"], "Failed to open mailbox")
+        self.assertTrue(severity_matches(record, "ERROR"))
+
     def test_journal_json_parsing_includes_unit_and_systemd_severity(self) -> None:
         record = parse_journal_line(
             '{"PRIORITY":"3","_SYSTEMD_UNIT":"clover.service","MESSAGE":"Preflight failed","__REALTIME_TIMESTAMP":"123"}',

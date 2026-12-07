@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import builtins
 import math
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import rclpy
+from clover_msgs.srv import SetLEDEffect
 from rclpy.impl.implementation_singleton import rclpy_implementation
 
 from clover_peripherals.led_node import EFFECTS, LedNode
@@ -59,6 +61,37 @@ class PeripheralTests(unittest.TestCase):
             self.assertEqual(node._effect, "fill")
         finally:
             node.destroy_node()
+
+    def test_led_renders_startup_color_and_clears_strip_after_ros_shutdown(self) -> None:
+        driver = Mock()
+        ws281x = SimpleNamespace(
+            PixelStrip=Mock(return_value=driver), Color=lambda *rgb: rgb, WS2811_STRIP_GRB=0,
+        )
+        declare_parameter = LedNode.declare_parameter
+
+        def declare_startup_rgb(node, name, default):
+            return declare_parameter(node, name, [12, 24, 36] if name == "startup_rgb" else default)
+
+        with patch.dict(sys.modules, {"rpi_ws281x": ws281x}), patch.object(
+            LedNode, "declare_parameter", declare_startup_rgb
+        ):
+            node = LedNode()
+        try:
+            driver.begin.assert_called_once()
+            driver.setPixelColor.assert_any_call(0, (12, 24, 36))
+            driver.show.assert_called_once()
+            self.assertEqual(node._last_state, ("fill", 12, 24, 36, True))
+
+            request = SetLEDEffect.Request(effect="fill", r=1, g=2, b=3)
+            self.assertTrue(node._set_effect(request, SetLEDEffect.Response()).success)
+            self.assertEqual(node._last_state, ("fill", 1, 2, 3, True))
+        finally:
+            driver.reset_mock()
+            with patch.object(rclpy, "ok", return_value=False), patch.object(node, "_state_publisher") as publisher:
+                node.destroy_node()
+                publisher.publish.assert_not_called()
+        driver.setPixelColor.assert_any_call(0, (0, 0, 0))
+        driver.show.assert_called_once()
 
     def test_rangefinder_falls_back_to_nan_without_hardware(self) -> None:
         original_import = builtins.__import__

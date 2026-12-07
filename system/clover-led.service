@@ -1,16 +1,23 @@
 [Unit]
 Description=Clover WS281x PCM driver on GPIO21
 PartOf=clover.service
-After=clover-wifi.service
+After=clover-wifi.service systemd-modules-load.service
 
 [Service]
-User=clover
-SupplementaryGroups=clover-led video
-AmbientCapabilities=CAP_SYS_RAWIO
+User=root
 CapabilityBoundingSet=CAP_SYS_RAWIO
 NoNewPrivileges=yes
 DevicePolicy=closed
 DeviceAllow=/dev/mem rw
 DeviceAllow=/dev/vcio rw
+Environment=ROS_DOMAIN_ID=0
+Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+Environment=CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml
+ExecStartPre=/usr/bin/test -c /dev/vcio
 ExecStart=/bin/bash -c 'source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec ros2 launch clover_bringup clover.launch.py led_mode:=only'
 Restart=on-failure
+RestartSec=3
+KillSignal=SIGINT
+
+[Install]
+WantedBy=clover.service

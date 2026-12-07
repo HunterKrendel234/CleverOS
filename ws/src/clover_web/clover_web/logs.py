@@ -9,12 +9,13 @@ from typing import Any
 
 SYSTEMD_UNITS = {
     "clover": "clover.service",
+    "led": "clover-led.service",
     "web": "clover-web.service",
     "wifi": "clover-wifi.service",
     "autocalib": "clover-autocalib.service",
     "show": "clover-show.service",
 }
-ALL_UNITS = ("clover", "web", "wifi", "autocalib", "show")
+ALL_UNITS = ("clover", "led", "web", "wifi", "autocalib", "show")
 LOG_SOURCES = frozenset(("all", "clover", "rosout", "autocalib", "wifi", "web", "show", "system"))
 SEVERITIES = frozenset(("DEBUG", "INFO", "WARN", "ERROR", "FATAL"))
 _TEXT_SEVERITY = re.compile(r"\b(EMERG|ALERT|CRIT(?:ICAL)?|FATAL|ERROR|ERR|WARN(?:ING)?|NOTICE|INFO|DEBUG)\b", re.I)

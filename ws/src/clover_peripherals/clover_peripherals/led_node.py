@@ -11,6 +11,7 @@ import rclpy
 from clover_msgs.msg import LedState
 from clover_msgs.srv import SetLEDEffect
 from rclpy.executors import ExternalShutdownException
+from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
@@ -52,6 +53,13 @@ class LedNode(Node):
         self._service_name = str(
             self.declare_parameter("set_effect_service", "/led/set_effect").value
         )
+        self._effect = self.declare_parameter("startup_effect", "fill").value.strip().lower()
+        startup_rgb = self.declare_parameter("startup_rgb", [32, 32, 32]).value
+        if self._effect not in EFFECTS:
+            raise ValueError(f"Unknown startup_effect: {self._effect!r}")
+        if len(startup_rgb) != 3 or any(not 0 <= channel <= 255 for channel in startup_rgb):
+            raise ValueError("startup_rgb must contain three integers in [0, 255]")
+        self._color: Color = (startup_rgb[0], startup_rgb[1], startup_rgb[2])
         if self._count <= 0:
             raise ValueError("led_count must be positive")
         if not (0 <= self._brightness <= 255):
@@ -76,13 +84,11 @@ class LedNode(Node):
                 "WS281x hardware output is disabled; effects and /led/state remain active"
             )
 
-        self._effect = "fill"
-        self._color: Color = BLACK
         self._pixels: list[Color] = [BLACK] * self._count
         self._effect_started = time.monotonic()
         self._fade_from: list[Color] = list(self._pixels)
         self._flash_restore: tuple[str, Color, list[Color]] | None = None
-        self._effect_complete = True
+        self._effect_complete = self._effect == "fill"
         self._last_state: tuple[str, int, int, int, bool] | None = None
         self._state_publisher = self.create_publisher(
             LedState,
@@ -99,7 +105,7 @@ class LedNode(Node):
         )
         self._animation_timer = self.create_timer(0.05, self._animate)
         self._heartbeat_timer = self.create_timer(0.5, self._publish_state)
-        self._write_pixels(self._pixels, force=True)
+        self._animate(force=True)
         self.get_logger().info(
             f"LED node ready: {self._count} LEDs, service {self._service_name}"
         )
@@ -267,6 +273,8 @@ class LedNode(Node):
             self._publish_state()
 
     def _publish_state(self) -> None:
+        if not rclpy.ok():
+            return
         if not self._pixels:
             average = BLACK
         else:
@@ -285,14 +293,20 @@ class LedNode(Node):
         message.effect = state[0]
         message.r, message.g, message.b = state[1], state[2], state[3]
         message.active = state[4]
-        self._state_publisher.publish(message)
+        try:
+            self._state_publisher.publish(message)
+        except rclpy_implementation.RCLError:
+            if not rclpy.ok():
+                return
+            raise
         self._last_state = state
 
     def destroy_node(self) -> bool:
         try:
             self._write_pixels([BLACK] * self._count, force=True)
         except Exception as exc:
-            self.get_logger().warning(f"Could not clear the LED strip: {exc}")
+            if rclpy.ok():
+                self.get_logger().warning(f"Could not clear the LED strip: {exc}")
         return super().destroy_node()
 
 

@@ -65,6 +65,8 @@ enable_uart=1
 dtoverlay=disable-bt
 dtparam=i2c_arm=on
 dtparam=spi=on
+# GPIO21 uses PCM for WS281x. Keep the kernel I2S controller disabled.
+dtparam=i2s=off
 camera_auto_detect=1
 EOF
 fi
@@ -76,11 +78,10 @@ fi
 if ! chroot "$ROOTFS" /usr/bin/getent passwd clover >/dev/null; then
     chroot "$ROOTFS" /usr/sbin/useradd --create-home --shell /bin/bash clover
 fi
-chroot "$ROOTFS" /usr/bin/getent group clover-led >/dev/null || chroot "$ROOTFS" /usr/sbin/groupadd --system clover-led
-cat > "$ROOTFS/etc/udev/rules.d/99-clover-led.rules" <<'EOF'
-SUBSYSTEM=="mem", KERNEL=="mem", GROUP="clover-led", MODE="0660"
-KERNEL=="vcio", GROUP="clover-led", MODE="0660"
-EOF
+# Load the firmware mailbox driver on kernels that ship it as a module.
+install -d "$ROOTFS/etc/modules-load.d"
+printf 'vcio\n' > "$ROOTFS/etc/modules-load.d/clover-led.conf"
+rm -f "$ROOTFS/etc/udev/rules.d/99-clover-led.rules"
 for group in netdev sudo dialout i2c spi gpio video systemd-journal adm; do
     chroot "$ROOTFS" /usr/bin/getent group "$group" >/dev/null || chroot "$ROOTFS" /usr/sbin/groupadd --system "$group"
     chroot "$ROOTFS" /usr/sbin/usermod -aG "$group" clover
@@ -115,7 +116,7 @@ EOF
 chroot "$ROOTFS" /usr/bin/chown -R clover:clover /home/clover
 
 systemctl --root="$ROOTFS" enable clover-growroot.service avahi-daemon.service NetworkManager.service chrony.service \
-    clover-wifi.service clover.service clover-web-backend.service clover-web.service clover-ttyd.service clover-autocalib.service
+    clover-wifi.service clover.service clover-led.service clover-web-backend.service clover-web.service clover-ttyd.service clover-autocalib.service
 systemctl --root="$ROOTFS" disable clover-show.service nginx.service 2>/dev/null || true
 systemctl --root="$ROOTFS" mask ttyd.service serial-getty@ttyAMA0.service serial-getty@ttyS0.service
 chroot "$ROOTFS" /usr/sbin/nginx -t

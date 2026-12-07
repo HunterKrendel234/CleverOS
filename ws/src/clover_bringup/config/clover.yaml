@@ -125,6 +125,8 @@ led:
   gpio_pin: 21
   brightness: 64
   hardware_enabled: true
+  startup_effect: fill
+  startup_rgb: [32, 32, 32]
   blink_rate: 2.0
   blink_fast_rate: 4.0
   fade_period: 0.5
