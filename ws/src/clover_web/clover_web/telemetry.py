@@ -40,6 +40,14 @@ def range_text(value: Any, valid: bool) -> str:
     return f"{float(value):.2f} м" if valid and is_finite_number(value) else "—"
 
 
+def range_reading_status(value: float, minimum: float, maximum: float) -> str:
+    if value == -math.inf:
+        return "too_close"
+    if value == math.inf:
+        return "too_far"
+    return "valid" if range_is_valid(value, minimum, maximum) else "invalid"
+
+
 def status_payload(
     snapshot: dict[str, Any],
     *,
@@ -52,6 +60,12 @@ def status_payload(
     battery = snapshot.get("battery") or {}
     range_data = snapshot.get("rangefinder") or {}
     valid_range = bool(range_data.get("valid"))
+    range_status = range_data.get("status")
+    formatted_range = range_text(range_data.get("range_m"), valid_range)
+    if range_status == "too_close":
+        formatted_range = f"< {range_data['min_range']:.2f} м"
+    elif range_status == "too_far":
+        formatted_range = f"> {range_data['max_range']:.2f} м"
     percent = battery.get("percentage")
     percent_value = float(percent) * 100.0 if is_finite_number(percent) and float(percent) >= 0.0 else None
     return {
@@ -77,8 +91,9 @@ def status_payload(
         "rangefinder": {
             "enabled": bool(range_data.get("enabled")),
             "valid": valid_range,
+            "status": range_status,
             "range_m": range_data.get("range_m") if valid_range else None,
-            "formatted": range_text(range_data.get("range_m"), valid_range),
+            "formatted": formatted_range,
         },
         "cpu": cpu,
         "topics": snapshot.get("topics", []),

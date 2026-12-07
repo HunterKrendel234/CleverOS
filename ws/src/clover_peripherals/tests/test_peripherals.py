@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import builtins
 import math
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import rclpy
+from rclpy.impl.implementation_singleton import rclpy_implementation
 
 from clover_peripherals.led_node import EFFECTS, LedNode
 from clover_peripherals.vl53l1x_node import VL53L1XNode
@@ -78,6 +80,55 @@ class PeripheralTests(unittest.TestCase):
             self.assertEqual(message.max_range, 4.0)
         finally:
             node.destroy_node()
+
+    def test_rangefinder_publishes_out_of_range_without_a_valid_measurement(self) -> None:
+        node = SimpleNamespace(
+            _sensor=Mock(),
+            _min_range=0.03,
+            _max_range=4.0,
+            _make_message=lambda value: value,
+            _publisher=Mock(),
+            _valid_publisher=Mock(),
+        )
+        for millimetres, expected in [(20, -math.inf), (4100, math.inf), (1200, 1.2)]:
+            with self.subTest(millimetres=millimetres):
+                node._sensor.get_distance.return_value = millimetres
+                VL53L1XNode._publish_range(node)
+                node._publisher.publish.assert_called_with(expected)
+        node._valid_publisher.publish.assert_called_once_with(1.2)
+        node._sensor.get_distance.return_value = -1
+        VL53L1XNode._publish_range(node)
+        self.assertTrue(math.isnan(node._publisher.publish.call_args.args[0]))
+        node._valid_publisher.publish.assert_called_once()
+
+    def test_rangefinder_exits_during_shutdown_without_retrying_publish(self) -> None:
+        node = SimpleNamespace(
+            _sensor=Mock(),
+            _min_range=0.03,
+            _max_range=4.0,
+            _make_message=lambda value: value,
+            _publisher=Mock(),
+            _valid_publisher=Mock(),
+            _log_error=Mock(),
+        )
+        node._sensor.get_distance.return_value = 1200
+        with patch.object(rclpy, "ok", return_value=False):
+            VL53L1XNode._publish_range(node)
+        node._sensor.get_distance.assert_not_called()
+        node._publisher.publish.assert_not_called()
+
+        node._sensor.get_distance.side_effect = OSError("read interrupted")
+        with patch.object(rclpy, "ok", side_effect=[True, False]):
+            VL53L1XNode._publish_range(node)
+        node._log_error.assert_not_called()
+        node._publisher.publish.assert_not_called()
+
+        node._sensor.get_distance.side_effect = None
+        node._publisher.publish.side_effect = rclpy_implementation.RCLError("context is invalid")
+        with patch.object(rclpy, "ok", side_effect=[True, True, False]):
+            VL53L1XNode._publish_range(node)
+        node._publisher.publish.assert_called_once_with(1.2)
+        node._valid_publisher.publish.assert_not_called()
 
 
 if __name__ == "__main__":

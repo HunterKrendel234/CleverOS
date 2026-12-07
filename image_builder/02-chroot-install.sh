@@ -38,7 +38,10 @@ curl --fail --silent --show-error --location https://raw.githubusercontent.com/r
 chmod 0644 "$keyring"
 # packages.ros.org serves this repository over HTTP; APT verifies the signed
 # repository metadata and package hashes with the ROS key installed above.
-printf 'deb [arch=arm64 signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main\n' > "$target/etc/apt/sources.list.d/ros2.list"
+printf '%s\n' \
+    'deb [arch=arm64 signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main' \
+    'deb-src [signed-by=/etc/apt/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main' \
+    > "$target/etc/apt/sources.list.d/ros2.list"
 
 mapfile -t apt_packages < <(
     printf '%s\n' \
@@ -70,6 +73,32 @@ log "Installing packages from ${HOST_ARCH} host; the target chroot architecture 
 log 'Updating target apt indexes without translation catalogs, then installing ROS 2, camera, web, and hardware dependencies.'
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none update
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_packages[@]}"
+
+# camera_ros 0.8.0/0.8.1 sends initial controls in a default-constructed list.
+# Give it the libcamera control ID map so an isolated Raspberry Pi IPA can
+# deserialize FrameDurationLimits and other overrides at Camera::start().
+chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive /bin/bash -s <<'CAMERA_ROS'
+set -Eeuo pipefail
+version=$(dpkg-query -W -f='${source:Version}' ros-jazzy-camera-ros)
+case "$version" in
+    0.8.0-*|0.8.1-*) ;;
+    *) exit 0 ;;
+esac
+export DEB_BUILD_PROFILES=nocheck
+apt-get build-dep -y --no-install-recommends "ros-jazzy-camera-ros=$version"
+build_dir=$(mktemp -d)
+trap 'rm -rf -- "$build_dir"' EXIT
+cd "$build_dir"
+apt-get source "ros-jazzy-camera-ros=$version"
+cd ros-jazzy-camera-ros-*/
+grep -Fxq '    : node(node)' src/ParameterHandler.cpp
+sed -i 's/^    : node(node)$/    : node(node), control_values(libcamera::controls::controls)/' src/ParameterHandler.cpp
+sed -i '1s/) /+clover1) /' debian/changelog
+DEB_BUILD_OPTIONS="nocheck noddebs parallel=2" dpkg-buildpackage -b -us -uc
+dpkg -i ../ros-jazzy-camera-ros_*_arm64.deb
+CAMERA_ROS
+sed -i '/^deb-src /d' "$target/etc/apt/sources.list.d/ros2.list"
+
 log 'Installing MAVROS GeographicLib datasets.'
 chroot "$target" /bin/bash -lc 'source /opt/ros/jazzy/setup.bash && ros2 run mavros install_geographiclib_datasets.sh'
 

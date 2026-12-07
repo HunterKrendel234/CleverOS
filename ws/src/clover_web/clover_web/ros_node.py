@@ -31,7 +31,7 @@ from tf2_msgs.msg import TFMessage
 
 from .critical import CriticalErrorStore, sensor_timeout_alerts
 from .map_data import Marker, markers_from_ros_msg
-from .telemetry import range_is_valid
+from .telemetry import range_reading_status
 from .transforms import FrameTransforms, quaternion_to_euler
 
 
@@ -59,7 +59,9 @@ class DashboardNode(Node):
             "range_m": None,
             "min_range": 0.0,
             "max_range": 0.0,
-            "last_valid": None,
+            "status": "offline",
+            "last_received": None,
+            "last_healthy": None,
         }
         self._pose: dict[str, Any] | None = None
         self._velocity: dict[str, Any] | None = None
@@ -163,20 +165,21 @@ class DashboardNode(Node):
     def _on_range(self, message: Range) -> None:
         now = time.monotonic()
         value = float(message.range)
-        valid = range_is_valid(value, float(message.min_range), float(message.max_range))
+        minimum, maximum = float(message.min_range), float(message.max_range)
+        status = range_reading_status(value, minimum, maximum)
         with self._lock:
             self._rangefinder.update(
                 {
-                    "enabled": self._rangefinder_enabled,
-                    "valid": valid,
+                    "valid": status == "valid",
+                    "status": status,
+                    "range_m": value if status == "valid" else None,
                     "last_received": now,
-                    "min_range": float(message.min_range),
-                    "max_range": float(message.max_range),
+                    "min_range": minimum,
+                    "max_range": maximum,
                 }
             )
-            if valid:
-                self._rangefinder["range_m"] = value
-                self._rangefinder["last_valid"] = now
+            if not math.isnan(value):
+                self._rangefinder["last_healthy"] = now
 
     def _on_pose(self, message: PoseStamped) -> None:
         p = message.pose.position
@@ -424,14 +427,10 @@ class DashboardNode(Node):
 
         fcu_age = now - (fcu["last_received"] or self._started_at)
         camera_age = now - (last_camera or self._started_at)
-        range_age = now - (rangefinder["last_valid"] or self._started_at)
-        rangefinder["valid"] = bool(
-            rangefinder["last_valid"] is not None
-            and range_age is not None
-            and range_age <= self._stale_timeout_sec
-        )
-        if not rangefinder["valid"]:
-            rangefinder["range_m"] = None
+        range_age = now - (rangefinder["last_healthy"] or self._started_at)
+        range_message_age = now - (rangefinder["last_received"] or self._started_at)
+        if range_message_age > self._stale_timeout_sec:
+            rangefinder.update(status="offline", valid=False, range_m=None)
 
         persistent = sensor_timeout_alerts(
             fcu_age=fcu_age,
@@ -440,6 +439,7 @@ class DashboardNode(Node):
             camera_age=camera_age,
             camera_enabled=self._camera_enabled,
             range_age=range_age,
+            range_message_age=range_message_age,
             range_enabled=self._rangefinder_enabled,
             timeout_sec=self._stale_timeout_sec,
         )

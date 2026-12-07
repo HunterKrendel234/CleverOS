@@ -9,6 +9,7 @@ from typing import Any
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
+from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Range
@@ -19,7 +20,7 @@ class VL53L1XNode(Node):
         super().__init__("vl53l1x_node")
         self._bus = int(self.declare_parameter("i2c_bus", 1).value)
         self._address = int(self.declare_parameter("i2c_address", 0x29).value)
-        self._mode = int(self.declare_parameter("ranging_mode", 1).value)
+        self._mode = int(self.declare_parameter("ranging_mode", 3).value)
         self._hardware_enabled = bool(
             self.declare_parameter("hardware_enabled", True).value
         )
@@ -64,10 +65,11 @@ class VL53L1XNode(Node):
             import VL53L1X
         except ImportError as exc:
             self._hardware_enabled = False
-            self.get_logger().warning(
-                "Optional VL53L1X hardware library is unavailable; publishing NaN ranges "
-                f"in software mode. Install requirements-hardware.txt on the Pi ({exc})"
-            )
+            if rclpy.ok():
+                self.get_logger().warning(
+                    "Optional VL53L1X hardware library is unavailable; publishing NaN ranges "
+                    f"in software mode. Install requirements-hardware.txt on the Pi ({exc})"
+                )
             return
 
         sensor: Any | None = None
@@ -79,9 +81,10 @@ class VL53L1XNode(Node):
             sensor.start_ranging(self._mode)
             self._sensor = sensor
             self._last_error_log = 0.0
-            self.get_logger().info(
-                f"VL53L1X ready on I2C bus {self._bus}, address 0x{self._address:02x}"
-            )
+            if rclpy.ok():
+                self.get_logger().info(
+                    f"VL53L1X ready on I2C bus {self._bus}, address 0x{self._address:02x}"
+                )
         except Exception as exc:  # hardware can appear after node startup
             if sensor is not None:
                 try:
@@ -97,6 +100,8 @@ class VL53L1XNode(Node):
             self._log_error(f"VL53L1X on bus {self._bus}, address 0x{self._address:02x}: {detail}")
 
     def _log_error(self, message: str) -> None:
+        if not rclpy.ok():
+            return
         now = time.monotonic()
         if self._last_error_log == 0.0:
             self.get_logger().error(message)
@@ -106,31 +111,39 @@ class VL53L1XNode(Node):
             self._last_error_log = now
 
     def _publish_range(self) -> None:
+        if not rclpy.ok():
+            return
         if self._sensor is None:
             self._open_sensor()
-            if self._sensor is None:
-                self._publisher.publish(self._make_message(math.nan))
-                return
+        range_m = math.nan
+        if self._sensor is not None:
+            try:
+                # Pimoroni returns millimetres, or a negative error code.
+                distance_m = float(self._sensor.get_distance()) / 1000.0
+                if math.isfinite(distance_m) and distance_m >= 0:
+                    if distance_m < self._min_range:
+                        range_m = -math.inf
+                    elif distance_m > self._max_range:
+                        range_m = math.inf
+                    else:
+                        range_m = distance_m
+            except Exception as exc:
+                if not rclpy.ok():
+                    return
+                self._log_error(f"VL53L1X read failed; retrying initialization: {exc}")
+                self._close_sensor()
+                self._next_open_attempt = time.monotonic() + 1.0
+        if not rclpy.ok():
+            return
         try:
-            distance_mm = float(self._sensor.get_distance())
-            distance_m = distance_mm / 1000.0
-            if distance_mm < 0 or not math.isfinite(distance_m):
-                range_m = math.nan
-            elif distance_m < self._min_range:
-                range_m = -math.inf
-            elif distance_m > self._max_range:
-                range_m = math.inf
-            else:
-                range_m = distance_m
             message = self._make_message(range_m)
             self._publisher.publish(message)
             if math.isfinite(range_m):
                 self._valid_publisher.publish(message)
-        except Exception as exc:
-            self._log_error(f"VL53L1X read failed; retrying initialization: {exc}")
-            self._close_sensor()
-            self._next_open_attempt = time.monotonic() + 1.0
-            self._publisher.publish(self._make_message(math.nan))
+        except rclpy_implementation.RCLError:
+            # SIGINT can invalidate the context between the check and publish.
+            if rclpy.ok():
+                raise
 
     def _make_message(self, range_m: float) -> Range:
         message = Range()

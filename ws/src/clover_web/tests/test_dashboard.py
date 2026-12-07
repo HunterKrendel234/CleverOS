@@ -21,8 +21,50 @@ from clover_web.critical import (
     sensor_timeout_alerts,
 )
 from clover_web.map_data import apply_live_markers, compute_map_image_bounds, load_map_info, parse_map_text, render_map_svg
-from clover_web.telemetry import telemetry_3d_payload
+from clover_web.telemetry import range_reading_status, status_payload, telemetry_3d_payload
 from clover_web.transforms import FrameTransforms
+
+
+class RangefinderTests(unittest.TestCase):
+    def test_out_of_range_readings_have_a_label_and_use_pose_altitude(self) -> None:
+        for reading, status, label in [
+            (-math.inf, "too_close", "< 0.03 м"),
+            (math.inf, "too_far", "> 4.00 м"),
+        ]:
+            with self.subTest(reading=reading):
+                self.assertEqual(range_reading_status(reading, 0.03, 4.0), status)
+                snapshot = {
+                    "rangefinder": {
+                        "enabled": True,
+                        "status": status,
+                        "valid": False,
+                        "range_m": None,
+                        "min_range": 0.03,
+                        "max_range": 4.0,
+                    },
+                    "pose": {"z": 1.5},
+                }
+                payload = status_payload(snapshot, wifi={}, aruco_map={}, cpu={}, critical_errors=[])
+                self.assertEqual(payload["rangefinder"]["formatted"], label)
+                self.assertIsNone(payload["rangefinder"]["range_m"])
+                telemetry = telemetry_3d_payload(snapshot)
+                self.assertFalse(telemetry["range_valid"])
+                self.assertEqual(telemetry["position"]["z"], 1.5)
+
+    def test_timeout_distinguishes_silence_from_invalid_readings(self) -> None:
+        self.assertEqual(range_reading_status(math.nan, 0.03, 4.0), "invalid")
+        for healthy_age, message_age, expected in [(0.1, 0.1, None), (4.0, 0.1, "измерений"), (4.0, 4.0, "сообщений")]:
+            with self.subTest(healthy_age=healthy_age, message_age=message_age):
+                alerts = sensor_timeout_alerts(
+                    fcu_age=0.1, fcu_received=True, fcu_connected=True,
+                    camera_age=0.1, camera_enabled=True, range_enabled=True,
+                    range_age=healthy_age, range_message_age=message_age,
+                )
+                if expected is None:
+                    self.assertEqual(alerts, [])
+                else:
+                    self.assertEqual(alerts[0]["code"], "rangefinder_lost")
+                    self.assertIn(expected, alerts[0]["detail"])
 
 
 class MapTests(unittest.TestCase):

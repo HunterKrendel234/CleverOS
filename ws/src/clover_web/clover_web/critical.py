@@ -86,6 +86,7 @@ def sensor_timeout_alerts(
     range_age: float,
     range_enabled: bool,
     timeout_sec: float = 3.0,
+    range_message_age: float | None = None,
 ) -> list[dict[str, object]]:
     """Build persistent FCU, camera, and rangefinder alerts from their ages."""
     timeout = max(0.1, float(timeout_sec))
@@ -106,11 +107,14 @@ def sensor_timeout_alerts(
             )
         )
     if range_enabled and range_age > timeout:
+        detail = f"Нет корректных измерений /rangefinder/range более {timeout:g} секунд"
+        if range_message_age is not None and range_message_age > timeout:
+            detail = f"Нет сообщений /rangefinder/range более {timeout:g} секунд"
         alerts.append(
             hardware_alert(
                 "rangefinder_lost",
                 "Нет данных с лазерного дальномера",
-                f"Нет корректных измерений /rangefinder/range более {timeout:g} секунд",
+                detail,
             )
         )
     return alerts

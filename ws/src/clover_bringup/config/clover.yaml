@@ -112,7 +112,7 @@ rangefinder_tf:
 rangefinder:
   i2c_bus: 1
   i2c_address: 41
-  ranging_mode: 1
+  ranging_mode: 3  # Long mode supports the configured 4 m maximum.
   frame_id: rangefinder
   topic: /rangefinder/range
   publish_rate: 15.0
@@ -133,7 +133,9 @@ led:
   rainbow_period: 5.0
 
 mavros:
-  fcu_url: serial:///dev/ttyAMA0:921600
+  fcu_conn: auto  # auto, usb, or uart
+  fcu_url: ""  # An explicit MAVROS URL overrides fcu_conn.
+  fcu_baud: 921600
   gcs_url: ""
   tgt_system: "1"
   tgt_component: "1"

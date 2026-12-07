@@ -26,6 +26,66 @@
     logs: { socket: null, paused: false, records: [], reconnectTimer: null },
   };
 
+  const themeKey = "clover-docs-theme";
+  const themeRoot = document.documentElement;
+  const themeToggle = byId("theme-toggle");
+  function applyTheme(theme) {
+    const light = theme === "light";
+    themeRoot.dataset.theme = light ? "light" : "dark";
+    themeToggle.textContent = light ? "☾" : "☀";
+    themeToggle.title = light ? "Тёмная тема" : "Светлая тема";
+    themeToggle.setAttribute("aria-pressed", String(light));
+    const palette = getComputedStyle(themeRoot);
+    document.querySelector('meta[name="theme-color"]').content = palette.getPropertyValue("--bg").trim();
+
+    const background = palette.getPropertyValue("--scene-bg").trim();
+    state.three?.scene.background.set(background);
+    state.calibrationThree?.scene.background.set(background);
+    state.calibrationThree?.horizon.material.color.set(palette.getPropertyValue("--grid-center").trim());
+    if (state.three) {
+      const { grid, gridDivisions } = state.three;
+      const colors = grid.geometry.attributes.color;
+      const center = new THREE.Color(palette.getPropertyValue("--grid-center").trim());
+      const line = new THREE.Color(palette.getPropertyValue("--grid-line").trim());
+      for (let i = 0; i < colors.count; i += 4) {
+        const color = i / 4 === gridDivisions / 2 ? center : line;
+        for (let j = i; j < i + 4; j++) colors.setXYZ(j, color.r, color.g, color.b);
+      }
+      colors.needsUpdate = true;
+    }
+  }
+
+  function savedTheme() {
+    try { return localStorage.getItem(themeKey); } catch { return null; }
+  }
+
+  themeToggle.addEventListener("click", () => {
+    const theme = themeRoot.dataset.theme === "light" ? "dark" : "light";
+    try { localStorage.setItem(themeKey, theme); } catch { /* Storage is optional. */ }
+    applyTheme(theme);
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key === themeKey || event.key === null) applyTheme(savedTheme());
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) applyTheme(savedTheme());
+  });
+  applyTheme(savedTheme());
+
+  function terminalUrl(path) {
+    if (themeRoot.dataset.theme !== "light") return path;
+    const palette = getComputedStyle(themeRoot);
+    const foreground = palette.getPropertyValue("--text").trim();
+    const theme = {
+      background: palette.getPropertyValue("--surface").trim(),
+      foreground,
+      cursor: foreground,
+      black: foreground,
+      white: palette.getPropertyValue("--text-secondary").trim(),
+    };
+    return `${path}?theme=${encodeURIComponent(JSON.stringify(theme))}`;
+  }
+
   function navigate(page) {
     document.querySelectorAll(".nav-item[data-page]").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
     document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `page-${page}`));
@@ -51,8 +111,8 @@
       }
     }
     const terminal = document.querySelector("#page-terminal iframe");
-    if (page === "terminal") terminal.src = terminal.dataset.src;
-    else if (terminal.hasAttribute("src")) terminal.removeAttribute("src");
+    if (page === "terminal" && !terminal.hasAttribute("src")) terminal.src = terminalUrl(terminal.dataset.src);
+    else if (page !== "terminal" && terminal.hasAttribute("src")) terminal.removeAttribute("src");
     if (page === "visualization") requestAnimationFrame(resizeScene);
     if (page === "calibration") requestAnimationFrame(resizeCalibrationScene);
     if (page === "logs") startLogsStream();
@@ -175,8 +235,9 @@
       ? `${battery.voltage.toFixed(2)} В`
       : "Нет данных";
     const range = data.rangefinder || {};
-    byId("range-main").textContent = range.valid ? range.formatted : "—";
-    byId("range-detail").textContent = range.enabled ? "Лазерный дальномер" : "Отключён";
+    byId("range-main").textContent = range.enabled ? (range.formatted || "—") : "—";
+    const rangeDetails = { offline: "Нет данных", invalid: "Некорректное измерение" };
+    byId("range-detail").textContent = range.enabled ? (rangeDetails[range.status] || "Лазерный дальномер") : "Отключён";
     const cpu = data.cpu || {};
     byId("cpu-main").textContent = Number.isFinite(cpu.temperature_c) ? `${cpu.temperature_c.toFixed(1)} °C` : "—";
     byId("cpu-detail").textContent = Number.isFinite(cpu.load_pct) ? `CPU ${cpu.load_pct.toFixed(0)}%` : "CPU —";
@@ -759,7 +820,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       return;
     }
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x111114);
+    scene.background = new THREE.Color();
     const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 250);
     camera.up.set(0, 0, 1);
     camera.position.set(3.2, -4.2, 3.6);
@@ -778,7 +839,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     key.position.set(-4, -5, 9);
     scene.add(key);
 
-    const grid = new THREE.GridHelper(16, 32, 0x2e2e36, 0x1e1e24);
+    const gridDivisions = 32;
+    const grid = new THREE.GridHelper(16, gridDivisions);
     grid.rotation.x = Math.PI / 2;
     grid.position.z = -0.008;
     grid.material.transparent = true;
@@ -822,6 +884,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
 
     state.three = {
       scene,
+      grid,
+      gridDivisions,
       camera,
       renderer,
       controls,
@@ -878,7 +942,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       return;
     }
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x111114);
+    scene.background = new THREE.Color();
     const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 40);
     camera.up.set(0, 0, 1);
     camera.position.set(1.35, -1.65, 1.15);
@@ -895,7 +959,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
 
     const horizon = new THREE.Mesh(
       new THREE.RingGeometry(0.56, 0.57, 72),
-      new THREE.MeshBasicMaterial({ color: 0x3f3f46, side: THREE.DoubleSide, transparent: true, opacity: 0.7 }),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, opacity: 0.7 }),
     );
     horizon.position.z = -0.12;
     scene.add(horizon);
@@ -905,6 +969,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
 
     state.calibrationThree = {
       scene,
+      horizon,
       camera,
       renderer,
       drone,
@@ -1071,4 +1136,5 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     console.error("Unable to initialize dashboard 3D scene", error);
     byId("scene-message").textContent = "Не удалось запустить 3D визуализацию";
   }
+  applyTheme(themeRoot.dataset.theme);
 })();

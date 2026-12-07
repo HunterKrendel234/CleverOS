@@ -70,7 +70,7 @@ EOF
 fi
 cmdline="$ROOTFS/boot/firmware/cmdline.txt"
 if [[ -f $cmdline ]]; then
-    sed -E -i 's/(^|[[:space:]])console=(serial0|ttyAMA0|ttyS0),[^[:space:]]+/ /g; s/[[:space:]]+/ /g; s/^ //; s/ $//' "$cmdline"
+    sed -E -i ':serial; s/(^|[[:space:]])console=(serial0|ttyAMA0|ttyS0)(,[^[:space:]]*)?([[:space:]]|$)/ /g; t serial; s/[[:space:]]+/ /g; s/^ //; s/ $//' "$cmdline"
 fi
 
 if ! chroot "$ROOTFS" /usr/bin/getent passwd clover >/dev/null; then
@@ -117,7 +117,7 @@ chroot "$ROOTFS" /usr/bin/chown -R clover:clover /home/clover
 systemctl --root="$ROOTFS" enable clover-growroot.service avahi-daemon.service NetworkManager.service chrony.service \
     clover-wifi.service clover.service clover-web-backend.service clover-web.service clover-ttyd.service clover-autocalib.service
 systemctl --root="$ROOTFS" disable clover-show.service nginx.service 2>/dev/null || true
-systemctl --root="$ROOTFS" mask ttyd.service
+systemctl --root="$ROOTFS" mask ttyd.service serial-getty@ttyAMA0.service serial-getty@ttyS0.service
 chroot "$ROOTFS" /usr/sbin/nginx -t
 # Use the installed routes on a temporary loopback listener for the HTTP smoke test.
 sed -e 's/listen 80 default_server;/listen 127.0.0.1:18080 default_server;/' \

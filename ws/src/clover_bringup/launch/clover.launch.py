@@ -32,6 +32,26 @@ def _resolve_camera_info_url(camera_cfg: dict, bringup_share: Path) -> str:
     return candidate.resolve().as_uri()
 
 
+def _resolve_fcu_url(config: dict) -> str:
+    url = config.get("fcu_url")
+    if url and url.strip().lower() not in ("", "auto"):
+        return url
+
+    mode = str(config.get("fcu_conn", "auto")).strip().lower()
+    if mode not in ("auto", "usb", "uart"):
+        raise ValueError(f"Unknown mavros.fcu_conn: {mode!r}")
+
+    device = "/dev/ttyAMA0"
+    if mode in ("auto", "usb"):
+        usb_device = next(
+            (path for path in ("/dev/ttyACM0", "/dev/ttyUSB0") if Path(path).exists()),
+            None,
+        )
+        if usb_device or mode == "usb":
+            device = usb_device or "/dev/ttyACM0"
+    return f"serial://{device}:{int(config.get('fcu_baud', 921600))}"
+
+
 def _launch_camera(context, *args, **kwargs):
     del args, kwargs
     config_path = Path(LaunchConfiguration("config_file").perform(context))
@@ -76,7 +96,7 @@ def _launch_camera(context, *args, **kwargs):
                 launch_arguments={
                     "pluginlists_yaml": str(config_dir / "mavros_plugins.yaml"),
                     "config_yaml": str(config_dir / "mavros_px4.yaml"),
-                    "fcu_url": mavros_config.get("fcu_url", "serial:///dev/ttyAMA0:921600"),
+                    "fcu_url": _resolve_fcu_url(mavros_config),
                     "gcs_url": mavros_config.get("gcs_url", ""),
                     "tgt_system": str(mavros_config.get("tgt_system", "1")),
                     "tgt_component": str(mavros_config.get("tgt_component", "1")),
