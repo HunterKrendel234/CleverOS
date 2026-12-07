@@ -14,6 +14,7 @@ import rclpy
 from clover_msgs.srv import SetLEDEffect
 from mavros_msgs.msg import RCIn, State, StatusText
 from mavros_msgs.srv import CommandLong
+from rcl_interfaces.msg import Log
 from rclpy.impl.implementation_singleton import rclpy_implementation
 from sensor_msgs.msg import BatteryState
 from std_srvs.srv import Trigger
@@ -168,6 +169,7 @@ class PeripheralTests(unittest.TestCase):
             node = LedNode()
         try:
             driver.begin.assert_called_once()
+            self.assertEqual(ws281x.PixelStrip.call_args.kwargs["strip_type"], ws281x.WS2811_STRIP_GRB)
             driver.setPixelColor.assert_any_call(0, (12, 24, 36))
             driver.show.assert_called_once()
             self.assertEqual(node._last_state, ("fill", 12, 24, 36, True))
@@ -211,7 +213,7 @@ class PeripheralTests(unittest.TestCase):
                 node = LedNode()
             self.addCleanup(node.destroy_node)
 
-            self.assertEqual(node._last_state, ("fill", 32, 32, 32, True))
+            self.assertEqual(node._last_state, ("fill", 255, 255, 255, True))
             state = State(connected=True, mode="STABILIZED")
             node._on_fcu_state(state)
             self.assertEqual(node._effect, "rainbow")
@@ -224,11 +226,12 @@ class PeripheralTests(unittest.TestCase):
             self.assertEqual(node._last_state, ("fill", 12, 34, 56, True))
 
             node._on_rc(RCIn(channels=[1000, 1500, 2000, 2200]))
-            self.assertEqual((node._effect, node._color), ("fill", (0, 255, 0)))
+            self.assertEqual((node._effect, node._color), ("fill", (30, 180, 50)))
             for mode, color in (
-                ("ALTCTL", (255, 255, 0)),
-                ("POSCTL", (0, 0, 255)),
-                ("OFFBOARD", (180, 0, 255)),
+                ("ACRO", (245, 155, 0)),
+                ("ALTCTL", (255, 255, 40)),
+                ("POSCTL", (50, 100, 220)),
+                ("OFFBOARD", (220, 20, 250)),
             ):
                 with self.subTest(mode=mode):
                     state.mode = mode
@@ -237,10 +240,14 @@ class PeripheralTests(unittest.TestCase):
 
             now += 2.1
             node._check_rc()
-            self.assertEqual(node._color, (180, 0, 255))
+            self.assertEqual(node._color, (220, 20, 250))
             state.mode = "POSCTL"
             node._on_fcu_state(state)
-            self.assertEqual(node._color, (0, 0, 255))
+            self.assertEqual(node._color, (50, 100, 220))
+            for mode in ("AUTO.LAND", "AUTO.RTL", "AUTO.MISSION", "RATTITUDE"):
+                state.mode = mode
+                node._on_fcu_state(state)
+                self.assertEqual(node._color, (50, 100, 220))
             node._on_rc(RCIn(channels=[1500] * 4))
             now += 2.1
             node._check_rc()
@@ -253,7 +260,9 @@ class PeripheralTests(unittest.TestCase):
             node = LedNode()
         self.addCleanup(node.destroy_node)
         node._on_fcu_state(State(connected=True, mode="STABILIZED"))
-        low_cells = BatteryState(voltage=11.4, cell_voltage=[3.4, 4.0, 4.0])
+        node._on_battery(BatteryState(voltage=11.4, cell_voltage=[1.9, 3.7, 3.8]))
+        self.assertEqual(node._effect, "rainbow")
+        low_cells = BatteryState(voltage=11.4, cell_voltage=[3.55, 4.0, 4.0])
         node._on_battery(low_cells)
         self.assertEqual((node._effect, node._color), ("blink_fast", (255, 0, 0)))
 
@@ -263,8 +272,21 @@ class PeripheralTests(unittest.TestCase):
         self.assertEqual(node._color, (42, 0, 0))
         node._on_battery(BatteryState(voltage=11.4))
         self.assertEqual(node._effect, "rainbow")
-        node._on_battery(BatteryState(voltage=10.4))
+        node._on_battery(BatteryState(voltage=10.65))
         self.assertEqual((node._effect, node._color), ("blink_fast", (255, 0, 0)))
+
+    def test_led_flashes_red_on_errors_except_reference_ignore_message(self) -> None:
+        with patch.object(LedNode, "_initialize_strip"):
+            node = LedNode()
+        self.addCleanup(node.destroy_node)
+        node._on_log(Log(level=Log.ERROR, msg="[lpe] vision position timeout"))
+        node._on_log(Log(level=Log.WARN, msg="warning"))
+        self.assertEqual((node._effect, node._color), ("fill", (255, 255, 255)))
+        node._on_log(Log(level=Log.ERROR, msg="flight controller disconnected"))
+        node._on_log(Log(level=Log.ERROR, msg="repeated error"))
+        self.assertEqual((node._effect, node._color), ("flash", (255, 0, 0)))
+        node._restore_flash_effect()
+        self.assertEqual((node._effect, node._color), ("fill", (255, 255, 255)))
 
     def test_rangefinder_publishes_out_of_range_without_a_valid_measurement(self) -> None:
         node = SimpleNamespace(

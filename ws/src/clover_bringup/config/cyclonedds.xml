@@ -15,11 +15,12 @@
     <Internal>
       <MaxParticipants>32</MaxParticipants>
       <DefragReliableMaxSamples>8</DefragReliableMaxSamples>
-      <DefragUnreliableMaxSamples>2</DefragUnreliableMaxSamples>
+      <DefragUnreliableMaxSamples>4</DefragUnreliableMaxSamples>
       <DeliveryQueueMaxSamples>64</DeliveryQueueMaxSamples>
       <Watermarks>
         <WhcAdaptive>true</WhcAdaptive>
-        <WhcHigh>250kB</WhcHigh>
+        <!-- A raw 640x480 BGR frame is 921600 bytes before serialization. -->
+        <WhcHigh>1MB</WhcHigh>
         <WhcHighInit>32kB</WhcHighInit>
         <WhcLow>16kB</WhcLow>
       </Watermarks>

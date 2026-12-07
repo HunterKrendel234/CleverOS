@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -9,6 +8,7 @@
 #include <vector>
 
 #include <cv_bridge/cv_bridge.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <mavros_msgs/msg/optical_flow_rad.hpp>
@@ -29,8 +29,6 @@
 
 namespace clover_core
 {
-
-using namespace std::chrono_literals;
 
 class OpticalFlowNode final : public rclcpp::Node
 {
@@ -127,6 +125,11 @@ private:
     const std_msgs::msg::Header & header, const cv::Mat & image,
     double shift_x, double shift_y, double quality)
   {
+    if (debug_pub_->get_subscription_count() == 0 &&
+      debug_pub_->get_intra_process_subscription_count() == 0)
+    {
+      return;
+    }
     cv::Mat overlay = image.clone();
     draw_flow(overlay, shift_x, shift_y, quality);
     auto debug = cv_bridge::CvImage(
@@ -203,9 +206,8 @@ private:
     try {
       const auto matrix = camera_matrix(*info);
       const cv::Mat distortion(info->d, true);
-      const cv_bridge::CvImagePtr converted = cv_bridge::toCvCopy(
-        message, sensor_msgs::image_encodings::MONO8);
-      cv::Mat view = converted->image;
+      const auto shared_image = cv_bridge::toCvShare(message);
+      cv::Mat view = shared_image->image;
       if (!roi_initialized_) {
         roi_ = calculate_roi(*message, *info, matrix, distortion);
         roi_initialized_ = true;
@@ -213,12 +215,16 @@ private:
       if (roi_.width > 0) {
         view = view(roi_);
       }
+      if (shared_image->encoding != sensor_msgs::image_encodings::MONO8) {
+        view = cv_bridge::cvtColor(std::make_shared<cv_bridge::CvImage>(
+            message->header, shared_image->encoding, view), sensor_msgs::image_encodings::MONO8)->image;
+      }
       cv::Mat current;
       view.convertTo(current, CV_32F);
       if (previous_.empty() || (stamp - previous_stamp_).seconds() > 0.1 || stamp <= previous_stamp_) {
-        previous_ = current.clone();
+        previous_ = std::move(current);
         previous_stamp_ = stamp;
-        cv::createHanningWindow(hann_, current.size(), CV_32F);
+        cv::createHanningWindow(hann_, previous_.size(), CV_32F);
         return;
       }
 
@@ -243,11 +249,14 @@ private:
       flow_camera.vector.x = flow_y;
       flow_camera.vector.y = -flow_x;
       geometry_msgs::msg::Vector3Stamped flow_fcu;
+      geometry_msgs::msg::TransformStamped camera_to_fcu;
       try {
-        tf_buffer_.transform(flow_camera, flow_fcu, fcu_frame_id_, 100ms);
+        camera_to_fcu = tf_buffer_.lookupTransform(
+          fcu_frame_id_, message->header.frame_id, tf2::TimePointZero, tf2::Duration::zero());
+        tf2::doTransform(flow_camera, flow_fcu, camera_to_fcu);
       } catch (const tf2::TransformException & error) {
         RCLCPP_DEBUG(get_logger(), "Flow transform unavailable: %s", error.what());
-        previous_ = current.clone();
+        previous_ = std::move(current);
         previous_stamp_ = stamp;
         publish_debug(message->header, view, shift.x, shift.y, response);
         return;
@@ -255,7 +264,7 @@ private:
 
       const auto integration = stamp - previous_stamp_;
       if (integration.nanoseconds() <= 0) {
-        previous_ = current.clone();
+        previous_ = std::move(current);
         previous_stamp_ = stamp;
         return;
       }
@@ -267,12 +276,15 @@ private:
       flow_.integrated_ygyro = static_cast<float>(flow_gyro_default_);
       flow_.integrated_zgyro = static_cast<float>(flow_gyro_default_);
       flow_.quality = static_cast<uint8_t>(std::clamp(response * 255.0, 0.0, 255.0));
-      if (calc_flow_gyro_) {
+      if (calc_flow_gyro_ &&
+        tf_buffer_.canTransform(message->header.frame_id, local_frame_id_, stamp) &&
+        tf_buffer_.canTransform(message->header.frame_id, local_frame_id_, previous_stamp_))
+      {
         try {
           const auto previous_transform = tf_buffer_.lookupTransform(
             message->header.frame_id, local_frame_id_, previous_stamp_);
           const auto current_transform = tf_buffer_.lookupTransform(
-            message->header.frame_id, local_frame_id_, stamp, 100ms);
+            message->header.frame_id, local_frame_id_, stamp);
           tf2::Quaternion previous_rotation, current_rotation;
           tf2::fromMsg(previous_transform.transform.rotation, previous_rotation);
           tf2::fromMsg(current_transform.transform.rotation, current_rotation);
@@ -283,7 +295,7 @@ private:
           gyro.vector.y = -delta.y();
           gyro.vector.z = -delta.z();
           geometry_msgs::msg::Vector3Stamped gyro_fcu;
-          tf_buffer_.transform(gyro, gyro_fcu, fcu_frame_id_, 100ms);
+          tf2::doTransform(gyro, gyro_fcu, camera_to_fcu);
           flow_.integrated_xgyro = static_cast<float>(gyro_fcu.vector.x);
           flow_.integrated_ygyro = static_cast<float>(gyro_fcu.vector.y);
           flow_.integrated_zgyro = static_cast<float>(gyro_fcu.vector.z);
@@ -300,7 +312,7 @@ private:
       velocity.twist.angular.y = flow_fcu.vector.y / integration.seconds();
       velocity_pub_->publish(velocity);
 
-      previous_ = current.clone();
+      previous_ = std::move(current);
       previous_stamp_ = stamp;
       publish_debug(message->header, view, shift.x, shift.y, response);
     } catch (const cv_bridge::Exception & error) {

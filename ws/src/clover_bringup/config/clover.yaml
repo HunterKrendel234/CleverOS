@@ -70,11 +70,11 @@ vpe_publisher:
 
 camera_ros:
   role: video
-  width: 1280
-  height: 960
+  width: 640
+  height: 480
   format: BGR888
   frame_id: main_camera_optical
-  camera_info_file: fisheye_cam_1280x960.yaml
+  camera_info_file: fisheye_cam_640x480.yaml
   FrameDurationLimits: [33333, 33333]
 
 # Крепление камеры по умолчанию в Clover: direction_z=down, direction_y=backward.
@@ -98,6 +98,7 @@ camera_splitter:
   output_height: 240
   output_fps: 30.0
   throttled_fps: 5.0
+  jpeg_quality: 80
 
 rangefinder_tf:
   parent_frame: base_link
@@ -126,15 +127,17 @@ led:
   brightness: 64
   hardware_enabled: true
   startup_effect: fill
-  startup_rgb: [32, 32, 32]
+  startup_rgb: [255, 255, 255]
   led_notify: true
-  low_battery_cell_voltage: 3.5
+  low_battery_cell_voltage: 3.6
   battery_cell_count: 3  # Used when MAVROS only reports pack voltage.
   mode_colors:
-    auto_land: [0, 255, 255]
-    auto_rtl: [0, 128, 255]
-    auto_mission: [0, 128, 255]
-    rattitude: [255, 128, 0]
+    acro: [245, 155, 0]
+    stabilized: [30, 180, 50]
+    altctl: [255, 255, 40]
+    posctl: [50, 100, 220]
+    offboard: [220, 20, 250]
+    # Optional overrides: auto_land, auto_rtl, auto_mission, rattitude.
   blink_rate: 2.0
   blink_fast_rate: 4.0
   fade_period: 0.5

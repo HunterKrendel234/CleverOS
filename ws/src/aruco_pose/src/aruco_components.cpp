@@ -254,21 +254,19 @@ private:
       return;
     }
     try {
-      cv::Mat image = cv_bridge::toCvCopy(message, sensor_msgs::image_encodings::BGR8)->image;
-      const auto matrix = camera_matrix(*camera_info_);
-      const auto distortion = distortion_coefficients(*camera_info_);
+      const auto grayscale = cv_bridge::toCvShare(message, sensor_msgs::image_encodings::MONO8);
       std::vector<int> ids;
-      std::vector<std::vector<cv::Point2f>> corners, rejected;
+      std::vector<std::vector<cv::Point2f>> corners;
 #if CLOVER_HAS_MODERN_ARUCO
-      detector_->detectMarkers(image, corners, ids, rejected);
+      detector_->detectMarkers(grayscale->image, corners, ids);
 #else
-      cv::aruco::detectMarkers(image, dictionary_, corners, ids, detector_parameters_, rejected);
+      cv::aruco::detectMarkers(grayscale->image, dictionary_, corners, ids, detector_parameters_);
 #endif
       MarkerArray output;
       output.header = message->header;
       std::vector<cv::Vec3d> rotations, translations;
       geometry_msgs::msg::TransformStamped vertical;
-      if (estimate_poses_ && !known_vertical_.empty()) {
+      if (estimate_poses_ && !ids.empty() && !known_vertical_.empty()) {
         try {
           vertical = tf_buffer_.lookupTransform(
             message->header.frame_id, known_vertical_,
@@ -279,7 +277,10 @@ private:
             "Known vertical transform unavailable: %s", error.what());
         }
       }
+      cv::Mat matrix, distortion;
       if (estimate_poses_ && !ids.empty()) {
+        matrix = camera_matrix(*camera_info_);
+        distortion = distortion_coefficients(*camera_info_);
         rotations.resize(ids.size());
         translations.resize(ids.size());
         for (size_t index = 0; index < ids.size(); ++index) {
@@ -328,17 +329,19 @@ private:
         transform_broadcaster_->sendTransform(transforms);
       }
       marker_pub_->publish(output);
-      cv::aruco::drawDetectedMarkers(image, corners, ids);
-      if (estimate_poses_) {
+      if (debug_pub_->get_subscription_count() > 0 ||
+        debug_pub_->get_intra_process_subscription_count() > 0)
+      {
+        const auto debug = cv_bridge::toCvCopy(message, sensor_msgs::image_encodings::BGR8);
+        cv::aruco::drawDetectedMarkers(debug->image, corners, ids);
         for (size_t index = 0; index < rotations.size(); ++index) {
-          cv::drawFrameAxes(image, matrix, distortion, rotations[index], translations[index],
+          cv::drawFrameAxes(debug->image, matrix, distortion, rotations[index], translations[index],
             static_cast<float>(std::max(length_, 0.01) * 0.5));
         }
+        auto debug_message = std::make_unique<sensor_msgs::msg::Image>();
+        debug->toImageMsg(*debug_message);
+        debug_pub_->publish(std::move(debug_message));
       }
-      auto debug = cv_bridge::CvImage(
-        message->header, sensor_msgs::image_encodings::BGR8, image).toImageMsg();
-      debug_pub_->publish(
-        std::make_unique<sensor_msgs::msg::Image>(std::move(*debug)));
     } catch (const cv_bridge::Exception & error) {
       RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Image conversion failed: %s", error.what());
     } catch (const cv::Exception & error) {

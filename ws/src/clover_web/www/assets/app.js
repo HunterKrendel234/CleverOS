@@ -11,7 +11,11 @@
   };
   const mapUrl = "/api/aruco_map.png";
   const encodeTopicPath = (topic) => String(topic).split("/").map(encodeURIComponent).join("/");
-  const streamUrl = (topic) => topic === "/aruco_map/image" ? mapUrl : `/stream/stream?topic=${encodeTopicPath(topic)}&type=mjpeg&qos_profile=sensor_data`;
+  const streamUrl = (topic) => {
+    if (topic === "/aruco_map/image") return mapUrl;
+    const type = topic === "/main_camera/image_raw_throttled" ? "ros_compressed" : "mjpeg";
+    return `/stream/stream?topic=${encodeTopicPath(topic)}&type=${type}&qos_profile=sensor_data`;
+  };
   const byId = (id) => document.getElementById(id);
   const state = {
     status: null,

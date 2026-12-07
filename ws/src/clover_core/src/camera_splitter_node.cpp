@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -8,10 +9,13 @@
 #include <utility>
 
 #include <cv_bridge/cv_bridge.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
+#include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/region_of_interest.hpp>
 #include <std_msgs/msg/header.hpp>
@@ -39,9 +43,13 @@ public:
     output_height_ = declare_parameter<int>("output_height", 240);
     output_fps_ = declare_parameter<double>("output_fps", 30.0);
     throttled_fps_ = declare_parameter<double>("throttled_fps", 5.0);
+    jpeg_quality_ = declare_parameter<int>("jpeg_quality", 80);
 
     if (output_width_ <= 0 || output_height_ <= 0) {
       throw std::invalid_argument("output_width and output_height must be positive");
+    }
+    if (jpeg_quality_ < 0 || jpeg_quality_ > 100) {
+      throw std::invalid_argument("jpeg_quality must be between 0 and 100");
     }
     if (!std::isfinite(output_fps_) || output_fps_ <= 0.0 ||
       !std::isfinite(throttled_fps_) || throttled_fps_ <= 0.0)
@@ -55,6 +63,8 @@ public:
       output_camera_info_topic, qos);
     throttled_publisher_ = create_publisher<sensor_msgs::msg::Image>(
       throttled_image_topic, qos);
+    compressed_throttled_publisher_ = create_publisher<sensor_msgs::msg::CompressedImage>(
+      throttled_image_topic + "/compressed", qos);
 
     camera_info_subscription_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       input_camera_info_topic, qos,
@@ -75,6 +85,14 @@ public:
 
 private:
   using SteadyClock = std::chrono::steady_clock;
+  using FrameTime = std::chrono::time_point<SteadyClock, std::chrono::duration<double>>;
+
+  static FrameTime next_frame_time(FrameTime deadline, FrameTime now, double fps)
+  {
+    const auto period = std::chrono::duration<double>(1.0 / fps);
+    // Keep the cadence across small arrival-time jitter, without catching up in bursts.
+    return std::max(deadline, now - period / 2) + period;
+  }
 
   static void scale_roi(sensor_msgs::msg::RegionOfInterest & roi, double scale_x, double scale_y)
   {
@@ -113,11 +131,37 @@ private:
     bool publish_hd,
     SteadyClock::time_point now)
   {
-    if (publish_hd && message) {
-      throttled_publisher_->publish(std::move(message));
-      has_published_hd_ = true;
-      last_hd_publish_ = now;
+    if (!publish_hd) {
+      return;
     }
+    const bool raw_requested = throttled_publisher_->get_subscription_count() > 0 ||
+      throttled_publisher_->get_intra_process_subscription_count() > 0;
+    const bool jpeg_requested = compressed_throttled_publisher_->get_subscription_count() > 0 ||
+      compressed_throttled_publisher_->get_intra_process_subscription_count() > 0;
+    if (!raw_requested && !jpeg_requested) {
+      return;
+    }
+    if (jpeg_requested) {
+      try {
+        const auto encoding = sensor_msgs::image_encodings::isMono(message->encoding) ?
+          sensor_msgs::image_encodings::MONO8 : sensor_msgs::image_encodings::BGR8;
+        const auto image = cv_bridge::toCvShare(*message, {}, encoding);
+        auto compressed = std::make_unique<sensor_msgs::msg::CompressedImage>();
+        compressed->header = message->header;
+        compressed->format = "jpeg";
+        if (!cv::imencode(".jpg", image->image, compressed->data, {cv::IMWRITE_JPEG_QUALITY, jpeg_quality_})) {
+          throw std::runtime_error("OpenCV JPEG encoding failed");
+        }
+        compressed_throttled_publisher_->publish(std::move(compressed));
+      } catch (const std::exception & error) {
+        RCLCPP_ERROR_THROTTLE(
+          get_logger(), *get_clock(), 5000, "Could not encode throttled camera frame: %s", error.what());
+      }
+    }
+    if (raw_requested) {
+      throttled_publisher_->publish(std::move(message));
+    }
+    next_hd_publish_ = next_frame_time(next_hd_publish_, now, throttled_fps_);
   }
 
   void handle_image(sensor_msgs::msg::Image::UniquePtr message)
@@ -128,17 +172,13 @@ private:
     }
 
     const auto now = SteadyClock::now();
-    const bool publish_fast = !has_published_fast_ ||
-      std::chrono::duration<double>(now - last_fast_publish_).count() >= 1.0 / output_fps_;
-    const bool publish_hd = !has_published_hd_ ||
-      std::chrono::duration<double>(now - last_hd_publish_).count() >= 1.0 / throttled_fps_;
+    const bool publish_fast = now >= next_fast_publish_;
+    const bool publish_hd = now >= next_hd_publish_;
 
     if (publish_fast) {
       try {
-        // The input remains owned by this callback while cv_bridge reads its pixel buffer.
-        const auto borrowed_image = std::shared_ptr<const sensor_msgs::msg::Image>(
-          message.get(), [](const sensor_msgs::msg::Image *) {});
-        const auto cv_image = cv_bridge::toCvShare(borrowed_image, message->encoding);
+        // The callback owns the image for the lifetime of this view.
+        const auto cv_image = cv_bridge::toCvShare(*message, {}, message->encoding);
         cv::Mat resized;
         const auto interpolation = output_width_ <= static_cast<int>(message->width) &&
           output_height_ <= static_cast<int>(message->height) ? cv::INTER_AREA : cv::INTER_LINEAR;
@@ -150,8 +190,7 @@ private:
           message->header, message->encoding, std::move(resized)).toImageMsg();
         image_publisher_->publish(
           std::make_unique<sensor_msgs::msg::Image>(std::move(*scaled_message)));
-        has_published_fast_ = true;
-        last_fast_publish_ = now;
+        next_fast_publish_ = next_frame_time(next_fast_publish_, now, output_fps_);
 
         sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info;
         {
@@ -188,17 +227,17 @@ private:
 
   int output_width_;
   int output_height_;
+  int jpeg_quality_;
   double output_fps_;
   double throttled_fps_;
-  bool has_published_fast_{false};
-  bool has_published_hd_{false};
-  SteadyClock::time_point last_fast_publish_{};
-  SteadyClock::time_point last_hd_publish_{};
+  FrameTime next_fast_publish_{};
+  FrameTime next_hd_publish_{};
   std::mutex camera_info_mutex_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr latest_camera_info_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr image_publisher_;
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_publisher_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr throttled_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr compressed_throttled_publisher_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_subscription_;
 };

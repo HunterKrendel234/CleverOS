@@ -1,0 +1,20 @@
+image_width: 640
+image_height: 480
+camera_name: main_camera_optical
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [332.47884746146343, 0.0, 320.0, 0.0, 333.1761847948052, 240.0, 0.0, 0.0, 1.0]
+distortion_model: rational_polynomial
+distortion_coefficients:
+  rows: 1
+  cols: 8
+  data: [0.215356885, -0.117472846, -0.000306197672, -0.000109444025, -0.00453657258, 0.573090623, -0.127574577, -0.0286125589]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [332.47884746146343, 0.0, 324.38022493658536, 0.0, 0.0, 333.1761847948052, 219.6445547142857, 0.0, 0.0, 0.0, 1.0, 0.0]
