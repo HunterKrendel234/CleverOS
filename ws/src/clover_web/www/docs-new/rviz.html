@@ -47,6 +47,8 @@
         <h1>Визуализация: панель, RViz2 и rqt</h1>
         <p class="docs-lead">Встроенная 3D-панель CloverOS без настройки ПК, а также подключение десктопных инструментов ROS 2 (RViz2 и rqt).</p>
         
+<p><strong>Простыми словами.</strong> Для первой проверки откройте «3D визуализация» в браузере. Там видно положение дрона относительно меток, высоту и наклон. RViz2 и rqt пригодятся позже, когда нужно посмотреть дерево координат или построить график датчика.</p>
+
 <h2>1. Встроенная веб-визуализация (без установки ROS на ПК)</h2>
 <p>В большинстве задач вам больше не нужен компьютер с Ubuntu и RViz: в веб-панель <code>http://192.168.11.1/</code> уже встроены:</p>
 <ul>
@@ -60,7 +62,7 @@
 
 <div class="callout note">
   <strong>Важно про сетевую изоляцию DDS</strong>
-  По умолчанию в <code>~/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml</code> сетевой интерфейс ограничен локальным <code>lo</code> (<code>127.0.0.1</code>), чтобы ROS-трафик не забивал Wi-Fi. Чтобы ПК увидел топики дрона, временно смените интерфейс на <code>wlan0</code> (или подключитесь по Ethernet) и убедитесь, что на обоих устройствах совпадает <code>ROS_DOMAIN_ID=0</code> и <code>RMW_IMPLEMENTATION=rmw_cyclonedds_cpp</code>.
+  По умолчанию в <code>~/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml</code> сетевой интерфейс ограничен локальным <code>lo</code> (<code>127.0.0.1</code>), чтобы ROS-трафик не забивал Wi-Fi. Для работы по сети настройте CycloneDDS на обоих устройствах: выберите сетевой интерфейс общей сети вместо <code>lo</code> и настройте обнаружение по адресам устройств вместо <code>127.0.0.1</code> в <code>Peers</code>. Используйте одинаковый <code>ROS_DOMAIN_ID</code>. Укажите путь к сетевой конфигурации в <code>CYCLONEDDS_URI</code> и перезапустите процессы, которые должны использовать эту сеть.
 </div>
 
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># На компьютере с Ubuntu 24.04 и ROS 2 Jazzy (в одной сети с дроном):
@@ -81,7 +83,7 @@ ros2 run rqt_plot rqt_plot /rangefinder/range/range</code></pre></div>
   <li>Установите <strong>Fixed Frame</strong> в <code>map</code> или <code>aruco_map</code>.</li>
   <li>Добавьте отображение <strong>TF</strong> — вы увидите все оси координат (<code>base_link</code>, <code>body</code>, <code>main_camera_optical</code>, <code>aruco_N</code>).</li>
   <li>Добавьте <strong>Range</strong> (топик <code>/rangefinder/range</code>, Reliability: <em>Best Effort</em>) для визуализации конуса дальномера.</li>
-  <li>Не подписывайтесь из RViz2 по Wi-Fi на сырой <code>/main_camera/image_raw_throttled</code> (1280×960) — для видео по Wi-Fi используйте вкладку «Изображения» в веб-панели.</li>
+  <li>Для видео по Wi-Fi откройте поток HD (JPEG 800×600, 5 кадров/с) на вкладке «Изображения». Сырые кадры через DDS занимают больше пропускной способности.</li>
 </ul>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">

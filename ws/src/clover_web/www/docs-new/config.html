@@ -47,14 +47,16 @@
         <h1>Конфиг clover.yaml и selfcheck</h1>
         <p class="docs-lead">Единый файл параметров ~/clover.yaml вместо набора launch-файлов, автокалибровка PX4 и самодиагностика.</p>
         
+<p><strong>Простыми словами.</strong> Откройте <code>~/clover.yaml</code>, чтобы включить или выключить модуль, выбрать карту меток или настроить камеру. После правок перезапустите службу <code>clover</code>.</p>
+
 <h2>1. Главный файл параметров <code>~/clover.yaml</code></h2>
-<p>Все основные рубильники вынесены в начало <code>~/clover.yaml</code> и по умолчанию повторяют поведение оригинального Clover v0.25:</p>
+<p>В начале файла перечислены модули. Значение <code>true</code> включает модуль, <code>false</code> его выключает.</p>
 <div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
   camera: true           # основная CSI-камера
   aruco: true            # общий рубильник ArUco
   aruco_detect: true     # распознавание одиночных маркеров
   aruco_map: true        # распознавание карты маркеров
-  aruco_vpe: false       # передача позиции по ArUco в PX4 как VPE (v0.25: false)
+  aruco_vpe: true        # позиция по карте ArUco для PX4 (VPE)
   optical_flow: true     # навигация по Optical Flow
   rangefinder: true      # лазерный дальномер VL53L1X
   leds: true             # светодиодная лента WS281x
@@ -74,7 +76,14 @@ aruco:
   <br><code>sudo systemctl restart clover</code>
 </div>
 
-<h2>2. Самодиагностика (<code>selfcheck</code>) и быстрые утилиты</h2>
+<p>При <code>aruco_vpe: true</code> данные карты поступают в PX4, а Optical Flow автоматически приостанавливается на время поступления VPE. Для удержания позиции включите <a href="aruco.html#first-hover">слияние данных зрения в PX4</a>.</p>
+
+<h2 id="selfcheck">2. Самодиагностика (<code>selfcheck</code>) и быстрые утилиты</h2>
+<ol>
+  <li>Поставьте разоружённый дрон на ровную поверхность. Для проверки на столе снимите винты.</li>
+  <li>На вкладке «Обзор» проверьте чёткий кадр камеры, напряжение батареи и показания дальномера. На вкладке «Калибровка» проверьте связь с PX4 и состояние <code>DISARMED</code>.</li>
+  <li>В терминале запустите <code>ros2 run clover_peripherals selfcheck</code>. Если проверка сообщает об ошибке, устраните её перед полётом. Для модулей, которые вы намеренно отключили, используйте подходящие флаги пропуска.</li>
+</ol>
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Полная проверка: FCU, поза, батарея, камера, дальномер, LED, карта ArUco, температура CPU
 ros2 run clover_peripherals selfcheck
 
@@ -89,8 +98,10 @@ clover-led fill 0 255 0               # заливка LED зелёным
 clover-led rainbow                    # режим радуги
 clover-led off                        # выключить LED</code></pre></div>
 
-<h2>3. Периодическая автокалибровка PX4</h2>
-<p>Служба <code>clover-autocalib.service</code> запускает калибровку компаса и уровня горизонта через 30 секунд после подключения полётника и повторяет её каждые 2 минуты при условии, что дрон находится в состоянии <code>DISARMED</code>. Настройки расписания лежат в <code>/etc/clover/autocalib.yaml</code>, а поставить на паузу или запустить калибровку вручную можно на вкладке «Калибровка» в веб-панели.</p>
+<h2 id="autocalib">3. Периодическая автокалибровка PX4</h2>
+<p>Поставьте разоружённый дрон на ровную поверхность и оставьте его неподвижным. Служба <code>clover-autocalib.service</code> проверяет условия через 30 секунд после подключения PX4 и затем каждые 120 секунд. При <code>ARMED</code> цикл пропускается.</p>
+<p>VL53L1X должен подтвердить, что дрон стоит на земле. По умолчанию требуется показание не дальше 0,25 м и не старше 2 с. Во время калибровки лента быстро мигает оранжевым. Если дрон сдвинуть или поднять и расстояние изменится более чем на 0,04 м либо пропадёт достоверное измерение, служба прервёт цикл и подаст красный сигнал.</p>
+<p>PX4 получает две последовательные команды <code>MAV_CMD_PREFLIGHT_CALIBRATION</code> (241) через <code>/mavros/cmd/command</code>. Сначала <code>param1=1</code> калибрует гироскоп, затем <code>param5=2</code> задаёт уровень горизонта. Настройки находятся в <code>/etc/clover/autocalib.yaml</code>. Для ручного запуска, паузы и просмотра результата откройте «Калибровка» в панели.</p>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">
           <a class="pager-link prev" href="wifi.html"><small>← Назад</small><strong>Wi-Fi, панель и Clever Show</strong></a>

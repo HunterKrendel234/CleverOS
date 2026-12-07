@@ -47,6 +47,8 @@
         <h1>Автозапуск ПО (systemd и launch)</h1>
         <p class="docs-lead">Управление системными службами CloverOS, ручной запуск стека в консоли и автозапуск собственного полётного скрипта.</p>
         
+<p><strong>Простыми словами.</strong> Система сама запускает камеру, навигацию и панель при включении. За это отвечает <code>systemd</code>. Если нужно запускать свою программу при загрузке, создайте для неё отдельную службу и проверяйте её журнал.</p>
+
 <h2>1. Системные службы CloverOS (<code>systemd</code>)</h2>
 <p>Полётный стек и сервисы панели управляются через <code>systemd</code>:</p>
 <div class="table-wrap">
@@ -55,7 +57,7 @@
     <tbody>
       <tr><td><code>clover.service</code></td><td>Основной ROS 2 launch (MAVROS 2, камера, ArUco, Optical Flow, дальномер, <code>simple_offboard</code>)</td></tr>
       <tr><td><code>clover-led.service</code></td><td>Драйвер светодиодной ленты WS281x (<code>led_node</code>)</td></tr>
-      <tr><td><code>clover-autocalib.service</code></td><td>Периодическая автокалибровка компаса и горизонта PX4</td></tr>
+      <tr><td><code>clover-autocalib.service</code></td><td><a href="config.html#autocalib">Автокалибровка гироскопа и уровня горизонта PX4</a> на земле с проверкой VL53L1X</td></tr>
       <tr><td><code>clover-web-backend.service</code></td><td>Бэкенд телеметрии и API веб-панели</td></tr>
       <tr><td><code>clover-web.service</code></td><td>Веб-сервер <code>nginx</code> (порт 80)</td></tr>
       <tr><td><code>clover-wifi.service</code></td><td>Менеджер Wi-Fi (клиент / точка доступа)</td></tr>
@@ -78,7 +80,7 @@ ros2 launch clover_bringup clover.launch.py led_mode:=external
 sudo systemctl disable clover</code></pre></div>
 
 <h2>2. Автозапуск собственного Python-скрипта (рекомендуемый способ — отдельный <code>systemd</code>-юнит)</h2>
-<p>В отличие от правки системного launch-файла, отдельный <code>systemd</code>-сервис не затирается при обновлении стека, стартует после <code>clover.service</code> и позволяет легко смотреть логи и перезапускать только вашу программу.</p>
+<p>Отдельной службе можно задать порядок запуска после <code>clover.service</code> и смотреть её журнал. Порядок запуска сам по себе не гарантирует готовность камеры, PX4 и локальной позиции: проверяйте их в своей программе. Сначала испытайте автозапуск на сценарии без вооружения, например на чтении телеметрии.</p>
 
 <ol>
   <li>Убедитесь, что в первой строке вашего скрипта (например, <code>/home/clover/my_mission.py</code>) есть shebang <code>#!/usr/bin/env python3</code>, и выдайте права на выполнение:</li>

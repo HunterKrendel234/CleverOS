@@ -45,9 +45,9 @@
 
       <main class="docs-content">
         <h1>Ультразвуковой дальномер HC-SR04</h1>
-        <p class="docs-lead">Подключение сонара HC-SR04 / RCW-0001 через делитель напряжения, чтение на lgpio, медианная фильтрация и обход препятствий в ROS 2.</p>
+        <p class="docs-lead">Подключение дополнительного сонара, чтение расстояния через lgpio и пример остановки перед препятствием.</p>
         
-<p>Ультразвуковые дальномеры <strong>HC-SR04</strong> и совместимые <strong>RCW-0001</strong> измеряют дистанцию до препятствий (1.5–3 м) по времени возврата импульса 40 кГц. Устанавливайте датчик на мягкую виброразвязку (поролон), чтобы вибрации моторов не давали ложных срабатываний.</p>
+<p><strong>Простыми словами.</strong> Сонар посылает звук и измеряет, как быстро вернётся эхо. Этот дополнительный датчик пригодится, чтобы заметить препятствие впереди. Штатный VL53L1X при этом измеряет расстояние до пола.</p>
 
 <div class="callout warn">
   <strong>Делитель напряжения на пин ECHO обязателен!</strong>
@@ -55,7 +55,7 @@
 </div>
 
 <h2>1. Чтение HC-SR04 и медианная фильтрация (<code>lgpio</code>)</h2>
-<p>Установите <code>python3-lgpio</code> (<code>sudo apt-get install -y python3-lgpio</code>). Пример ниже измеряет дистанцию и сглаживает выбросы медианным фильтром:</p>
+<p>Если <code>lgpio</code> не установлен, добавьте его командой <code>sudo apt-get install -y python3-lgpio</code>. Пример берёт среднее по порядку значение из нескольких замеров, чтобы отфильтровать одиночный выброс.</p>
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
 import collections
 import time
@@ -97,10 +97,10 @@ class UltrasonicSonar:
 
     def read_filtered(self) -&gt; float | None:
         dist = self.read_distance()
-        if dist is not None and 0.02 &lt;= dist &lt;= 4.0:
-            self.history.append(dist)
-        if not self.history:
+        if dist is None or not 0.02 &lt;= dist &lt;= 4.0:
+            self.history.clear()
             return None
+        self.history.append(dist)
         return float(np.median(self.history))
 
     def close(self) -&gt; None:
@@ -121,6 +121,7 @@ if __name__ == &quot;__main__&quot;:
         sonar.close()</code></pre></div>
 
 <h2>2. Остановка перед препятствием (<code>CloverClient</code>)</h2>
+<p>Сначала запустите чтение сонара на столе и проверьте замеры. Следующий фрагмент показывает, как использовать эти данные в сценарии. При отсутствии замера он останавливает движение и запрашивает посадку.</p>
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
 import time
 import rclpy
@@ -129,15 +130,13 @@ from clover_peripherals.clover_client import CloverClient
 
 def fly_until_obstacle(clover: CloverClient, sonar) -&gt; None:
     clover.navigate_wait(z=1.0, frame_id=&quot;body&quot;, auto_arm=True)
-    # Полёт вперёд со скоростью 0.5 м/с
-    clover.set_velocity(vx=0.5, vy=0.0, vz=0.0, frame_id=&quot;body&quot;)
-
     while rclpy.ok():
         dist = sonar.read_filtered()
-        if dist is not None and dist &lt; 1.0:
-            # Препятствие ближе 1 м — зависаем на месте и садимся
+        if dist is None or dist &lt; 1.0:
             clover.set_position(x=0.0, y=0.0, z=0.0, frame_id=&quot;body&quot;)
+            clover.land_wait()
             break
+        clover.set_velocity(vx=0.5, vy=0.0, vz=0.0, frame_id=&quot;body&quot;)
         time.sleep(0.1)</code></pre></div>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">

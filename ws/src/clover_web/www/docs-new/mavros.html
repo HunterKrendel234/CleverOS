@@ -47,11 +47,11 @@
         <h1>MAVROS 2</h1>
         <p class="docs-lead">Низкоуровневое взаимодействие с полётным контроллером PX4 через пакет MAVROS 2: плагины, сервисы, топики и raw-команды.</p>
         
-<p><strong>MAVROS 2</strong> связывает ROS 2 с полётным контроллером PX4 по протоколу MAVLink (в CloverOS — через UART0 <code>serial:///dev/ttyAMA0:921600</code>). Для типовых полётных задач удобнее использовать высокоуровневый <a href="simple_offboard.html"><code>simple_offboard</code></a>, а MAVROS 2 применяется для низкоуровневого контроля, чтения сырой телеметрии и настройки параметров PX4.</p>
+<p><strong>Простыми словами.</strong> MAVROS передаёт сообщения между Raspberry Pi и полётным контроллером PX4. Так в панель попадают заряд батареи и режим полёта, а в PX4 — команды и координаты по ArUco. Для своего первого полётного сценария используйте <a href="programming.html#first-flight">CloverClient</a>.</p>
 
 <h2>1. Конфигурация MAVROS 2 в CloverOS</h2>
 <ul>
-  <li>Адрес подключения <code>fcu_url</code>, <code>gcs_url</code> и ID системы задаются в секции <code>mavros:</code> файла <code>~/clover.yaml</code>.</li>
+  <li>В <code>~/clover.yaml</code>, секция <code>mavros</code>, <code>fcu_conn: auto</code> выбирает подключённый USB-контроллер при наличии, иначе использует UART0 (<code>/dev/ttyAMA0</code>, 921600 бод). Значения <code>usb</code> и <code>uart</code> задают способ подключения явно. Непустой <code>fcu_url</code> имеет приоритет.</li>
   <li>Список активных плагинов (<code>plugin_allowlist</code>) находится в <code>~/clover_ws/install/clover_bringup/share/clover_bringup/config/mavros_plugins.yaml</code> (лишние плагины отключены для экономии RAM и CPU Raspberry Pi 4B).</li>
   <li>Внутренняя маршрутизация MAVLink идёт через <code>mavros_router</code> и пространство имён <code>/uas1</code> (топики <code>/uas1/mavlink_sink</code> и <code>/uas1/mavlink_source</code>).</li>
 </ul>
@@ -95,7 +95,7 @@
   <li><code>/mavros/setpoint_attitude/attitude</code> (<code>PoseStamped</code>) и <code>/mavros/setpoint_attitude/thrust</code> (<code>mavros_msgs/msg/Thrust</code>) — ориентация и газ.</li>
   <li><code>/mavros/setpoint_raw/local</code> (<code>PositionTarget</code>) — пакет <code>SET_POSITION_TARGET_LOCAL_NED</code> с битовой маской <code>type_mask</code>.</li>
   <li><code>/mavros/setpoint_raw/attitude</code> (<code>AttitudeTarget</code>) — пакет <code>SET_ATTITUDE_TARGET</code> (углы/угловые скорости + тяга).</li>
-  <li><code>/mavros/vision_pose/pose</code> (<code>PoseStamped</code>) — передача внешней оценки позиции (VPE) в EKF2.</li>
+  <li><code>/mavros/vision_pose/pose</code> (<code>PoseStamped</code>) — внешняя оценка позиции и курса (VPE) по карте ArUco. Публикация включена по умолчанию. Слияние данных задаётся <a href="aruco.html#first-hover">параметрами EKF2 в PX4</a>.</li>
   <li><code>/mavros/px4flow/raw/send</code> (<code>OpticalFlowRad</code>) — данные оптического потока в PX4.</li>
 </ul>
 

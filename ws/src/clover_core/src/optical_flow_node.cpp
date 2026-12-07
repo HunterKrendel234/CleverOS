@@ -239,7 +239,8 @@ private:
       }
 
       double response = 0.0;
-      const cv::Point2d shift = cv::phaseCorrelate(previous_, current, hann_, &response);
+      // OpenCV 4.6 can apply the window in place when the ROI needs no DFT padding.
+      const cv::Point2d shift = cv::phaseCorrelate(previous_.clone(), current.clone(), hann_, &response);
       geometry_msgs::msg::Vector3Stamped shift_message;
       shift_message.header = message->header;
       shift_message.vector.x = shift.x;

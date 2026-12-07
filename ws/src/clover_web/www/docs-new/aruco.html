@@ -47,7 +47,7 @@
         <h1>Визуальные маркеры (ArUco)</h1>
         <p class="docs-lead">Печать маркеров, генерация карт через genmap, настройка в ~/clover.yaml, чтение топиков ArUco и динамические параметры в ROS 2.</p>
         
-<p>ArUco-маркеры позволяют точно определять положение дрона относительно одиночных меток (<code>aruco_detect</code>) или целой карты меток на полу/потолке (<code>aruco_map</code>).</p>
+<p><strong>Простыми словами.</strong> Метки ArUco похожи на пронумерованные квадраты. Камера читает номер метки, а CloverOS сверяет его с картой и вычисляет положение дрона. Передача этой оценки в PX4 называется VPE (Vision Position Estimate). С ней полётный контроллер может удерживать позицию в помещении.</p>
 
 <div class="callout tip">
   <strong>Печать маркеров</strong>
@@ -78,7 +78,7 @@ genmap 0.33 4 4 1 1 0 --bottom-left --x0 0.5 --y0 0.5 -o ~/maps/custom.txt</code
   aruco: true          # общий рубильник
   aruco_detect: true   # одиночные маркеры (фреймы aruco_N)
   aruco_map: true      # карта маркеров (фрейм aruco_map)
-  aruco_vpe: false     # передача позиции карты в PX4 как VPE (в v0.25 по умолчанию выкл.)
+  aruco_vpe: true      # передавать положение по карте в PX4 (по умолчанию)
 
 aruco:
   map: map.txt         # файл карты из ~/maps/
@@ -89,6 +89,15 @@ aruco:
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo systemctl restart clover</code></pre></div>
 
 <p>Проверить визуализацию карты с цветными осями <strong>X/Y/Z</strong> можно на вкладках <strong>«Обзор»</strong> и <strong>«3D визуализация»</strong>, а распознавание маркеров в реальном времени — через поток <code>aruco detect debug</code>.</p>
+
+<h3 id="first-hover">Первое висение в Position (POSCTL)</h3>
+<ol>
+  <li>Разложите матовые метки на ровном, хорошо освещённом полу. Номера, размеры и расположение должны совпадать с файлом карты в <code>~/maps/</code>. Проверьте резкость в потоке HD и рамки в <code>aruco detect debug</code>.</li>
+  <li>Убедитесь, что <code>features.aruco_vpe</code> установлено в <code>true</code> в <code>~/clover.yaml</code>. CloverOS отправляет оценку положения и курса по карте в <code>/mavros/vision_pose/pose</code>. Пока поступают свежие данные VPE, Optical Flow временно уступает ему.</li>
+  <li>В QGroundControl откройте параметры PX4. В <code>EKF2_EV_CTRL</code> включите <strong>Horizontal position</strong> (бит 0) и <strong>Yaw</strong> (бит 3). Если установлены только эти два флага, значение равно <code>9</code>. На старых PX4 с <code>EKF2_AID_MASK</code> включите флаги <em>vision position</em> и <em>vision yaw</em> (биты 3 и 4), сохранив параметры других используемых датчиков. Для Position также нужен рабочий источник высоты.</li>
+  <li>Пройдите <a href="config.html#selfcheck">selfcheck</a> и проверьте в «3D визуализация», что дрон отображается над нужным участком карты. Убедитесь в QGroundControl, что PX4 получает стабильную локальную позицию, и назначьте режим <strong>Position</strong> на переключатель пульта.</li>
+  <li>На свободной площадке над метками выберите <strong>Position</strong> (<code>POSCTL</code>) на пульте, взлетите вручную на небольшую высоту и отпустите стики горизонтального движения. Дрон должен удерживать место. Если он заметно дрейфует или теряет метки, посадите его и проверьте карту, освещение и параметры PX4 перед автономным полётом.</li>
+</ol>
 
 <h2>3. Подписка на маркеры из Python (ROS 2)</h2>
 <p>Узел <code>aruco_detect</code> публикует найденные маркеры в <code>/aruco_detect/markers</code> (<code>clover_msgs/msg/MarkerArray</code>, QoS <code>qos_profile_sensor_data</code>):</p>

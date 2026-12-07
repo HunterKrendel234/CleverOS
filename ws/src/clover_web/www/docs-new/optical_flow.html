@@ -47,7 +47,7 @@
         <h1>Навигация по Optical Flow</h1>
         <p class="docs-lead">Удержание позиции в POSCTL и автономные полёты в OFFBOARD по текстуре пола с использованием камеры и лазерного дальномера.</p>
         
-<p>Технология Optical Flow вычисляет сдвиг текстуры поверхности пола между соседними кадрами основной камеры и передаёт угловой поток в полётный контроллер PX4. Для расчёта линейной скорости по этим данным обязателен <a href="laser.html">лазерный дальномер VL53L1X</a>.</p>
+<p><strong>Простыми словами.</strong> Если рисунок пола сдвигается между кадрами, дрон может оценить своё движение. Камера видит сдвиг в кадре 320×240, а <a href="laser.html">VL53L1X</a> измеряет расстояние до пола. PX4 использует эти данные для удержания позиции.</p>
 
 <h2>1. Включение в <code>~/clover.yaml</code></h2>
 <div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
@@ -59,9 +59,9 @@ optical_flow:
   enabled: true
   roi: 128
   roi_rad: 0.8
-  calc_flow_gyro: true
-  disable_on_vpe: false   # автоматически станет true, если включить aruco_vpe: true</code></pre></div>
+  calc_flow_gyro: true</code></pre></div>
 
+<p>При запуске <code>optical_flow.disable_on_vpe</code> берётся из <code>features.aruco_vpe</code>. По умолчанию VPE включено, поэтому Optical Flow приостанавливается при свежих сообщениях <code>/mavros/vision_pose/pose</code> и возобновляется, когда они перестают поступать. Для отдельной проверки Optical Flow установите <code>features.aruco_vpe: false</code> и перезапустите <code>clover</code>.</p>
 <p>Топики узла <code>/optical_flow</code>:</p>
 <ul>
   <li><code>/mavros/px4flow/raw/send</code> — поток <code>mavros_msgs/msg/OpticalFlowRad</code>, отправляемый в PX4;</li>
@@ -70,18 +70,7 @@ optical_flow:
 </ul>
 
 <h2>2. Параметры полётного контроллера PX4</h2>
-<p>При использовании прошивки PX4 для Clover параметры настроены заранее. Для ручной проверки в QGroundControl:</p>
-<ul>
-  <li><strong>EKF2</strong> (<code>SYS_MC_EST_GROUP = ekf2</code>):
-    <ul>
-      <li><code>EKF2_AID_MASK</code> — включён флаг <em>use optical flow</em>;</li>
-      <li><code>EKF2_OF_DELAY = 0</code>, <code>EKF2_OF_QMIN = 10</code>, <code>EKF2_OF_N_MIN = 0.05</code>, <code>EKF2_OF_N_MAX = 0.2</code>;</li>
-      <li><code>SENS_FLOW_ROT = No rotation</code>, <code>SENS_FLOW_MAXHGT = 4.0</code>, <code>SENS_FLOW_MINHGT = 0.0</code>;</li>
-      <li><code>EKF2_HGT_MODE = Range sensor</code> (при полёте над ровным полом).</li>
-    </ul>
-  </li>
-  <li><strong>LPE</strong> (<code>SYS_MC_EST_GROUP = local_position_estimator</code>): <code>LPE_FUSION</code> (<em>fuse optical flow</em> + <em>flow gyro compensation</em>), <code>LPE_FLW_QMIN = 10</code>, <code>LPE_FLW_SCALE = 1.0</code>, <code>LPE_FLW_R = 0.2</code>, <code>LPE_FLW_RR = 0.0</code>.</li>
-</ul>
+<p>В QGroundControl проверьте, что <code>EKF2_OF_CTRL</code> включает слияние оптического потока. На старых прошивках с <code>EKF2_AID_MASK</code> для этого служит флаг <em>use optical flow</em>. Проверьте в PX4, что приходят данные потока и <a href="laser.html">показания дальномера</a>. Фильтр EKF2 использует показания потока, только когда они достаточно качественные.</p>
 
 <h2>3. Полёт в <code>POSCTL</code> и <code>OFFBOARD</code></h2>
 <p>Перед автономными полётами обязательно проверьте удержание позиции в ручном режиме <strong>Position (POSCTL)</strong> над поверхностью с чёткой текстурой (не над однотонным блестящим полом). После этого можно запускать автономный полёт на ROS 2:</p>
@@ -112,11 +101,11 @@ if __name__ == &quot;__main__&quot;:
 
 <h2>4. Тонкая настройка и диагностика</h2>
 <ul>
-  <li><strong>Дрон дрейфует по горизонтали:</strong> проверьте фокус и <code>camera_tf</code>, при необходимости увеличьте <code>MPC_XY_VEL_P</code>.</li>
-  <li><strong>Дрон плавает по высоте:</strong> проверьте <code>/rangefinder/range</code>, подберите газ висения <code>MPC_THR_HOVER</code>, увеличьте <code>MPC_Z_VEL_P</code> или установите <code>MPC_ALT_MODE = 2</code> (Terrain following).</li>
-  <li><strong>Дрон поворачивает по рысканью:</strong> перекалибруйте гироскоп и компас (вкладка «Калибровка» в панели), проверьте <code>EKF2_MAG_TYPE</code>.</li>
+  <li><strong>Дрон дрейфует по горизонтали:</strong> проверьте фокус, освещение, текстуру пола и <code>camera_tf</code>.</li>
+  <li><strong>Дрон плавает по высоте:</strong> проверьте показания <code>/rangefinder/range</code> и источник высоты в PX4.</li>
+  <li><strong>Дрон поворачивает по рысканью:</strong> проверьте показания курса и запустите калибровку гироскопа и горизонта на вкладке «Калибровка». Настройки и калибровку компаса проверьте отдельно в QGroundControl, если PX4 использует компас.</li>
   <li><strong>Ограничение скорости:</strong> максимальная скорость в Optical Flow ограничивается параметром <code>SENS_FLOW_MAXR</code> (обычно до 50% от его значения).</li>
-  <li><strong>Ошибка <code>EKF INTERNAL CHECKS</code> в QGC:</strong> перезапустите фильтр в MAVLink-консоли командами <code>ekf2 stop</code> и <code>ekf2 start</code>.</li>
+  <li><strong>Ошибка EKF2 в QGroundControl:</strong> до взлёта проверьте источник позиции, высоты и сообщения PX4 во вкладке «Логи».</li>
   <li><strong>Вкл/выкл на лету:</strong> <code>ros2 param set /optical_flow enabled false</code> / <code>true</code>.</li>
 </ul>
 

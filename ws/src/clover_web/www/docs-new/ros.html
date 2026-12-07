@@ -47,14 +47,14 @@
         <h1>Основы ROS 2 Jazzy</h1>
         <p class="docs-lead">Ключевые понятия ROS 2 Jazzy (DDS, узлы, топики, сервисы, параметры, QoS) и основные команды терминала.</p>
         
-<p><strong>ROS 2 (Robot Operating System 2, релиз Jazzy Jalisco)</strong> — модульный фреймворк для робототехники. В отличие от ROS 1, здесь нет центрального процесса <code>roscore</code>: узлы обнаруживают друг друга напрямую по протоколу <strong>DDS</strong> (в CloverOS используется облегчённый <code>rmw_cyclonedds_cpp</code>, привязанный к локальному интерфейсу <code>lo</code>).</p>
+<p><strong>Простыми словами.</strong> ROS 2 связывает программы дрона. Камера публикует кадры, навигация читает их, а сценарий может отправить команду и получить ответ. Обменом и поиском соседних узлов занимается DDS. В образе CloverOS CycloneDDS по умолчанию настроен на обмен внутри Raspberry Pi через <code>lo</code>.</p>
 
 <h2>1. Основные сущности ROS 2</h2>
 <ul>
   <li><strong>Узел (Node)</strong> — независимый процесс или компонент в контейнере (<code>simple_offboard</code>, <code>aruco_detect</code>, <code>led_node</code>).</li>
   <li><strong>Топик (Topic)</strong> — асинхронный поток однотипных сообщений (<code>Publisher</code> → <code>Subscriber</code>), например <code>/main_camera/image_raw</code>.</li>
-  <li><strong>Сервис (Service)</strong> — синхронный запрос-ответ (<code>Client</code> ↔ <code>Server</code>), например <code>/navigate</code>, <code>/get_telemetry</code>, <code>/land</code>.</li>
-  <li><strong>Параметры (Parameters)</strong> — настройки конкретного узла, которые можно читать и менять на лету через <code>ros2 param</code>.</li>
+  <li><strong>Сервис (Service)</strong> — запрос с ответом (<code>Client</code> ↔ <code>Server</code>), например <code>/navigate</code>, <code>/get_telemetry</code>, <code>/land</code>.</li>
+  <li><strong>Параметры (Parameters)</strong> — настройки узла. <code>ros2 param</code> читает их и меняет те, которые узел разрешает менять во время работы.</li>
   <li><strong>QoS (Quality of Service)</strong> — правила доставки сообщений. В CloverOS сенсоры (камера, дальномер, MAVROS) используют <code>BEST_EFFORT</code> (<code>qos_profile_sensor_data</code>), а редко меняющиеся состояния (<code>/aruco_map/map</code>, <code>/led/state</code>) — <code>RELIABLE + TRANSIENT_LOCAL</code>.</li>
 </ul>
 

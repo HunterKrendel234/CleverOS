@@ -72,8 +72,8 @@ def _launch_camera(context, *args, **kwargs):
     aruco_enabled = bool(features.get("aruco", True))
     aruco_detect_enabled = aruco_enabled and bool(features.get("aruco_detect", True))
     aruco_map_enabled = aruco_enabled and bool(features.get("aruco_map", True))
-    # Support both Clover v0.25 name (aruco_vpe) and legacy CloverOS name (vpe_publisher); default False.
-    vpe_enabled = bool(features.get("aruco_vpe", features.get("vpe_publisher", False)))
+    # Prefer aruco_vpe and keep vpe_publisher as a fallback for older configs.
+    vpe_enabled = bool(features.get("aruco_vpe", features.get("vpe_publisher", True)))
     optical_flow_enabled = bool(features.get("optical_flow", True))
 
     led_nodes = []

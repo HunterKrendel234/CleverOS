@@ -55,7 +55,7 @@ def main():
             if args.mavros:
                 config = Path(cleanup.enter_context(TemporaryDirectory())) / "graph.yaml"
                 config.write_text(yaml.safe_dump({
-                    "features": {"camera": False, "mavros": True, "web": True},
+                    "features": {"camera": False, "mavros": True, "web": True, "aruco_vpe": False},
                     "mavros": {"fcu_url": "udp://127.0.0.1:14550@127.0.0.1:14555"},
                 }), encoding="utf-8")
                 commands.append(["ros2", "launch", "clover_bringup", "clover.launch.py",

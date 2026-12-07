@@ -47,7 +47,7 @@
         <h1>Работа с GPIO, серво и магнитом</h1>
         <p class="docs-lead">Управление пинами Raspberry Pi 4B на Ubuntu 24.04 arm64: цифровой ввод/вывод, сервоприводы (ШИМ 50 Гц) и электромагнит.</p>
         
-<p>Пины GPIO позволяют управлять дополнительной нагрузкой на борту: сервоприводами сброса груза, электромагнитами через MOSFET-ключи, пищалками и концевыми датчиками.</p>
+<p><strong>Простыми словами.</strong> GPIO — контакты Raspberry Pi для управления внешними устройствами и чтения сигналов. Пин подаёт управляющий сигнал 3,3 В. Для питания сервопривода или катушки используйте отдельное питание и общий GND. В примерах номера GPIO указаны по схеме BCM.</p>
 
 <div class="callout warn">
   <strong>Зарезервированные пины (не трогать!)</strong>
@@ -60,7 +60,7 @@
 </div>
 
 <h2>1. Библиотека GPIO на Ubuntu 24.04 (замена устаревшему <code>pigpio</code>)</h2>
-<p>Старый демон <code>pigpiod</code> несовместим с ядром Ubuntu 24.04 arm64 и современным интерфейсом <code>/dev/gpiochip*</code>. На CloverOS рекомендуется использовать нативный <strong><code>lgpio</code></strong> (устанавливается одной командой из стандартных репозиториев Ubuntu) — пользователь <code>clover</code> уже состоит в группе <code>gpio</code> и не требует <code>sudo</code>:</p>
+<p>Примеры используют <strong><code>lgpio</code></strong> для работы через <code>/dev/gpiochip*</code>. Пользователь <code>clover</code> входит в группу <code>gpio</code>.</p>
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo apt-get update &amp;&amp; sudo apt-get install -y python3-lgpio python3-gpiozero</code></pre></div>
 
 <h2>2. Цифровой вывод и ввод (<code>lgpio</code>)</h2>

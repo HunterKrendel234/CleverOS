@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -74,6 +75,7 @@ class SimpleOffboardNode final : public rclcpp::Node
   using TransformStamped = geometry_msgs::msg::TransformStamped;
   using Vector3Stamped = geometry_msgs::msg::Vector3Stamped;
   using PositionTarget = mavros_msgs::msg::PositionTarget;
+  using SteadyClock = std::chrono::steady_clock;
 
   enum SetpointType : uint8_t {
     NONE = 0,
@@ -389,9 +391,11 @@ private:
   void handle_state(const mavros_msgs::msg::State & state)
   {
     bool was_armed;
+    bool was_offboard;
     {
       std::lock_guard<std::mutex> lock(telemetry_mutex_);
       was_armed = state_.armed;
+      was_offboard = state_.mode == "OFFBOARD";
       state_ = state;
       state_received_ = now();
     }
@@ -400,7 +404,12 @@ private:
       if (state.mode != "OFFBOARD") {
         nav_from_sp_flag_ = false;
       }
-      if (was_armed && !state.armed) {
+      const bool disarmed = was_armed && !state.armed;
+      if (auto_release_ && !wait_armed_ &&
+        ((was_offboard && state.mode != "OFFBOARD") || disarmed))
+      {
+        reset_setpoint_state();
+      } else if (disarmed) {
         deactivate_target();
       }
     }
@@ -645,10 +654,30 @@ private:
       RCLCPP_INFO(get_logger(), "switch to OFFBOARD");
       auto request = std::make_shared<mavros_msgs::srv::SetMode::Request>();
       request->custom_mode = "OFFBOARD";
-      auto future = send_and_wait<rclcpp::Client<mavros_msgs::srv::SetMode>,
-        mavros_msgs::srv::SetMode::Request>(request, set_mode_client_, topic("set_mode"));
-      if (!future.get()->mode_sent) {
-        throw std::runtime_error("FCU rejected OFFBOARD mode request");
+      constexpr auto retry_interval = 300ms;
+      SteadyClock::time_point next_request{};
+      std::optional<int64_t> request_id;
+      while (rclcpp::ok() && state_snapshot().mode != "OFFBOARD" &&
+        (now() - start) <= offboard_timeout_)
+      {
+        const auto tick = SteadyClock::now();
+        bool stream_ready;
+        {
+          std::lock_guard<std::recursive_mutex> lock(control_mutex_);
+          stream_ready = setpoint_stream_started_ &&
+            tick - *setpoint_stream_started_ >= retry_interval;
+        }
+        if (stream_ready && tick >= next_request && set_mode_client_->service_is_ready()) {
+          if (request_id) {
+            set_mode_client_->remove_pending_request(*request_id);
+          }
+          request_id = set_mode_client_->async_send_request(request).request_id;
+          next_request = SteadyClock::now() + retry_interval;
+        }
+        std::this_thread::sleep_for(20ms);
+      }
+      if (request_id) {
+        set_mode_client_->remove_pending_request(*request_id);
       }
       wait_for_state([](const auto & value) {return value.mode == "OFFBOARD";}, start,
         offboard_timeout_, "OFFBOARD timed out");
@@ -724,26 +753,38 @@ private:
     const rclcpp::Time latest(0, 0, get_clock()->get_clock_type());
     position_raw_msg_.header.stamp = stamp;
 
-    if (setpoint_type_ == NAVIGATE || setpoint_type_ == NAVIGATE_GLOBAL ||
-      setpoint_type_ == POSITION)
-    {
+    const bool position_control =
+      setpoint_type_ == NAVIGATE || setpoint_type_ == NAVIGATE_GLOBAL || setpoint_type_ == POSITION;
+    if (position_control) {
       setpoint_position_.header.stamp = latest;
       setpoint_altitude_.header.stamp = latest;
       try {
-        auto xy = tf_buffer_.transform(setpoint_position_, local_frame_);
+        const auto xy = tf_buffer_.transform(setpoint_position_, local_frame_);
+        const auto altitude = tf_buffer_.transform(setpoint_altitude_, local_frame_);
+        // Keep the last complete local position if either transform fails.
         setpoint_pose_local_.header = xy.header;
         setpoint_pose_local_.pose.position.x = xy.point.x;
         setpoint_pose_local_.pose.position.y = xy.point.y;
-      } catch (const tf2::TransformException & error) {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
-          "can't transform horizontal setpoint: %s", error.what());
-      }
-      try {
-        auto altitude = tf_buffer_.transform(setpoint_altitude_, local_frame_);
         setpoint_pose_local_.pose.position.z = altitude.point.z;
       } catch (const tf2::TransformException & error) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
-          "can't transform altitude setpoint: %s", error.what());
+          "can't transform position setpoint: %s", error.what());
+      }
+      if (setpoint_pose_local_.header.frame_id.empty()) {
+        return;
+      }
+    }
+
+    if (setpoint_type_ == VELOCITY) {
+      setpoint_velocity_.header.stamp = latest;
+      try {
+        setpoint_velocity_local_ = tf_buffer_.transform(setpoint_velocity_, local_frame_);
+      } catch (const tf2::TransformException & error) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
+          "can't transform velocity: %s", error.what());
+      }
+      if (setpoint_velocity_local_.header.frame_id.empty()) {
+        return;
       }
     }
 
@@ -757,10 +798,18 @@ private:
         quaternion.quaternion = tf2::toMsg(q);
         yaw_local_ = tf2::getYaw(tf_buffer_.transform(
           quaternion, local_frame_).quaternion);
+        yaw_local_valid_ = true;
       } catch (const tf2::TransformException & error) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
           "can't transform yaw setpoint: %s", error.what());
+        if (!yaw_local_valid_ && (position_control || setpoint_type_ == VELOCITY)) {
+          return;
+        }
       }
+    }
+
+    if (!setpoint_stream_started_) {
+      setpoint_stream_started_ = SteadyClock::now();
     }
 
     if (setpoint_type_ == NAVIGATE || setpoint_type_ == NAVIGATE_GLOBAL) {
@@ -787,6 +836,7 @@ private:
       if (yaw_type_ == TOWARDS) {
         yaw_local_ = std::atan2(position_msg_.pose.position.y - start.y,
           position_msg_.pose.position.x - start.x);
+        yaw_local_valid_ = true;
       }
       tf2::Quaternion q;
       q.setRPY(0.0, 0.0, yaw_local_);
@@ -800,9 +850,7 @@ private:
       position_msg_.pose.orientation = tf2::toMsg(q);
     }
 
-    if (setpoint_type_ == POSITION || setpoint_type_ == NAVIGATE ||
-      setpoint_type_ == NAVIGATE_GLOBAL)
-    {
+    if (position_control) {
       position_msg_.header.stamp = stamp;
       if (yaw_type_ == YAW_ANGLE || yaw_type_ == TOWARDS) {
         position_pub_->publish(position_msg_);
@@ -836,13 +884,6 @@ private:
     }
 
     if (setpoint_type_ == VELOCITY) {
-      setpoint_velocity_.header.stamp = latest;
-      try {
-        setpoint_velocity_local_ = tf_buffer_.transform(setpoint_velocity_, local_frame_);
-      } catch (const tf2::TransformException & error) {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
-          "can't transform velocity: %s", error.what());
-      }
       position_raw_msg_.type_mask = PositionTarget::IGNORE_PX |
         PositionTarget::IGNORE_PY | PositionTarget::IGNORE_PZ |
         PositionTarget::IGNORE_AFX | PositionTarget::IGNORE_AFY |
@@ -1042,15 +1083,6 @@ private:
       if (std::isfinite(x) != std::isfinite(y)) {
         throw std::runtime_error("x and y can be set only together");
       }
-      if (std::isfinite(yaw_rate) && request_type > RATES && setpoint_type_ == ATTITUDE) {
-        throw std::runtime_error("Yaw rate cannot be set in attitude mode.");
-      }
-      if (request_type == ALTITUDE &&
-        (setpoint_type_ == VELOCITY || setpoint_type_ == ATTITUDE || setpoint_type_ == RATES))
-      {
-        throw std::runtime_error("Altitude cannot be set in velocity, attitude or rates mode.");
-      }
-
       if (request_type == NAVIGATE || request_type == NAVIGATE_GLOBAL) {
         sensor_msgs::msg::NavSatFix global;
         PoseStamped local;
@@ -1090,11 +1122,17 @@ private:
         const auto xy_in_request_frame = tf_buffer_.transform(pose_local, frame_id);
         x = static_cast<float>(xy_in_request_frame.pose.position.x);
         y = static_cast<float>(xy_in_request_frame.pose.position.y);
-        setpoint_lat_ = latitude;
-        setpoint_lon_ = longitude;
       }
 
       std::unique_lock<std::recursive_mutex> lock(control_mutex_);
+      if (std::isfinite(yaw_rate) && request_type > RATES && setpoint_type_ == ATTITUDE) {
+        throw std::runtime_error("Yaw rate cannot be set in attitude mode.");
+      }
+      if (request_type == ALTITUDE &&
+        (setpoint_type_ == VELOCITY || setpoint_type_ == ATTITUDE || setpoint_type_ == RATES))
+      {
+        throw std::runtime_error("Altitude cannot be set in velocity, attitude or rates mode.");
+      }
       const auto state = state_snapshot();
       if (!auto_arm && (state.mode != "OFFBOARD" || !state.armed)) {
         reset_setpoint_state();
@@ -1109,14 +1147,26 @@ private:
         nav_from_sp_flag_ = false;
       }
       const bool to_auto_arm = auto_arm && (state.mode != "OFFBOARD" || !state.armed);
+      if (to_auto_arm) {
+        setpoint_stream_started_.reset();
+        yaw_local_valid_ = false;
+      }
+      if (to_auto_arm || setpoint_type_ != VELOCITY) {
+        setpoint_velocity_local_.header.frame_id.clear();
+      }
       if (to_auto_arm || setpoint_type_ == VELOCITY || setpoint_type_ == ATTITUDE ||
         setpoint_type_ == RATES)
       {
         setpoint_position_.header.frame_id.clear();
         setpoint_altitude_.header.frame_id.clear();
+        setpoint_pose_local_.header.frame_id.clear();
         yaw_frame_id_.clear();
       }
       if (request_type == NAVIGATE || request_type == NAVIGATE_GLOBAL) {
+        if (request_type == NAVIGATE_GLOBAL) {
+          setpoint_lat_ = latitude;
+          setpoint_lon_ = longitude;
+        }
         if (nav_from_sp_ && nav_from_sp_flag_) {
           response_message = "Navigating from current setpoint";
           nav_start_ = position_msg_;
@@ -1339,12 +1389,16 @@ private:
   {
     std::lock_guard<std::recursive_mutex> lock(control_mutex_);
     setpoint_timer_->cancel();
+    setpoint_stream_started_.reset();
     setpoint_type_ = NONE;
     nav_from_sp_flag_ = false;
     wait_armed_ = false;
     setpoint_position_.header.frame_id.clear();
     setpoint_altitude_.header.frame_id.clear();
+    setpoint_pose_local_.header.frame_id.clear();
+    setpoint_velocity_local_.header.frame_id.clear();
     yaw_frame_id_.clear();
+    yaw_local_valid_ = false;
     deactivate_target();
     publish_state();
   }
@@ -1429,6 +1483,8 @@ private:
   geometry_msgs::msg::Vector3 setpoint_rates_;
   float setpoint_thrust_{0.0F}, nav_speed_{0.0F}, setpoint_lat_{NAN}, setpoint_lon_{NAN};
   float yaw_local_{0.0F};
+  bool yaw_local_valid_{false};
+  std::optional<SteadyClock::time_point> setpoint_stream_started_;
   bool wait_armed_{false};
   bool nav_from_sp_flag_{false};
   bool target_active_{false};

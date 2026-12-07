@@ -47,6 +47,8 @@
         <h1>Светодиодная лента WS281x</h1>
         <p class="docs-lead">Подключение адресуемой RGB-ленты WS281x, настройка в ~/clover.yaml, эффекты /led/set_effect и чтение состояния /led/state.</p>
         
+<p><strong>Простыми словами.</strong> Лента показывает состояние дрона. По её цвету можно узнать режим полёта, а красное мигание сообщает о проблеме.</p>
+
 <p>Адресуемая светодиодная лента <strong>WS281x</strong> позволяет отображать этапы полётной программы, найденные объекты и световые эффекты. В CloverOS её обслуживает выделенная служба <code>clover-led.service</code> (узел <code>led_node</code> из <code>clover_peripherals</code>).</p>
 
 <div class="callout warn">
@@ -63,6 +65,7 @@ led:
   gpio_pin: 21           # сигнальный пин (по умолчанию GPIO21)
   brightness: 64         # яркость 0..255
   hardware_enabled: true
+  led_notify: true
   blink_rate: 2.0
   blink_fast_rate: 4.0
   fade_period: 0.5
@@ -70,6 +73,25 @@ led:
   flash_delay: 0.1
   rainbow_period: 5.0</code></pre></div>
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo systemctl restart clover-led</code></pre></div>
+
+<h3>Автоматические сигналы Clover v0.25</h3>
+<p>При <code>led_notify: true</code> (по умолчанию) лента показывает события от полётного контроллера. Их можно увидеть и на кольце дрона во вкладке «3D визуализация».</p>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Состояние</th><th>Цвет или эффект</th></tr></thead>
+    <tbody>
+      <tr><td>Загрузка</td><td>Белый</td></tr>
+      <tr><td>PX4 подключён, пульт (RC) выключен</td><td>Радуга сразу после подключения</td></tr>
+      <tr><td><code>STABILIZED</code></td><td>Зелёный</td></tr>
+      <tr><td><code>ALTCTL</code></td><td>Жёлтый</td></tr>
+      <tr><td><code>POSCTL</code></td><td>Синий</td></tr>
+      <tr><td><code>OFFBOARD</code></td><td>Фиолетовый</td></tr>
+      <tr><td><code>ACRO</code></td><td>Оранжевый</td></tr>
+      <tr><td>Потеря связи с PX4 / низкий заряд</td><td>Красное мигание / быстрое красное мигание</td></tr>
+    </tbody>
+  </table>
+</div>
+<p>При активном пульте лента показывает цвет текущего режима. События PX4 могут сменить эффект, заданный вручную. Порог низкого заряда по умолчанию составляет 3,6 В на элемент.</p>
 
 <h2>2. Сервис <code>/led/set_effect</code> и доступные эффекты</h2>
 <ul>
@@ -128,10 +150,7 @@ ros2 service call /led/set_effect clover_msgs/srv/SetLEDEffect &quot;{effect: &#
 <p>Текущее состояние (эффект, усреднённый RGB-цвет и флаг активности) публикуется в топик <code>/led/state</code> (<code>clover_msgs/msg/LedState</code>, <code>TRANSIENT_LOCAL</code>) и автоматически отображается на светодиодном кольце дрона в 3D-визуализации веб-панели.</p>
 <div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 topic echo /led/state --qos-durability transient_local --once</code></pre></div>
 
-<div class="callout note">
-  <strong>Отличие от Clover v0.25</strong>
-  В текущей сборке CloverOS реализован высокоуровневый сервис <code>/led/set_effect</code> и состояние <code>/led/state</code> (лёгкий драйвер без <code>led_msgs/SetLEDs</code> и отдельной таблицы реакций на события). Для попиксельных анимаций используется режим <a href="wifi.html">Clever Show</a>.
-</div>
+<p>Для попиксельных анимаций используется режим <a href="wifi.html">Clever Show</a>.</p>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">
           <a class="pager-link prev" href="laser.html"><small>← Назад</small><strong>Лазерный дальномер VL53L1X</strong></a>

@@ -47,6 +47,8 @@
         <h1>Wi-Fi, панель и Clever Show</h1>
         <p class="docs-lead">Настройка сети через единый файл clover-wifi.ini, обзор вкладок локальной панели и режим шоу дронов.</p>
         
+<p><strong>Простыми словами.</strong> У дрона два сетевых режима. В режиме «Раздача» ноутбук или телефон подключается прямо к дрону. В режиме «Клиент» оба устройства подключаются к одному роутеру.</p>
+
 <h2>1. Настройка Wi-Fi (<code>/boot/firmware/clover-wifi.ini</code>)</h2>
 <p>Сетевыми режимами управляет служба <code>clover-wifi.service</code> поверх NetworkManager. Файл настроек доступен на дроне как <code>/boot/firmware/clover-wifi.ini</code> (симлинк <code>/etc/clover/wifi.ini</code>) и с ПК на разделе <code>system-boot</code>:</p>
 <div class="code-block"><div class="code-head"><span>ini</span><button class="code-copy" type="button">Копировать</button></div><pre><code>[wifi]
@@ -61,11 +63,16 @@ ap_psk=cloverwifi</code></pre></div>
 sudo systemctl restart clover-wifi</code></pre></div>
 
 <h2>2. Веб-панель управления</h2>
-<p>Откройте <code>http://192.168.11.1/</code> или <code>http://clover.local/</code>. Панель работает полностью офлайн и заменяет большую часть утилит для отладки:</p>
+<ol>
+  <li>В режиме «Раздача» подключитесь к <code>clover-XXXX</code> с паролем <code>cloverwifi</code> (или вашим <code>ap_psk</code>).</li>
+  <li>Откройте <code>http://192.168.11.1/</code>. В режиме «Клиент» откройте <code>http://clover.local/</code> или узнайте IP дрона у роутера.</li>
+  <li>На вкладке «Обзор» проверьте видео, батарею и дальномер. В «Терминале» войдите как <code>clover</code> с паролем <code>clover</code> и <a href="config.html#selfcheck">запустите самодиагностику</a>.</li>
+</ol>
+<p>Для работы панели достаточно соединения с дроном. Интернет ей не нужен.</p>
 <ul>
   <li><strong>Обзор</strong> — сводка Wi-Fi, карты ArUco, батареи, дальномера, температуры/CPU Raspberry Pi, критические ошибки, живой поток камеры и предпросмотр карты с осями X/Y/Z.</li>
   <li><strong>Топики</strong> — список активных топиков ROS 2 с предпросмотром сообщений в реальном времени.</li>
-  <li><strong>Изображения</strong> — просмотр потоков <code>main</code> (320×240), <code>HD</code> (1280×960), <code>aruco detect debug</code>, <code>optical flow</code> и карты ArUco.</li>
+  <li><strong>Изображения</strong> — просмотр потоков <code>main</code> (320×240, 30 кадров/с), <code>HD</code> (800×600, 5 кадров/с, JPEG), <code>aruco detect debug</code>, <code>optical flow</code> и карты ArUco.</li>
   <li><strong>3D визуализация</strong> — положение и ориентация дрона, вектор скорости, цель навигации, маркеры и текстура реальной карты на полу.</li>
   <li><strong>Калибровка</strong> — 3D-ориентация и управление периодической автокалибровкой PX4.</li>
   <li><strong>Терминал</strong> — встроенный веб-терминал (<code>ttyd</code>) с уже загруженным окружением ROS 2.</li>
