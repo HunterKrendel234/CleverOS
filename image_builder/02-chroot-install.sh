@@ -44,6 +44,7 @@ mapfile -t apt_packages < <(
     printf '%s\n' \
         ca-certificates curl gnupg locales sudo git rsync \
         build-essential cmake pkg-config python3-dev python3-pip python3-setuptools \
+        meson ninja-build openssl libssl-dev libyaml-dev python3-jinja2 python3-ply \
         python3-colcon-common-extensions python3-rosdep python3-vcstool \
         python3-aiohttp python3-yaml python3-numpy python3-opencv \
         libopencv-dev libopencv-contrib-dev libgeographiclib-dev geographiclib-tools libudev-dev \
@@ -72,6 +73,32 @@ log "Installing packages from ${HOST_ARCH} host; the target chroot architecture 
 log 'Updating target apt indexes without translation catalogs, then installing ROS 2, camera, web, and hardware dependencies.'
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none update
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_packages[@]}"
+
+# The ROS 0.8.0 package strips the VC4 IPA but its re-signing glob misses
+# lib/libcamera/ipa/. Install libcamera and its IPA from the same signed build.
+chroot "$target" /bin/bash -s <<'LIBCAMERA'
+set -Eeuo pipefail
+version=$(dpkg-query -W -f='${Version}' ros-jazzy-libcamera)
+[[ ${version%%-*} == 0.8.0 ]] || exit 0
+
+build_dir=$(mktemp -d)
+trap 'rm -rf -- "$build_dir"' EXIT
+git clone --quiet --depth 1 --branch release/jazzy/libcamera/0.8.0-1 \
+    https://github.com/ros2-gbp/libcamera-release.git "$build_dir/src"
+test "$(git -C "$build_dir/src" rev-parse HEAD)" = e2e6f18649f2158115601eeb227fd6bb8b8b19ca
+
+ros_prefix=/opt/ros/jazzy
+meson setup "$build_dir/build" "$build_dir/src" --prefix="$ros_prefix" --libdir=lib --libexecdir=lib \
+    --buildtype=release --wrap-mode=nofallback -Dstrip=false -Dpipelines=rpi/vc4,uvcvideo -Dipas=rpi/vc4 \
+    -Dudev=enabled -Dcam=disabled -Dqcam=disabled -Dlc-compliance=disabled -Ddocumentation=disabled \
+    -Dpycamera=disabled -Dgstreamer=disabled -Dv4l2=disabled -Drpi-awb-nn=disabled
+meson compile -C "$build_dir/build" -j 2
+meson install -C "$build_dir/build" --no-rebuild
+
+# Test the installed module and adjacent signature with the installed library's public key.
+LD_LIBRARY_PATH="$ros_prefix/lib" "$build_dir/build/src/apps/ipa-verify/ipa_verify" \
+    "$ros_prefix/lib/libcamera/ipa/ipa_rpi_vc4.so"
+LIBCAMERA
 
 # camera_ros 0.8.0/0.8.1 sends initial controls in a default-constructed list.
 # Give it the libcamera control ID map so an isolated Raspberry Pi IPA can

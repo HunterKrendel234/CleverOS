@@ -12,6 +12,9 @@ from unittest.mock import AsyncMock, patch
 import threading
 
 from aiohttp.test_utils import TestClient, TestServer
+from geometry_msgs.msg import PoseStamped
+import rclpy
+from sensor_msgs.msg import Imu
 
 from clover_web.backend import build_status_payload, create_app, critical_alerts
 from clover_web.critical import (
@@ -21,8 +24,66 @@ from clover_web.critical import (
     sensor_timeout_alerts,
 )
 from clover_web.map_data import apply_live_markers, compute_map_image_bounds, load_map_info, parse_map_text, render_map_svg
+from clover_web.ros_node import DashboardNode
 from clover_web.telemetry import range_reading_status, status_payload, telemetry_3d_payload
 from clover_web.transforms import FrameTransforms
+
+
+class AttitudeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.now = 10.0
+        clock = patch("clover_web.ros_node.time", SimpleNamespace(monotonic=lambda: self.now, time=lambda: 0.0))
+        clock.start()
+        self.addCleanup(clock.stop)
+        rclpy.init()
+        self.addCleanup(rclpy.shutdown)
+        self.node = DashboardNode()
+        self.addCleanup(self.node.destroy_node)
+
+    def publish_imu_attitude(self) -> None:
+        imu = Imu()
+        s, c = math.sin(math.pi / 12), math.cos(math.pi / 12)
+        imu.orientation.x = imu.orientation.z = s * c * c - c * s * s
+        imu.orientation.y = c * s * c + s * c * s
+        imu.orientation.w = c**3 + s**3
+        self.node._on_imu(imu)
+
+    def telemetry(self) -> dict:
+        return telemetry_3d_payload(self.node.snapshot(include_topics=False))
+
+    def assert_imu_attitude(self, telemetry: dict) -> None:
+        for axis in ("roll", "pitch", "yaw"):
+            self.assertAlmostEqual(telemetry[axis], math.pi / 6)
+
+    def test_imu_supplies_attitude_without_local_pose(self) -> None:
+        self.publish_imu_attitude()
+        telemetry = self.telemetry()
+        self.assert_imu_attitude(telemetry)
+        self.assertEqual(telemetry["position"], {"x": 0.0, "y": 0.0, "z": 0.0})
+
+    def test_fresh_pose_takes_precedence_and_stale_pose_keeps_position(self) -> None:
+        pose = PoseStamped()
+        pose.pose.position.x = 2.0
+        pose.pose.orientation.w = 1.0
+        self.node._on_pose(pose)
+        self.now += 1.0
+        self.publish_imu_attitude()
+        telemetry = self.telemetry()
+        self.assertEqual([telemetry[axis] for axis in ("roll", "pitch", "yaw")], [0.0, 0.0, 0.0])
+
+        self.now += 2.1
+        telemetry = self.telemetry()
+        self.assert_imu_attitude(telemetry)
+        self.assertEqual(telemetry["position"]["x"], 2.0)
+
+        self.now += 1.0
+        unavailable = Imu()
+        unavailable.orientation.w = 1.0
+        unavailable.orientation_covariance[0] = -1.0
+        last_attitude = self.node._imu_attitude
+        self.node._on_imu(unavailable)
+        self.assertIs(self.node._imu_attitude, last_attitude)
+        self.assertEqual(self.telemetry()["roll"], 0.0)
 
 
 class RangefinderTests(unittest.TestCase):

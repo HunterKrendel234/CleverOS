@@ -24,7 +24,7 @@ from rclpy.qos import (
 )
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.utilities import get_message
-from sensor_msgs.msg import BatteryState, Image, Range
+from sensor_msgs.msg import BatteryState, Image, Imu, Range
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 from tf2_msgs.msg import TFMessage
@@ -32,7 +32,7 @@ from tf2_msgs.msg import TFMessage
 from .critical import CriticalErrorStore, sensor_timeout_alerts
 from .map_data import Marker, markers_from_ros_msg
 from .telemetry import range_reading_status
-from .transforms import FrameTransforms, quaternion_to_euler
+from .transforms import FrameTransforms, Quaternion, quaternion_to_euler
 
 
 class DashboardNode(Node):
@@ -64,6 +64,7 @@ class DashboardNode(Node):
             "last_healthy": None,
         }
         self._pose: dict[str, Any] | None = None
+        self._imu_attitude: tuple[Quaternion, float] | None = None
         self._velocity: dict[str, Any] | None = None
         self._led: dict[str, Any] = {"effect": "off", "r": 96, "g": 104, "b": 120, "active": False}
         self._target_received = False
@@ -93,6 +94,7 @@ class DashboardNode(Node):
         self.create_subscription(StatusText, "/mavros/statustext/recv", self._on_statustext, qos_profile_sensor_data)
         self.create_subscription(BatteryState, "/mavros/battery", self._on_battery, qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "/mavros/local_position/pose", self._on_pose, qos_profile_sensor_data)
+        self.create_subscription(Imu, "/mavros/imu/data", self._on_imu, qos_profile_sensor_data)
         self.create_subscription(TwistStamped, "/mavros/local_position/velocity_local", self._on_velocity, qos_profile_sensor_data)
         self.create_subscription(Range, "/rangefinder/range", self._on_range, qos_profile_sensor_data)
         self.create_subscription(Image, "/main_camera/image_raw", self._on_camera, qos_profile_sensor_data)
@@ -180,6 +182,14 @@ class DashboardNode(Node):
             )
             if not math.isnan(value):
                 self._rangefinder["last_healthy"] = now
+
+    def _on_imu(self, message: Imu) -> None:
+        q = message.orientation
+        quaternion = (q.x, q.y, q.z, q.w)
+        if message.orientation_covariance[0] == -1 or not 1e-12 <= math.hypot(*quaternion) < math.inf:
+            return
+        with self._lock:
+            self._imu_attitude = (quaternion, time.monotonic())
 
     def _on_pose(self, message: PoseStamped) -> None:
         p = message.pose.position
@@ -414,6 +424,7 @@ class DashboardNode(Node):
             battery = copy.deepcopy(self._battery)
             rangefinder = copy.deepcopy(self._rangefinder)
             pose = copy.deepcopy(self._pose)
+            imu_attitude = self._imu_attitude
             velocity = copy.deepcopy(self._velocity)
             led = copy.deepcopy(self._led)
             target = copy.deepcopy(self._target)
@@ -444,26 +455,24 @@ class DashboardNode(Node):
             timeout_sec=self._stale_timeout_sec,
         )
 
-        position = None
+        position = {"frame_id": "aruco_map", "x": 0.0, "y": 0.0, "z": 0.0}
+        quaternion = (0.0, 0.0, 0.0, 1.0)
+        if imu_attitude is not None and now - imu_attitude[1] <= self._stale_timeout_sec:
+            quaternion = imu_attitude[0]
         if pose is not None:
             source_frame = pose["frame_id"]
             raw_point = (pose["x"], pose["y"], pose["z"])
             point = transforms.transform_point(source_frame, "aruco_map", raw_point)
-            orientation = transforms.transform_quaternion(source_frame, "aruco_map", pose["quaternion"])
             aligned_frame = "aruco_map" if point is not None else source_frame
             point = point or raw_point
-            quaternion = orientation or pose["quaternion"]
-            roll, pitch, yaw = quaternion_to_euler(quaternion)
-            position = {
-                "frame_id": aligned_frame,
-                "x": point[0],
-                "y": point[1],
-                "z": point[2],
-                "roll": roll,
-                "pitch": pitch,
-                "yaw": yaw,
-                "received_at": pose["received_at"],
-            }
+            position.update(
+                frame_id=aligned_frame, x=point[0], y=point[1], z=point[2], received_at=pose["received_at"]
+            )
+            if now - pose["received_at"] <= self._stale_timeout_sec:
+                orientation = transforms.transform_quaternion(source_frame, "aruco_map", pose["quaternion"])
+                quaternion = orientation or pose["quaternion"]
+        roll, pitch, yaw = quaternion_to_euler(quaternion)
+        position.update(roll=roll, pitch=pitch, yaw=yaw)
 
         velocity_data = {"vx": 0.0, "vy": 0.0}
         if velocity is not None:
@@ -498,7 +507,7 @@ class DashboardNode(Node):
             "map_image_revision": f"{map_stamp.sec}-{map_stamp.nanosec}" if map_stamp else None,
             "battery": battery,
             "rangefinder": rangefinder,
-            "pose": position or {"frame_id": "aruco_map", "x": 0.0, "y": 0.0, "z": 0.0, "roll": 0.0, "pitch": 0.0, "yaw": 0.0},
+            "pose": position,
             "velocity": velocity_data,
             "led": led,
             "target": target,

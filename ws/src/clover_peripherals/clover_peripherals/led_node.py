@@ -10,14 +10,27 @@ from typing import Any
 import rclpy
 from clover_msgs.msg import LedState
 from clover_msgs.srv import SetLEDEffect
+from mavros_msgs.msg import RCIn, State
 from rclpy.executors import ExternalShutdownException
 from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import BatteryState
 
 
 Color = tuple[int, int, int]
 BLACK: Color = (0, 0, 0)
+MODE_COLORS: dict[str, Color] = {
+    "ACRO": (255, 128, 0),
+    "STABILIZED": (0, 255, 0),
+    "ALTCTL": (255, 255, 0),
+    "POSCTL": (0, 0, 255),
+    "OFFBOARD": (180, 0, 255),
+    "AUTO.LAND": (0, 255, 255),
+    "AUTO.RTL": (0, 128, 255),
+    "AUTO.MISSION": (0, 128, 255),
+    "RATTITUDE": (255, 128, 0),
+}
 EFFECTS = {
     "fill",
     "blink",
@@ -105,6 +118,26 @@ class LedNode(Node):
         )
         self._animation_timer = self.create_timer(0.05, self._animate)
         self._heartbeat_timer = self.create_timer(0.5, self._publish_state)
+        if self.declare_parameter("led_notify", True).value:
+            self._mode_colors = {}
+            for mode, default in MODE_COLORS.items():
+                parameter = f"mode_colors.{mode.lower().replace('.', '_')}"
+                rgb = self.declare_parameter(parameter, list(default)).value
+                if len(rgb) != 3 or any(not 0 <= channel <= 255 for channel in rgb):
+                    raise ValueError(f"{parameter} must contain three integers in [0, 255]")
+                self._mode_colors[mode] = (rgb[0], rgb[1], rgb[2])
+            self._low_battery_threshold = self.declare_parameter("low_battery_cell_voltage", 3.5).value
+            self._battery_cell_count = self.declare_parameter("battery_cell_count", 3).value
+            if not 0 < self._low_battery_threshold < math.inf or self._battery_cell_count < 1:
+                raise ValueError("Battery notification needs a positive voltage threshold and cell count")
+            self._connected = self._armed = self._rc_active = self._low_battery = False
+            self._mode = ""
+            self._rc_received_at: float | None = None
+            self._flight_effect = (self._effect, self._color)
+            self.create_subscription(State, "/mavros/state", self._on_fcu_state, qos_profile_sensor_data)
+            self.create_subscription(RCIn, "/mavros/rc/in", self._on_rc, qos_profile_sensor_data)
+            self.create_subscription(BatteryState, "/mavros/battery", self._on_battery, qos_profile_sensor_data)
+            self._rc_timer = self.create_timer(0.2, self._check_rc)
         self._animate(force=True)
         self.get_logger().info(
             f"LED node ready: {self._count} LEDs, service {self._service_name}"
@@ -143,9 +176,56 @@ class LedNode(Node):
                 f"Check GPIO/DMA permissions on the Pi ({exc})"
             )
 
-    @staticmethod
-    def _rgb(request: SetLEDEffect.Request) -> Color:
-        return int(request.r), int(request.g), int(request.b)
+    def _on_fcu_state(self, message: State) -> None:
+        was_connected, previous_mode = self._connected, self._mode
+        self._connected = message.connected
+        self._armed = message.armed
+        self._mode = message.mode.upper()
+        if self._connected and (not was_connected or self._mode != previous_mode):
+            self._notify_flight_mode(self._rc_active or was_connected)
+        elif was_connected and not self._connected:
+            self._rc_received_at = None
+            self._rc_active = self._low_battery = False
+            self._apply_effect("blink", (255, 50, 50))
+
+    def _on_rc(self, message: RCIn) -> None:
+        if sum(800 <= channel <= 2200 for channel in message.channels) >= 4:
+            self._rc_received_at = time.monotonic()
+            self._check_rc()
+
+    def _check_rc(self) -> None:
+        active = self._rc_received_at is not None and time.monotonic() - self._rc_received_at <= 2.0
+        if active == self._rc_active:
+            return
+        self._rc_active = active
+        if self._connected and (active or (not self._armed and self._mode != "OFFBOARD")):
+            self._notify_flight_mode(active)
+
+    def _notify_flight_mode(self, show_mode: bool) -> None:
+        color = self._mode_colors.get(self._mode) if show_mode else None
+        self._flight_effect = ("rainbow", BLACK) if color is None else ("fill", color)
+        self._apply_notification()
+
+    def _apply_notification(self) -> None:
+        if self._low_battery:
+            self._apply_effect("blink_fast", (255, 0, 0))
+        else:
+            self._apply_effect(*self._flight_effect)
+
+    def _on_battery(self, message: BatteryState) -> None:
+        if not self._connected:
+            return
+        cells = [voltage for voltage in message.cell_voltage if math.isfinite(voltage) and voltage > 0]
+        if cells:
+            cell_voltage = min(cells)
+        elif math.isfinite(message.voltage) and message.voltage > 0:
+            cell_voltage = message.voltage / self._battery_cell_count
+        else:
+            return
+        low = cell_voltage < self._low_battery_threshold
+        if low != self._low_battery:
+            self._low_battery = low
+            self._apply_notification()
 
     @staticmethod
     def _rainbow(position: int) -> Color:
@@ -161,18 +241,21 @@ class LedNode(Node):
 
     def _set_effect(self, request: SetLEDEffect.Request, response: SetLEDEffect.Response):
         effect = request.effect.strip().lower() or "fill"
-        color = self._rgb(request)
+        color = (int(request.r), int(request.g), int(request.b))
         if effect not in EFFECTS:
             response.success = False
             response.message = (
                 "Unknown effect. Available effects: " + ", ".join(sorted(EFFECTS))
             )
             return response
-        if effect not in {"fill", "flash"} and effect == self._effect and color == self._color:
-            response.success = True
-            response.message = "Effect already set"
-            return response
+        changed = self._apply_effect(effect, color)
+        response.success = True
+        response.message = f"LED effect set to {effect}" if changed else "Effect already set"
+        return response
 
+    def _apply_effect(self, effect: str, color: Color) -> bool:
+        if effect not in {"fill", "flash"} and effect == self._effect and color == self._color:
+            return False
         now = time.monotonic()
         previous_effect = self._effect
         if effect == "flash":
@@ -188,11 +271,9 @@ class LedNode(Node):
             self._write_pixels([color] * self._count, force=True)
         else:
             self._animate(force=True)
-        response.success = True
-        response.message = f"LED effect set to {effect}"
         if previous_effect != effect:
             self.get_logger().info(f"LED effect changed: {previous_effect} -> {effect}")
-        return response
+        return True
 
     def _animate(self, force: bool = False) -> None:
         if self._effect_complete and not force:

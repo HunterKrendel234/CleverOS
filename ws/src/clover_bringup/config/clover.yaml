@@ -127,6 +127,14 @@ led:
   hardware_enabled: true
   startup_effect: fill
   startup_rgb: [32, 32, 32]
+  led_notify: true
+  low_battery_cell_voltage: 3.5
+  battery_cell_count: 3  # Used when MAVROS only reports pack voltage.
+  mode_colors:
+    auto_land: [0, 255, 255]
+    auto_rtl: [0, 128, 255]
+    auto_mission: [0, 128, 255]
+    rattitude: [255, 128, 0]
   blink_rate: 2.0
   blink_fast_rate: 4.0
   fade_period: 0.5

@@ -11,7 +11,9 @@ from unittest.mock import Mock, patch
 
 import rclpy
 from clover_msgs.srv import SetLEDEffect
+from mavros_msgs.msg import RCIn, State
 from rclpy.impl.implementation_singleton import rclpy_implementation
+from sensor_msgs.msg import BatteryState
 
 from clover_peripherals.led_node import EFFECTS, LedNode
 from clover_peripherals.vl53l1x_node import VL53L1XNode
@@ -115,6 +117,68 @@ class PeripheralTests(unittest.TestCase):
             self.assertEqual(message.max_range, 4.0)
         finally:
             node.destroy_node()
+
+    def test_led_notifications_only_change_on_fcu_rc_and_mode_events(self) -> None:
+        now = 10.0
+        with patch("clover_peripherals.led_node.time", SimpleNamespace(monotonic=lambda: now)):
+            with patch.object(LedNode, "_initialize_strip"):
+                node = LedNode()
+            self.addCleanup(node.destroy_node)
+
+            self.assertEqual(node._last_state, ("fill", 32, 32, 32, True))
+            state = State(connected=True, mode="STABILIZED")
+            node._on_fcu_state(state)
+            self.assertEqual(node._effect, "rainbow")
+
+            manual = SetLEDEffect.Request(effect="fill", r=12, g=34, b=56)
+            node._set_effect(manual, SetLEDEffect.Response())
+            node._on_fcu_state(state)
+            node._on_rc(RCIn(channels=[0, 1000, 1000, 1000]))
+            node._check_rc()
+            self.assertEqual(node._last_state, ("fill", 12, 34, 56, True))
+
+            node._on_rc(RCIn(channels=[1000, 1500, 2000, 2200]))
+            self.assertEqual((node._effect, node._color), ("fill", (0, 255, 0)))
+            for mode, color in (
+                ("ALTCTL", (255, 255, 0)),
+                ("POSCTL", (0, 0, 255)),
+                ("OFFBOARD", (180, 0, 255)),
+            ):
+                with self.subTest(mode=mode):
+                    state.mode = mode
+                    node._on_fcu_state(state)
+                    self.assertEqual((node._effect, node._color), ("fill", color))
+
+            now += 2.1
+            node._check_rc()
+            self.assertEqual(node._color, (180, 0, 255))
+            state.mode = "POSCTL"
+            node._on_fcu_state(state)
+            self.assertEqual(node._color, (0, 0, 255))
+            node._on_rc(RCIn(channels=[1500] * 4))
+            now += 2.1
+            node._check_rc()
+            self.assertEqual(node._effect, "rainbow")
+            node._on_fcu_state(State(connected=False))
+            self.assertEqual((node._effect, node._color), ("blink", (255, 50, 50)))
+
+    def test_led_low_battery_uses_cell_voltage_or_pack_voltage_on_transitions(self) -> None:
+        with patch.object(LedNode, "_initialize_strip"):
+            node = LedNode()
+        self.addCleanup(node.destroy_node)
+        node._on_fcu_state(State(connected=True, mode="STABILIZED"))
+        low_cells = BatteryState(voltage=11.4, cell_voltage=[3.4, 4.0, 4.0])
+        node._on_battery(low_cells)
+        self.assertEqual((node._effect, node._color), ("blink_fast", (255, 0, 0)))
+
+        node._set_effect(SetLEDEffect.Request(effect="fill", r=42), SetLEDEffect.Response())
+        node._on_battery(low_cells)
+        node._on_battery(BatteryState(voltage=math.nan))
+        self.assertEqual(node._color, (42, 0, 0))
+        node._on_battery(BatteryState(voltage=11.4))
+        self.assertEqual(node._effect, "rainbow")
+        node._on_battery(BatteryState(voltage=10.4))
+        self.assertEqual((node._effect, node._color), ("blink_fast", (255, 0, 0)))
 
     def test_rangefinder_publishes_out_of_range_without_a_valid_measurement(self) -> None:
         node = SimpleNamespace(
