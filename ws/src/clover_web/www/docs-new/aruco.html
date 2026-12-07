@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Карта ArUco и маркеры · Документация ROS 2</title>
+  <title>Визуальные маркеры (ArUco) · Документация ROS 2</title>
   <link rel="stylesheet" href="docs.css">
   <script defer src="docs-search.js"></script>
   <script defer src="docs.js"></script>
@@ -23,7 +23,7 @@
         <div class="docs-search-results" id="docs-search-results"></div>
       </div>
       <nav class="docs-nav" aria-label="Разделы документации">
-        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html" class="active">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html" class="active">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
       </nav>
       <div class="docs-sidebar-footer">
         <a href="/"><span>← Панель управления</span><span>/</span></a>
@@ -35,7 +35,7 @@
       <header class="docs-topbar">
         <div class="docs-topbar-left">
           <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
-          <span class="docs-breadcrumb">Начало работы / Карта ArUco и маркеры</span>
+          <span class="docs-breadcrumb">Настройка и навигация / Визуальные маркеры (ArUco)</span>
         </div>
         <div class="docs-topbar-right">
           <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
@@ -44,75 +44,132 @@
       </header>
 
       <main class="docs-content">
-        <h1>Карта ArUco и маркеры</h1>
-        <p class="docs-lead">Генерация карт маркеров утилитой genmap, настройка расположения на полу или потолке и визуализация.</p>
+        <h1>Визуальные маркеры (ArUco)</h1>
+        <p class="docs-lead">Печать маркеров, генерация карт через genmap, настройка в ~/clover.yaml, чтение топиков ArUco и динамические параметры в ROS 2.</p>
         
-<h2>1. Генерация карты ArUco (<code>genmap</code>)</h2>
-<p>Для создания прямоугольной сетки маркеров используется утилита <code>genmap</code> (или <code>ros2 run aruco_pose genmap.py</code>). Синтаксис полностью повторяет оригинальный Clover v0.25:</p>
+<p>ArUco-маркеры позволяют точно определять положение дрона относительно одиночных меток (<code>aruco_detect</code>) или целой карты меток на полу/потолке (<code>aruco_map</code>).</p>
 
-<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>genmap &lt;length&gt; &lt;x&gt; &lt;y&gt; &lt;dist_x&gt; &lt;dist_y&gt; [first] [--top-left | --bottom-left] [--x0 X] [--y0 Y] -o &lt;файл&gt;</code></pre></div>
-
-<div class="table-wrap">
-  <table>
-    <thead><tr><th>Аргумент</th><th>Описание</th></tr></thead>
-    <tbody>
-      <tr><td><code>length</code></td><td>Длина стороны маркера в метрах (например, <code>0.33</code> или <code>0.18</code>)</td></tr>
-      <tr><td><code>x</code>, <code>y</code></td><td>Количество маркеров по осям X и Y</td></tr>
-      <tr><td><code>dist_x</code>, <code>dist_y</code></td><td>Расстояние между центрами соседних маркеров по X и Y в метрах</td></tr>
-      <tr><td><code>first</code></td><td>ID первого маркера (по умолчанию <code>0</code>)</td></tr>
-      <tr><td><code>--top-left</code></td><td>Нумерация сверху вниз, слева направо — <strong>по умолчанию</strong> (как в Clover v0.25)</td></tr>
-      <tr><td><code>--bottom-left</code></td><td>Нумерация снизу вверх (от <code>y=0</code> вверх)</td></tr>
-      <tr><td><code>--x0</code>, <code>--y0</code></td><td>Смещение начала сетки в метрах (по умолчанию <code>0</code>)</td></tr>
-      <tr><td><code>-o</code></td><td>Путь сохранения файла (без флага выводит карту в терминал)</td></tr>
-    </tbody>
-  </table>
+<div class="callout tip">
+  <strong>Печать маркеров</strong>
+  Всегда печатайте маркеры на матовой бумаге — глянец даёт блики и резко снижает дальность распознавания. По умолчанию используется словарь OpenCV <code>DICT_4X4_250</code> (<code>dictionary: 2</code>).
 </div>
 
-<h3>Примеры генерации</h3>
-<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Сетка 10×10, маркеры 0.33 м, шаг 1 м, начиная с ID 0 -&gt; сохранить в ~/maps/map.txt
+<h2>1. Генерация карты маркеров (<code>genmap</code>)</h2>
+<p>Синтаксис утилиты <code>genmap</code> (или <code>ros2 run aruco_pose genmap.py</code>) повторяет оригинал v0.25: по умолчанию нумерация идёт <strong>сверху вниз, слева направо</strong> (<code>--top-left</code>):</p>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Сетка 10×10, маркеры 0.33 м, шаг 1 м, начиная с ID 0 -&gt; ~/maps/map.txt
 genmap 0.33 10 10 1 1 0 -o ~/maps/map.txt
 
-# То же самое через ros2 run (полный синтаксис)
+# Сетка 10×12, маркеры 0.18 м, шаг 0.5 м -&gt; ~/maps/map1.txt
 ros2 run aruco_pose genmap.py 0.18 10 12 0.5 0.5 0 -o ~/maps/map1.txt
 
-# Нумерация от левого нижнего угла
-genmap 0.33 4 4 1 1 0 --bottom-left -o ~/maps/bottom.txt</code></pre></div>
+# Обратная нумерация (снизу вверх) и смещение начала координат
+genmap 0.33 4 4 1 1 0 --bottom-left --x0 0.5 --y0 0.5 -o ~/maps/custom.txt</code></pre></div>
 
-<h2>2. Подключение карты в <code>~/clover.yaml</code></h2>
-<p>Укажите имя созданного файла из <code>~/maps/</code> в секции <code>aruco</code> файла <code>~/clover.yaml</code> и перезапустите стек:</p>
-
-<div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
-  aruco: true
-  aruco_detect: true
-  aruco_map: true
-  aruco_vpe: false     # true — если хотите передавать позицию карты в EKF2 полётника
-
-aruco:
-  map: map1.txt
-  length: 0.18
-  placement: floor     # floor — на полу; ceiling — на потолке (автоматически включает flip_vertical)
-  dictionary: 2</code></pre></div>
-
-<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo systemctl restart clover</code></pre></div>
-
-<h2>3. Формат файла карты</h2>
-<p>Каждая строка описывает один маркер (поля от <code>z</code> до <code>rot_x</code> необязательны и по умолчанию равны <code>0</code>):</p>
+<h3>Формат файла карты (<code>~/maps/*.txt</code>)</h3>
+<p>Каждая строка содержит от 4 до 8 колонок (<code>z</code> и углы поворота необязательны, по умолчанию <code>0</code>):</p>
 <div class="code-block"><div class="code-head"><span>text</span><button class="code-copy" type="button">Копировать</button></div><pre><code># id    length  x    y    z    rot_z  rot_y  rot_x
 0       0.33    0    1    0    0      0      0
 1       0.33    1    1    0    0      0      0
 2       0.33    0    0    0    0      0      0
 3       0.33    1    0    0    0      0      0</code></pre></div>
 
-<h2>4. Проверка карты в веб-панели</h2>
-<ul>
-  <li>На вкладке <strong>«Обзор»</strong> отображается реальное изображение топика <code>/aruco_map/image</code> с цветными осями координат <strong>X</strong> (красная), <strong>Y</strong> (зелёная) и <strong>Z</strong> (синяя) в точке <code>(0, 0)</code>.</li>
-  <li>На вкладке <strong>«3D визуализация»</strong> эта же карта автоматически кладётся на пол под 3D-рамками маркеров, чтобы сразу видеть реальное положение дрона над полем.</li>
-  <li>Проверить распознавание в реальном времени можно через поток <code>aruco detect debug</code> и команду <code>clover-telemetry --frame aruco_map</code>.</li>
-</ul>
+<h2>2. Настройка ArUco в <code>~/clover.yaml</code></h2>
+<div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
+  aruco: true          # общий рубильник
+  aruco_detect: true   # одиночные маркеры (фреймы aruco_N)
+  aruco_map: true      # карта маркеров (фрейм aruco_map)
+  aruco_vpe: false     # передача позиции карты в PX4 как VPE (в v0.25 по умолчанию выкл.)
+
+aruco:
+  map: map.txt         # файл карты из ~/maps/
+  length: 0.33         # размер одиночных маркеров (м)
+  placement: floor     # floor (пол) или ceiling (потолок — автоматически включает flip_vertical)
+  dictionary: 2        # 2 = DICT_4X4_250
+  known_vertical: map  # выравнивание вертикали по фрейму map</code></pre></div>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo systemctl restart clover</code></pre></div>
+
+<p>Проверить визуализацию карты с цветными осями <strong>X/Y/Z</strong> можно на вкладках <strong>«Обзор»</strong> и <strong>«3D визуализация»</strong>, а распознавание маркеров в реальном времени — через поток <code>aruco detect debug</code>.</p>
+
+<h2>3. Подписка на маркеры из Python (ROS 2)</h2>
+<p>Узел <code>aruco_detect</code> публикует найденные маркеры в <code>/aruco_detect/markers</code> (<code>clover_msgs/msg/MarkerArray</code>, QoS <code>qos_profile_sensor_data</code>):</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from clover_msgs.msg import MarkerArray
+
+
+class ArucoWatcher(Node):
+    def __init__(self) -&gt; None:
+        super().__init__(&quot;aruco_watcher&quot;)
+        self.create_subscription(
+            MarkerArray, &quot;/aruco_detect/markers&quot;, self.on_markers, qos_profile_sensor_data
+        )
+
+    def on_markers(self, msg: MarkerArray) -&gt; None:
+        if not msg.markers:
+            return
+        parts = [
+            f&quot;id={m.id} ({m.length:.2f}m) xyz=({m.pose.position.x:.2f}, {m.pose.position.y:.2f}, {m.pose.position.z:.2f})&quot;
+            for m in msg.markers
+        ]
+        self.get_logger().info(&quot;Маркеры: &quot; + &quot; | &quot;.join(parts), throttle_duration_sec=0.5)
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = ArucoWatcher()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>4. Чтение загруженной карты (<code>/aruco_map/map</code>)</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from clover_msgs.msg import MarkerArray
+
+latched_qos = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
+node.create_subscription(MarkerArray, &quot;/aruco_map/map&quot;, callback, latched_qos)</code></pre></div>
+
+<h2>5. Динамическое управление детектором и размерами маркеров</h2>
+<p>В ROS 2 параметры узла <code>/aruco_detect</code> (<code>enabled</code>, <code>length</code>, <code>estimate_poses</code>, <code>send_tf</code>) можно менять на лету без перезапуска:</p>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Из терминала
+ros2 param set /aruco_detect enabled false
+ros2 param set /aruco_detect enabled true
+ros2 param set /aruco_detect length 0.18</code></pre></div>
+
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Из Python (переопределение размера конкретного маркера id=175 -&gt; 0.12 м)
+from clover_msgs.msg import Marker
+from clover_msgs.srv import SetMarkers
+
+cli = node.create_client(SetMarkers, &quot;/aruco_detect/set_length_override&quot;)
+cli.wait_for_service(timeout_sec=3.0)
+
+marker = Marker()
+marker.id = 175
+marker.length = 0.12
+req = SetMarkers.Request(markers=[marker])
+future = cli.call_async(req)
+rclpy.spin_until_future_complete(node, future)
+print(future.result().success, future.result().message)</code></pre></div>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">
-          <a class="pager-link prev" href="config.html"><small>← Назад</small><strong>Настройка clover.yaml и диагностика</strong></a>
-          <a class="pager-link next" href="programming.html"><small>Далее →</small><strong>Введение в ROS 2 Jazzy</strong></a>
+          <a class="pager-link prev" href="camera_setup.html"><small>← Назад</small><strong>Настройка камеры</strong></a>
+          <a class="pager-link next" href="optical_flow.html"><small>Далее →</small><strong>Навигация по Optical Flow</strong></a>
         </nav>
       </main>
     </div>

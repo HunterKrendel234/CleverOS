@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Системы координат (TF2) · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html" class="active">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Настройка и навигация / Системы координат (TF2)</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Системы координат (TF2)</h1>
+        <p class="docs-lead">Дерево систем координат (фреймов) в CloverOS и преобразование координат через tf2_ros в ROS 2 Jazzy.</p>
+        
+<h2>1. Основные фреймы CloverOS</h2>
+<p>В соответствии со стандартом ROS (REP-103) для систем координат, связанных с коптером, используются правые оси <strong>FLU</strong>: <strong>X</strong> — вперёд, <strong>Y</strong> — влево, <strong>Z</strong> — вверх (а для мирового фрейма <code>map</code> — <strong>ENU</strong>).</p>
+
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Фрейм (<code>frame_id</code>)</th><th>Описание</th></tr></thead>
+    <tbody>
+      <tr><td><code>map</code></td><td>Локальная система координат PX4 относительно точки инициализации полётного контроллера.</td></tr>
+      <tr><td><code>base_link</code></td><td>Жёстко связан с корпусом дрона (учитывает крен, тангаж и рысканье).</td></tr>
+      <tr><td><code>body</code></td><td>Связан с центром дрона и его рысканьем (<code>yaw</code>), но <strong>горизонтален</strong> (без крена и тангажа).</td></tr>
+      <tr><td><code>navigate_target</code></td><td>Последняя целевая точка, заданная сервисом <code>/navigate</code> (удобна для относительных перемещений без накопления ошибки).</td></tr>
+      <tr><td><code>terrain</code></td><td>Точка на поверхности пола прямо под дроном (высота берётся с дальномера, используется в <code>/set_altitude</code>).</td></tr>
+      <tr><td><code>setpoint</code></td><td>Текущая целевая точка (setpoint), которую <code>simple_offboard</code> отправляет в PX4.</td></tr>
+      <tr><td><code>main_camera_optical</code></td><td>Оптическая система координат основной камеры (Z вдоль взгляда, X вправо, Y вниз).</td></tr>
+      <tr><td><code>rangefinder</code></td><td>Система координат лазерного дальномера VL53L1X.</td></tr>
+      <tr><td><code>aruco_map</code></td><td>Система координат загруженной карты ArUco-маркеров.</td></tr>
+      <tr><td><code>aruco_N</code></td><td>Система координат одиночного или карточного ArUco-маркера с номером <code>N</code>.</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>2. Работа с TF2 в Python (ROS 2 Jazzy)</h2>
+<p>В ROS 2 <code>tf2_ros.TransformListener</code> обязательно принимает вторым аргументом узел <code>node</code>. Для преобразования <code>PoseStamped</code>, <code>PointStamped</code> и <code>Vector3Stamped</code> используется пакет <code>tf2_geometry_msgs</code>:</p>
+
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import time
+import rclpy
+from rclpy.duration import Duration
+from rclpy.node import Node
+from rclpy.time import Time
+from geometry_msgs.msg import Point, PointStamped, PoseStamped
+import tf2_ros
+import tf2_geometry_msgs
+
+
+class FrameHelper(Node):
+    def __init__(self) -&gt; None:
+        super().__init__(&quot;frame_helper&quot;)
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+
+    def transform_pose(self, pose: PoseStamped, target_frame: str, timeout_sec: float = 0.5) -&gt; PoseStamped:
+        # Time() (ноль) запрашивает самую свежую доступную трансформацию
+        transform = self.tf_buffer.lookup_transform(
+            target_frame,
+            pose.header.frame_id,
+            Time(),
+            timeout=Duration(seconds=timeout_sec),
+        )
+        return tf2_geometry_msgs.do_transform_pose_stamped(pose, transform)
+
+    def get_frame_position(self, target_frame: str, source_frame: str) -&gt; tuple[float, float, float]:
+        transform = self.tf_buffer.lookup_transform(
+            target_frame, source_frame, Time(), timeout=Duration(seconds=0.2)
+        )
+        origin = PointStamped(point=Point(x=0.0, y=0.0, z=0.0))
+        transformed = tf2_geometry_msgs.do_transform_point(origin, transform)
+        return transformed.point.x, transformed.point.y, transformed.point.z
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = FrameHelper()
+    try:
+        # Прогреваем TF-буфер 0.5 с
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() &lt; deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+
+        pose = PoseStamped()
+        pose.header.frame_id = &quot;map&quot;
+        pose.header.stamp = node.get_clock().now().to_msg()
+        pose.pose.position.x = 1.0
+        pose.pose.position.y = 2.0
+        pose.pose.position.z = 3.0
+        pose.pose.orientation.w = 1.0
+
+        in_base = node.transform_pose(pose, &quot;base_link&quot;)
+        print(&quot;Позиция в base_link:&quot;, in_base.pose.position)
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>3. Диагностика дерева TF из терминала</h2>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Вывод живой трансформации между двумя фреймами
+ros2 run tf2_ros tf2_echo map base_link
+ros2 run tf2_ros tf2_echo aruco_map body
+
+# Проверить наличие топиков /tf и /tf_static
+ros2 topic echo /tf_static --once</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="optical_flow.html"><small>← Назад</small><strong>Навигация по Optical Flow</strong></a>
+          <a class="pager-link next" href="programming.html"><small>Далее →</small><strong>Программирование на ROS 2</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MAVROS 2 · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html" class="active">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Программирование (ROS 2) / MAVROS 2</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>MAVROS 2</h1>
+        <p class="docs-lead">Низкоуровневое взаимодействие с полётным контроллером PX4 через пакет MAVROS 2: плагины, сервисы, топики и raw-команды.</p>
+        
+<p><strong>MAVROS 2</strong> связывает ROS 2 с полётным контроллером PX4 по протоколу MAVLink (в CloverOS — через UART0 <code>serial:///dev/ttyAMA0:921600</code>). Для типовых полётных задач удобнее использовать высокоуровневый <a href="simple_offboard.html"><code>simple_offboard</code></a>, а MAVROS 2 применяется для низкоуровневого контроля, чтения сырой телеметрии и настройки параметров PX4.</p>
+
+<h2>1. Конфигурация MAVROS 2 в CloverOS</h2>
+<ul>
+  <li>Адрес подключения <code>fcu_url</code>, <code>gcs_url</code> и ID системы задаются в секции <code>mavros:</code> файла <code>~/clover.yaml</code>.</li>
+  <li>Список активных плагинов (<code>plugin_allowlist</code>) находится в <code>~/clover_ws/install/clover_bringup/share/clover_bringup/config/mavros_plugins.yaml</code> (лишние плагины отключены для экономии RAM и CPU Raspberry Pi 4B).</li>
+  <li>Внутренняя маршрутизация MAVLink идёт через <code>mavros_router</code> и пространство имён <code>/uas1</code> (топики <code>/uas1/mavlink_sink</code> и <code>/uas1/mavlink_source</code>).</li>
+</ul>
+
+<h2>2. Основные сервисы MAVROS 2</h2>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Сервис</th><th>Тип</th><th>Назначение</th></tr></thead>
+    <tbody>
+      <tr><td><code>/mavros/set_mode</code></td><td><code>mavros_msgs/srv/SetMode</code></td><td>Сменить полётный режим PX4 (<code>OFFBOARD</code>, <code>POSCTL</code>, <code>STABILIZED</code>, <code>AUTO.LAND</code>)</td></tr>
+      <tr><td><code>/mavros/cmd/arming</code></td><td><code>mavros_msgs/srv/CommandBool</code></td><td>Включить (<code>True</code>) или выключить (<code>False</code>) моторы</td></tr>
+      <tr><td><code>/mavros/cmd/command</code></td><td><code>mavros_msgs/srv/CommandLong</code></td><td>Отправить произвольную команду MAV_CMD (калибровка, Kill Switch и т. д.)</td></tr>
+      <tr><td><code>/mavros/param/get_parameters</code></td><td><code>rcl_interfaces/srv/GetParameters</code></td><td>Прочитать параметры PX4</td></tr>
+      <tr><td><code>/mavros/param/set</code></td><td><code>mavros_msgs/srv/ParamSetV2</code></td><td>Изменить параметр PX4</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>3. Основные публикуемые топики (телеметрия, QoS <code>sensor_data</code>)</h2>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Топик</th><th>Тип</th><th>Описание</th></tr></thead>
+    <tbody>
+      <tr><td><code>/mavros/state</code></td><td><code>mavros_msgs/msg/State</code></td><td>Подключение FCU, статус <code>armed</code>, режим <code>mode</code>, <code>system_status</code></td></tr>
+      <tr><td><code>/mavros/local_position/pose</code></td><td><code>geometry_msgs/msg/PoseStamped</code></td><td>Локальная позиция и ориентация коптера в ENU (<code>map</code>)</td></tr>
+      <tr><td><code>/mavros/local_position/velocity_local</code></td><td><code>geometry_msgs/msg/TwistStamped</code></td><td>Линейная и угловая скорость в локальных координатах</td></tr>
+      <tr><td><code>/mavros/battery</code></td><td><code>sensor_msgs/msg/BatteryState</code></td><td>Напряжение, заряд и напряжения по банкам</td></tr>
+      <tr><td><code>/mavros/imu/data</code></td><td><code>sensor_msgs/msg/Imu</code></td><td>Ориентация, угловые скорости и ускорения IMU</td></tr>
+      <tr><td><code>/mavros/rc/in</code></td><td><code>mavros_msgs/msg/RCIn</code></td><td>Значения каналов пульта радиоуправления (мкс)</td></tr>
+      <tr><td><code>/mavros/global_position/global</code></td><td><code>sensor_msgs/msg/NavSatFix</code></td><td>Координаты GPS (широта, долгота, высота WGS-84)</td></tr>
+      <tr><td><code>/mavros/global_position/rel_alt</code></td><td><code>std_msgs/msg/Float64</code></td><td>Относительная высота от точки взлёта</td></tr>
+      <tr><td><code>/mavros/statustext/recv</code></td><td><code>mavros_msgs/msg/StatusText</code></td><td>Текстовые сообщения и ошибки от PX4</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>4. Топики для отправки команд управления (setpoints)</h2>
+<ul>
+  <li><code>/mavros/setpoint_position/local</code> (<code>PoseStamped</code>) — целевая позиция и рысканье в ENU.</li>
+  <li><code>/mavros/setpoint_velocity/cmd_vel</code> (<code>TwistStamped</code>) — целевая линейная скорость.</li>
+  <li><code>/mavros/setpoint_attitude/attitude</code> (<code>PoseStamped</code>) и <code>/mavros/setpoint_attitude/thrust</code> (<code>mavros_msgs/msg/Thrust</code>) — ориентация и газ.</li>
+  <li><code>/mavros/setpoint_raw/local</code> (<code>PositionTarget</code>) — пакет <code>SET_POSITION_TARGET_LOCAL_NED</code> с битовой маской <code>type_mask</code>.</li>
+  <li><code>/mavros/setpoint_raw/attitude</code> (<code>AttitudeTarget</code>) — пакет <code>SET_ATTITUDE_TARGET</code> (углы/угловые скорости + тяга).</li>
+  <li><code>/mavros/vision_pose/pose</code> (<code>PoseStamped</code>) — передача внешней оценки позиции (VPE) в EKF2.</li>
+  <li><code>/mavros/px4flow/raw/send</code> (<code>OpticalFlowRad</code>) — данные оптического потока в PX4.</li>
+</ul>
+
+<h2>5. Пример чтения статуса FCU в терминале и Python</h2>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 topic echo /mavros/state --qos-reliability best_effort
+ros2 service call /mavros/set_mode mavros_msgs/srv/SetMode &quot;{custom_mode: &#x27;AUTO.LAND&#x27;}&quot; </code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="ros.html"><small>← Назад</small><strong>Основы ROS 2 Jazzy</strong></a>
+          <a class="pager-link next" href="laser.html"><small>Далее →</small><strong>Лазерный дальномер VL53L1X</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

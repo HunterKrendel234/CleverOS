@@ -23,7 +23,7 @@
         <div class="docs-search-results" id="docs-search-results"></div>
       </div>
       <nav class="docs-nav" aria-label="Разделы документации">
-        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html" class="active">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html" class="active">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
       </nav>
       <div class="docs-sidebar-footer">
         <a href="/"><span>← Панель управления</span><span>/</span></a>
@@ -45,23 +45,21 @@
 
       <main class="docs-content">
         <h1>Обзор CloverOS</h1>
-        <p class="docs-lead">Руководство по современной сборке для квадрокоптера Clover 4 на базе Ubuntu Server 24.04 LTS, ROS 2 Jazzy и Python 3.12.</p>
+        <p class="docs-lead">Полное руководство по современной сборке для квадрокоптера Clover 4 на Ubuntu Server 24.04 LTS, ROS 2 Jazzy и Python 3.12.</p>
         
-<p>Эта документация описывает работу с образом <strong>CloverOS</strong> для Raspberry Pi 4B: установку, настройку Wi-Fi, единый файл параметров <code>~/clover.yaml</code>, работу с ArUco-картами и написание полётных программ на современном <strong>ROS 2 Jazzy</strong> (<code>rclpy</code> и <code>CloverClient</code>) без устаревшего <code>rospy</code>.</p>
+<p>Эта документация охватывает весь цикл работы с образом <strong>CloverOS</strong> для Raspberry Pi 4B: от скачивания и настройки Wi-Fi до программирования автономных полётов, компьютерного зрения, ArUco, Optical Flow, дальномеров, светодиодной ленты, GPIO и MAVROS 2 на современном <strong>ROS 2 Jazzy</strong> (<code>rclpy</code> и <code>CloverClient</code>) без прослоек.</p>
 
 <div class="callout note">
-  <strong>Нужны инструкции по сборке рамы, пайке или настройке PX4?</strong>
-  Откройте <a href="/docs/ru/">оригинальную офлайн-документацию Clover v0.25</a> — она полностью сохранена в образе со всеми схемами, фотографиями и поиском.
+  <strong>Инструкции по сборке рамы, пайке и настройке PX4</strong>
+  Полный оригинальный GitBook Clover v0.25 со всеми схемами и фотографиями сохранён офлайн и доступен по ссылке <a href="/docs/ru/">Оригинал v0.25 (RU)</a>.
 </div>
 
 <h2>Основные разделы</h2>
 <div class="card-grid">
-  <a class="nav-card" href="image.html"><strong>1. Скачивание и установка образа</strong><span>Релизы GitHub, проверка SHA-256, запись на microSD и первый запуск.</span></a>
-  <a class="nav-card" href="wifi.html"><strong>2. Wi-Fi, панель и Clever Show</strong><span>Настройка clover-wifi.ini, подключение к роутеру, локальная панель и шоу дронов.</span></a>
-  <a class="nav-card" href="config.html"><strong>3. Конфигурация clover.yaml</strong><span>Единый файл настроек камеры, ArUco, Optical Flow, LED, дальномера и selfcheck.</span></a>
-  <a class="nav-card" href="aruco.html"><strong>4. Карта ArUco и маркеры</strong><span>Генерация карт через genmap, формат ~/maps/map.txt, потолок/пол и VPE.</span></a>
-  <a class="nav-card" href="programming.html"><strong>5. Программирование на ROS 2</strong><span>Нативный rclpy, CloverClient, QoS-профили и запуск скриптов Python 3.12.</span></a>
-  <a class="nav-card" href="simple_offboard.html"><strong>6. Автономный полёт и примеры</strong><span>Все сервисы simple_offboard, камера OpenCV, ArUco, TF2, LED, MAVLink и сниппеты.</span></a>
+  <a class="nav-card" href="image.html"><strong>Установка и Wi-Fi</strong><span>Где скачать релиз, прошивка microSD, clover-wifi.ini, веб-панель и Clever Show.</span></a>
+  <a class="nav-card" href="camera_setup.html"><strong>Камера, ArUco и Optical Flow</strong><span>Настройка camera_tf, калибровка 1280×960, genmap и навигация по полу/потолку.</span></a>
+  <a class="nav-card" href="simple_offboard.html"><strong>Автономный полёт и TF2</strong><span>Все 12 сервисов simple_offboard, системы координат, tf2_ros и готовые сниппеты.</span></a>
+  <a class="nav-card" href="camera.html"><strong>OpenCV, периферия и MAVROS 2</strong><span>Распознавание цвета и QR, VL53L1X, HC-SR04, LED, GPIO/серво, RViz2 и автозапуск.</span></a>
 </div>
 
 <h2>Главные отличия от Clover v0.25 (ROS 1)</h2>
@@ -72,13 +70,13 @@
     </thead>
     <tbody>
       <tr><td>ОС и ROS</td><td>Raspbian / Ubuntu 20.04, ROS Noetic, Python 3.8</td><td>Ubuntu Server 24.04 LTS arm64, ROS 2 Jazzy, Python 3.12</td></tr>
-      <tr><td>Пользователь SSH / терминала</td><td><code>pi</code> / <code>raspberry</code></td><td><code>clover</code> / <code>clover</code></td></tr>
-      <tr><td>Рабочее пространство</td><td><code>~/catkin_ws</code></td><td><code>~/clover_ws</code></td></tr>
-      <tr><td>Конфигурация запуска</td><td>Набор XML-файлов <code>*.launch</code></td><td>Единый файл <code>~/clover.yaml</code></td></tr>
-      <tr><td>Карты ArUco</td><td><code>~/catkin_ws/src/clover/aruco_pose/map/</code></td><td><code>~/maps/</code> (есть симлинк и по старому пути)</td></tr>
-      <tr><td>Камера CSI</td><td><code>320×240</code></td><td>Захват <code>1280×960</code> → <code>320×240@30 FPS</code> для CV + <code>1280×960@5 FPS</code> HD</td></tr>
-      <tr><td>Настройка Wi-Fi</td><td><code>wpa_supplicant</code> / <code>dnsmasq</code> вручную</td><td>Один файл <code>/boot/firmware/clover-wifi.ini</code></td></tr>
-      <tr><td>Программирование</td><td><code>rospy</code> + <code>clover.srv</code></td><td>Нативный <code>rclpy</code> / <code>CloverClient</code> (старый <code>rospy</code> тоже работает через прослойку)</td></tr>
+      <tr><td>Логин / пароль SSH</td><td><code>pi</code> / <code>raspberry</code></td><td><code>clover</code> / <code>clover</code></td></tr>
+      <tr><td>Воркспейс</td><td><code>~/catkin_ws</code></td><td><code>~/clover_ws</code></td></tr>
+      <tr><td>Конфигурация запуска</td><td>Набор <code>*.launch</code> (XML)</td><td>Единый файл <code>~/clover.yaml</code></td></tr>
+      <tr><td>Карты ArUco</td><td><code>~/catkin_ws/src/clover/aruco_pose/map/</code></td><td><code>~/maps/</code> (плюс симлинк по старому пути)</td></tr>
+      <tr><td>Камера CSI</td><td><code>320×240</code></td><td>Захват <code>1280×960</code> → <code>320×240@30 FPS</code> (CV) + <code>1280×960@5 FPS</code> (HD)</td></tr>
+      <tr><td>GPIO и ШИМ</td><td><code>pigpiod</code> / <code>pigpio</code></td><td><code>lgpio</code> / <code>gpiozero</code> (современный стек Ubuntu 24.04)</td></tr>
+      <tr><td>Программирование</td><td><code>rospy</code> + <code>clover.srv</code></td><td>Нативный <code>rclpy</code> / <code>CloverClient</code> (старый <code>rospy</code> также работает через прослойку)</td></tr>
     </tbody>
   </table>
 </div>

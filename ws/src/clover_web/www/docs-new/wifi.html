@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Wi-Fi, веб-панель и Clever Show · Документация ROS 2</title>
+  <title>Wi-Fi, панель и Clever Show · Документация ROS 2</title>
   <link rel="stylesheet" href="docs.css">
   <script defer src="docs-search.js"></script>
   <script defer src="docs.js"></script>
@@ -23,7 +23,7 @@
         <div class="docs-search-results" id="docs-search-results"></div>
       </div>
       <nav class="docs-nav" aria-label="Разделы документации">
-        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html" class="active">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html" class="active">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
       </nav>
       <div class="docs-sidebar-footer">
         <a href="/"><span>← Панель управления</span><span>/</span></a>
@@ -35,7 +35,7 @@
       <header class="docs-topbar">
         <div class="docs-topbar-left">
           <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
-          <span class="docs-breadcrumb">Начало работы / Wi-Fi, веб-панель и Clever Show</span>
+          <span class="docs-breadcrumb">Начало работы / Wi-Fi, панель и Clever Show</span>
         </div>
         <div class="docs-topbar-right">
           <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
@@ -44,58 +44,43 @@
       </header>
 
       <main class="docs-content">
-        <h1>Wi-Fi, веб-панель и Clever Show</h1>
-        <p class="docs-lead">Настройка беспроводной сети через clover-wifi.ini, работа с локальной панелью управления и режим шоу дронов.</p>
+        <h1>Wi-Fi, панель и Clever Show</h1>
+        <p class="docs-lead">Настройка сети через единый файл clover-wifi.ini, обзор вкладок локальной панели и режим шоу дронов.</p>
         
-<h2>1. Настройка Wi-Fi (<code>clover-wifi.ini</code>)</h2>
-<p>Управление сетью полностью автоматизировано службой <code>clover-wifi.service</code> поверх NetworkManager. Единственный файл настроек находится в <code>/boot/firmware/clover-wifi.ini</code> (также доступен по симлинку <code>/etc/clover/wifi.ini</code> и с ПК на разделе <code>system-boot</code>).</p>
-
+<h2>1. Настройка Wi-Fi (<code>/boot/firmware/clover-wifi.ini</code>)</h2>
+<p>Сетевыми режимами управляет служба <code>clover-wifi.service</code> поверх NetworkManager. Файл настроек доступен на дроне как <code>/boot/firmware/clover-wifi.ini</code> (симлинк <code>/etc/clover/wifi.ini</code>) и с ПК на разделе <code>system-boot</code>:</p>
 <div class="code-block"><div class="code-head"><span>ini</span><button class="code-copy" type="button">Копировать</button></div><pre><code>[wifi]
 ssid=имя_вашего_роутера
 psk=пароль_роутера
 ap_psk=cloverwifi</code></pre></div>
-
 <ul>
-  <li><strong>Режим точки доступа (по умолчанию):</strong> если <code>ssid</code> и <code>psk</code> пустые, дрон создаёт сеть <code>clover-XXXX</code> с адресом <code>192.168.11.1</code> и паролем из <code>ap_psk</code> (не короче 8 символов).</li>
-  <li><strong>Режим клиента:</strong> если заполнены <code>ssid</code> и <code>psk</code>, дрон подключается к роутеру. Если соединение не удалось установить за 30 секунд, система автоматически откатывается в режим точки доступа, чтобы вы не потеряли связь с дроном.</li>
+  <li><strong>Пустые <code>ssid</code> и <code>psk</code>:</strong> поднимается точка доступа <code>clover-XXXX</code> с IP <code>192.168.11.1</code> и паролем <code>ap_psk</code> (от 8 символов).</li>
+  <li><strong>Заполненные <code>ssid</code> и <code>psk</code>:</strong> дрон подключается к роутеру. Если за 30 секунд сеть недоступна, система автоматически откатывается в режим точки доступа.</li>
 </ul>
-
-<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Редактирование конфига прямо на дроне
-sudo nano /boot/firmware/clover-wifi.ini
-
-# Применить настройки без полной перезагрузки
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo nano /boot/firmware/clover-wifi.ini
 sudo systemctl restart clover-wifi</code></pre></div>
 
 <h2>2. Веб-панель управления</h2>
-<p>Откройте в браузере <code>http://192.168.11.1/</code> (в режиме точки доступа) или <code>http://clover.local/</code> / IP дрона в сети роутера. Панель работает полностью офлайн:</p>
+<p>Откройте <code>http://192.168.11.1/</code> или <code>http://clover.local/</code>. Панель работает полностью офлайн и заменяет большую часть утилит для отладки:</p>
 <ul>
-  <li><strong>Обзор</strong> — сводка телеметрии (Wi-Fi, карта ArUco, батарея, дальномер, температура/нагрузка Raspberry Pi), строка критических ошибок, видеопоток с камеры (<code>main</code>, <code>HD</code>, <code>aruco debug</code>) и предпросмотр карты маркеров с осями X/Y/Z.</li>
-  <li><strong>Топики</strong> — список активных топиков ROS 2 с предпросмотром живых сообщений и фильтром MAVLink.</li>
-  <li><strong>Изображения</strong> — полноэкранный просмотр всех видеопотоков (<code>main</code>, <code>HD</code>, <code>aruco detect debug</code>, <code>optical flow</code>, карта ArUco).</li>
-  <li><strong>3D визуализация</strong> — положение дрона, вектор скорости, целевая точка навигации, 3D-маркеры и реальная картинка карты ArUco на полу.</li>
-  <li><strong>Калибровка</strong> — 3D-ориентация аппарата (Roll/Pitch/Yaw), статус автокалибровки компаса и уровня горизонта, кнопки ручного запуска и паузы.</li>
-  <li><strong>Терминал</strong> — встроенный веб-терминал (<code>ttyd</code>) с автоматической активацией окружения ROS 2 Jazzy.</li>
+  <li><strong>Обзор</strong> — сводка Wi-Fi, карты ArUco, батареи, дальномера, температуры/CPU Raspberry Pi, критические ошибки, живой поток камеры и предпросмотр карты с осями X/Y/Z.</li>
+  <li><strong>Топики</strong> — список активных топиков ROS 2 с предпросмотром сообщений в реальном времени.</li>
+  <li><strong>Изображения</strong> — просмотр потоков <code>main</code> (320×240), <code>HD</code> (1280×960), <code>aruco detect debug</code>, <code>optical flow</code> и карты ArUco.</li>
+  <li><strong>3D визуализация</strong> — положение и ориентация дрона, вектор скорости, цель навигации, маркеры и текстура реальной карты на полу.</li>
+  <li><strong>Калибровка</strong> — 3D-ориентация и управление периодической автокалибровкой PX4.</li>
+  <li><strong>Терминал</strong> — встроенный веб-терминал (<code>ttyd</code>) с уже загруженным окружением ROS 2.</li>
   <li><strong>Документация</strong> — выбор между новой документацией ROS 2 и оригинальным GitBook v0.25.</li>
-  <li><strong>Логи</strong> — живой поток логов <code>journalctl</code> и <code>/rosout</code> с фильтрацией по сервису, уровню и скачиванием в <code>.txt</code>.</li>
+  <li><strong>Логи</strong> — просмотр и скачивание логов <code>journalctl</code> и <code>/rosout</code>.</li>
 </ul>
 
-<h2>3. Режим Clever Show (шоу дронов)</h2>
-<p>В образ встроен ROS 2 клиент, совместимый с сервером Clever Show. По умолчанию служба выключена и не тратит ресурсы в обычных полётах.</p>
-
-<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Проверить статус службы Clever Show
-clover-show status
-
-# Включить клиент шоу дронов (нужно подключение дрона и ноутбука к одному роутеру)
-sudo clover-show on
-
-# Вернуться в обычный режим Clover
-sudo clover-show off</code></pre></div>
-
-<p>Настройки клиента шоу (ID дрона, параметры сервера, failsafe) лежат в <code>~/clever-show/client.ini</code>.</p>
+<h2>3. Clever Show (шоу дронов)</h2>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>clover-show status     # проверить статус
+sudo clover-show on    # включить клиент шоу (дрон и сервер в одной сети роутера)
+sudo clover-show off   # вернуться в обычный режим Clover</code></pre></div>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">
           <a class="pager-link prev" href="image.html"><small>← Назад</small><strong>Скачивание и установка образа</strong></a>
-          <a class="pager-link next" href="config.html"><small>Далее →</small><strong>Настройка clover.yaml и диагностика</strong></a>
+          <a class="pager-link next" href="config.html"><small>Далее →</small><strong>Конфиг clover.yaml и selfcheck</strong></a>
         </nav>
       </main>
     </div>

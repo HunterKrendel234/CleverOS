@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Введение в программирование (ROS 2 Jazzy) · Документация ROS 2</title>
+  <title>Программирование на ROS 2 · Документация ROS 2</title>
   <link rel="stylesheet" href="docs.css">
   <script defer src="docs-search.js"></script>
   <script defer src="docs.js"></script>
@@ -23,7 +23,7 @@
         <div class="docs-search-results" id="docs-search-results"></div>
       </div>
       <nav class="docs-nav" aria-label="Разделы документации">
-        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html" class="active">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html" class="active">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
       </nav>
       <div class="docs-sidebar-footer">
         <a href="/"><span>← Панель управления</span><span>/</span></a>
@@ -35,7 +35,7 @@
       <header class="docs-topbar">
         <div class="docs-topbar-left">
           <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
-          <span class="docs-breadcrumb">Программирование (ROS 2) / Введение в программирование (ROS 2 Jazzy)</span>
+          <span class="docs-breadcrumb">Программирование (ROS 2) / Программирование на ROS 2</span>
         </div>
         <div class="docs-topbar-right">
           <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
@@ -44,39 +44,24 @@
       </header>
 
       <main class="docs-content">
-        <h1>Введение в программирование (ROS 2 Jazzy)</h1>
-        <p class="docs-lead">Как устроены современные полётные скрипты на Python 3.12 в ROS 2 Jazzy: два подхода (CloverClient и чистый rclpy), QoS и запуск.</p>
+        <h1>Программирование на ROS 2</h1>
+        <p class="docs-lead">Как писать современные автономные программы для CloverOS на Python 3.12 и ROS 2 Jazzy (CloverClient и чистый rclpy).</p>
         
-<h2>Два современных способа писать код под CloverOS</h2>
-<p>В ROS 2 Jazzy на смену старому <code>rospy</code> пришёл <strong><code>rclpy</code></strong>. В CloverOS для написания программ доступны два нативных варианта без использования прослойки совместимости:</p>
+<p>Платформа CloverOS работает на базе <strong>ROS 2 Jazzy</strong> и пакета <strong>MAVROS 2</strong>, запущенных в фоне как systemd-служба <code>clover.service</code>. Для автономного полёта высокоуровневый узел <code>simple_offboard</code> автоматически переводит PX4 в режим <code>OFFBOARD</code>. Прервать любой скрипт в полёте можно переключением режима на пульте радиоуправления.</p>
+
+<h2>1. Два нативных способа писать код (без прослоек)</h2>
 <ol>
-  <li><strong><code>CloverClient</code></strong> (из пакета <code>clover_peripherals.clover_client</code>) — компактная синхронная обёртка на чистом <code>rclpy</code> для линейных полётных скриптов (взлёт → пролёт по точкам → LED → посадка).</li>
-  <li><strong>Чистый <code>rclpy.node.Node</code></strong> — полноценный асинхронный ROS 2 узел для сложных миссий с одновременной обработкой камеры OpenCV, таймеров, TF2, ArUco-детектора и MAVROS.</li>
+  <li><strong><code>CloverClient</code></strong> (<code>from clover_peripherals.clover_client import CloverClient</code>) — лаконичный синхронный клиент на чистом <code>rclpy</code>. Идеален для последовательных полётных сценариев: взлёт, пролёт по точкам, LED, посадка.</li>
+  <li><strong>Чистый <code>rclpy.node.Node</code></strong> — полноценный узел ROS 2 для сложных миссий с одновременной обработкой видео OpenCV, подписок на датчики, таймеров, TF2 и сервисов.</li>
 </ol>
 
 <div class="callout note">
-  <strong>Что со старыми скриптами на <code>rospy</code>?</strong>
-  В образ встроена прозрачная прослойка совместимости <code>clover_compat</code>, поэтому старые ROS 1 скрипты из <a href="/docs/ru/programming.html">оригинальной документации</a> также запускаются через <code>python3 script.py</code>. Однако все новые программы рекомендуется писать нативно на <strong>ROS 2</strong>, как показано в этом руководстве — без лишних накладных расходов и с полной поддержкой QoS и многопоточности.
+  <strong>Совместимость со старым кодом</strong>
+  Если у вас остались готовые скрипты из Clover v0.25 на <code>rospy</code>, они также запустятся на этом образе через встроенную прослойку <code>clover_compat</code>. Все новые проекты рекомендуется писать нативно на ROS 2 — как показано в этой документации.
 </div>
 
-<h2>Запуск скриптов</h2>
-<p>Окружение ROS 2 (<code>/opt/ros/jazzy/setup.bash</code>, <code>~/clover_ws/install/setup.bash</code>, <code>RMW_IMPLEMENTATION=rmw_cyclonedds_cpp</code>) уже автоматически подключается в <code>~/.bashrc</code>. Любой Python-скрипт запускается обычной командой:</p>
-<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>python3 my_flight.py</code></pre></div>
-
-<h2>Четыре главных правила ROS 2 (отличия от ROS 1)</h2>
-<div class="table-wrap">
-  <table>
-    <thead><tr><th>Аспект</th><th>Как правильно в ROS 2 Jazzy</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Инициализация и завершение</strong></td><td>Всегда вызывайте <code>rclpy.init()</code> в начале и <code>node.destroy_node()</code> + <code>if rclpy.ok(): rclpy.shutdown()</code> в блоке <code>finally:</code>.</td></tr>
-      <tr><td><strong>QoS при подписке</strong></td><td>Камера, дальномер, <code>/aruco_detect/markers</code> и <code>/mavros/*</code> публикуются с <code>qos_profile_sensor_data</code> (Best Effort). Подписываться на них нужно с тем же <code>qos_profile_sensor_data</code>, иначе коллбэк не будет вызываться.</td></tr>
-      <tr><td><strong>Строгие типы полей</strong></td><td>Поля <code>float32</code>/<code>float64</code> в сообщениях и запросах ROS 2 требуют именно <code>float</code> (пишите <code>1.0</code> вместо <code>1</code> или оборачивайте в <code>float(x)</code>).</td></tr>
-      <tr><td><strong>Сервисы и спиннинг</strong></td><td>Внутри коллбэка нельзя блокировать однопоточный <code>SingleThreadedExecutor</code>. Для параллельной работы подписки на камеру и вызовов сервисов используйте <code>MultiThreadedExecutor</code> и <code>ReentrantCallbackGroup</code>.</td></tr>
-    </tbody>
-  </table>
-</div>
-
-<h2>Минимальный пример на <code>CloverClient</code></h2>
+<h2>2. Первый полёт на <code>CloverClient</code> (взлёт, пролёт вперёд, посадка)</h2>
+<p>Перед запуском проверьте состояние систем командой <code>ros2 run clover_peripherals selfcheck</code>, затем выполните <code>python3 flight.py</code>:</p>
 <div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
 import time
 import rclpy
@@ -85,11 +70,18 @@ from clover_peripherals.clover_client import CloverClient
 
 def main() -&gt; None:
     rclpy.init()
-    clover = CloverClient(&quot;my_flight&quot;)
+    clover = CloverClient(&quot;flight&quot;)
     try:
-        clover.navigate_wait(z=1.0, frame_id=&quot;body&quot;, auto_arm=True)
-        time.sleep(2.0)
-        clover.land_wait()
+        # Взлёт на 1 м (auto_arm=True только в первой команде!)
+        clover.navigate(x=0.0, y=0.0, z=1.0, frame_id=&quot;body&quot;, auto_arm=True)
+        time.sleep(3.0)
+
+        # Пролёт вперёд на 1 м
+        clover.navigate(x=1.0, y=0.0, z=0.0, frame_id=&quot;body&quot;)
+        time.sleep(3.0)
+
+        # Посадка
+        clover.land()
     finally:
         clover.destroy_node()
         if rclpy.ok():
@@ -99,45 +91,27 @@ def main() -&gt; None:
 if __name__ == &quot;__main__&quot;:
     main()</code></pre></div>
 
-<h2>Минимальный пример на чистом <code>rclpy</code></h2>
-<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
-import rclpy
-from rclpy.node import Node
-from clover_msgs.srv import GetTelemetry
+<div class="callout tip">
+  <strong>Блокирующие вызовы <code>navigate_wait</code> и <code>land_wait</code></strong>
+  Метод <code>clover.navigate(...)</code> возвращает управление сразу, не дожидаясь прилёта. Чтобы ждать достижения точки (как <code>navigate_wait</code> в сниппетах), используйте готовые методы <code>clover.navigate_wait(...)</code> и <code>clover.land_wait()</code>.
+</div>
 
-
-class TelemetryReader(Node):
-    def __init__(self) -&gt; None:
-        super().__init__(&quot;telemetry_reader&quot;)
-        self.cli = self.create_client(GetTelemetry, &quot;/get_telemetry&quot;)
-        self.cli.wait_for_service(timeout_sec=5.0)
-
-    def read(self, frame_id: str = &quot;map&quot;) -&gt; GetTelemetry.Response:
-        req = GetTelemetry.Request()
-        req.frame_id = frame_id
-        future = self.cli.call_async(req)
-        rclpy.spin_until_future_complete(self, future)
-        return future.result()
-
-
-def main() -&gt; None:
-    rclpy.init()
-    node = TelemetryReader()
-    try:
-        t = node.read(&quot;map&quot;)
-        print(f&quot;connected={t.connected} armed={t.armed} mode={t.mode} z={t.z:.2f} V={t.voltage:.2f}&quot;)
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
-
-
-if __name__ == &quot;__main__&quot;:
-    main()</code></pre></div>
+<h2>3. Четыре главных правила ROS 2</h2>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Правило</th><th>Почему это важно</th></tr></thead>
+    <tbody>
+      <tr><td><strong>QoS для сенсоров</strong></td><td>Камера, дальномер, <code>/aruco_detect/markers</code> и <code>/mavros/*</code> используют <code>qos_profile_sensor_data</code> (Best Effort). Подписывайтесь на них с тем же профилем.</td></tr>
+      <tr><td><strong>Явные <code>float</code></strong></td><td>В ROS 2 поля <code>float32</code>/<code>float64</code> не принимают <code>int</code> автоматически — пишите <code>1.0</code> или <code>float(val)</code>.</td></tr>
+      <tr><td><strong>Корректный <code>shutdown</code></strong></td><td>Всегда оборачивайте завершение в <code>if rclpy.ok(): rclpy.shutdown()</code>, чтобы избежать ошибки двойного завершения при Ctrl+C.</td></tr>
+      <tr><td><strong>Многопоточность</strong></td><td>При сочетании подписок (камера/RC) и синхронных вызовов сервисов используйте <code>MultiThreadedExecutor</code> + <code>ReentrantCallbackGroup</code>.</td></tr>
+    </tbody>
+  </table>
+</div>
 
         <nav class="docs-pager" aria-label="Навигация по страницам">
-          <a class="pager-link prev" href="aruco.html"><small>← Назад</small><strong>Карта ArUco и маркеры</strong></a>
-          <a class="pager-link next" href="simple_offboard.html"><small>Далее →</small><strong>Автономный полёт (simple_offboard)</strong></a>
+          <a class="pager-link prev" href="frames.html"><small>← Назад</small><strong>Системы координат (TF2)</strong></a>
+          <a class="pager-link next" href="simple_offboard.html"><small>Далее →</small><strong>Автономный полёт (OFFBOARD)</strong></a>
         </nav>
       </main>
     </div>

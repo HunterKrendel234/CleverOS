@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Работа с GPIO, серво и магнитом · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html" class="active">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Периферия и инструменты / Работа с GPIO, серво и магнитом</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Работа с GPIO, серво и магнитом</h1>
+        <p class="docs-lead">Управление пинами Raspberry Pi 4B на Ubuntu 24.04 arm64: цифровой ввод/вывод, сервоприводы (ШИМ 50 Гц) и электромагнит.</p>
+        
+<p>Пины GPIO позволяют управлять дополнительной нагрузкой на борту: сервоприводами сброса груза, электромагнитами через MOSFET-ключи, пищалками и концевыми датчиками.</p>
+
+<div class="callout warn">
+  <strong>Зарезервированные пины (не трогать!)</strong>
+  <ul>
+    <li><strong>GPIO 2, 3</strong> — шина I2C1 (лазерный дальномер VL53L1X).</li>
+    <li><strong>GPIO 14, 15</strong> — UART0 (связь с полётным контроллером PX4).</li>
+    <li><strong>GPIO 21</strong> — сигнальная линия светодиодной ленты WS281x.</li>
+  </ul>
+  Свободные пины для вашей периферии: <strong>GPIO 17, 18, 22, 23, 24, 25, 27</strong> (нумерация BCM).
+</div>
+
+<h2>1. Библиотека GPIO на Ubuntu 24.04 (замена устаревшему <code>pigpio</code>)</h2>
+<p>Старый демон <code>pigpiod</code> несовместим с ядром Ubuntu 24.04 arm64 и современным интерфейсом <code>/dev/gpiochip*</code>. На CloverOS рекомендуется использовать нативный <strong><code>lgpio</code></strong> (устанавливается одной командой из стандартных репозиториев Ubuntu) — пользователь <code>clover</code> уже состоит в группе <code>gpio</code> и не требует <code>sudo</code>:</p>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo apt-get update &amp;&amp; sudo apt-get install -y python3-lgpio python3-gpiozero</code></pre></div>
+
+<h2>2. Цифровой вывод и ввод (<code>lgpio</code>)</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import time
+import lgpio
+
+OUT_PIN = 17  # BCM GPIO17
+IN_PIN = 27   # BCM GPIO27
+
+chip = lgpio.gpiochip_open(0)
+try:
+    lgpio.gpio_claim_output(chip, OUT_PIN, 0)
+    lgpio.gpio_claim_input(chip, IN_PIN)
+
+    # Подать высокий уровень (3.3 В) на 2 секунды
+    lgpio.gpio_write(chip, OUT_PIN, 1)
+    time.sleep(2.0)
+    lgpio.gpio_write(chip, OUT_PIN, 0)
+
+    # Прочитать состояние входного пина (0 или 1)
+    level = lgpio.gpio_read(chip, IN_PIN)
+    print(f&quot;Уровень на GPIO{IN_PIN}: {level}&quot;)
+finally:
+    lgpio.gpiochip_close(chip)</code></pre></div>
+
+<h2>3. Управление сервоприводом (ШИМ 50 Гц, импульс 1000–2000 мкс)</h2>
+<p>Стандартный модельный сервопривод (например, механизм сброса груза на <strong>GPIO23</strong> или <strong>GPIO13</strong>) управляется ШИМ-сигналом частотой <strong>50 Гц</strong> (период 20 000 мкс), где длительность импульса <code>1000 мкс</code> = <code>5.0%</code> заполнения, <code>1500 мкс</code> = <code>7.5%</code>, а <code>2000 мкс</code> = <code>10.0%</code>:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import time
+import lgpio
+
+SERVO_PIN = 23  # BCM GPIO23
+
+
+def set_servo_us(chip: int, pin: int, pulse_us: float) -&gt; None:
+    # 50 Гц -&gt; период 20000 мкс -&gt; скважность в процентах
+    duty_pct = max(0.0, min(100.0, (float(pulse_us) / 20000.0) * 100.0))
+    lgpio.tx_pwm(chip, pin, 50, duty_pct)
+
+
+def main() -&gt; None:
+    chip = lgpio.gpiochip_open(0)
+    try:
+        lgpio.gpio_claim_output(chip, SERVO_PIN, 0)
+        set_servo_us(chip, SERVO_PIN, 1000)  # закрыто / крайнее положение 1
+        time.sleep(1.5)
+        set_servo_us(chip, SERVO_PIN, 2000)  # сброс / крайнее положение 2
+        time.sleep(1.5)
+        lgpio.tx_pwm(chip, SERVO_PIN, 50, 0)  # снять ШИМ
+    finally:
+        lgpio.gpiochip_close(chip)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>4. Управление электромагнитом через MOSFET-ключ</h2>
+<p>Электромагнит подключается к питанию через силовой MOSFET-транзистор (логический вход ключа — на свободный GPIO, например <strong>GPIO18</strong>):</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import time
+import lgpio
+
+MAGNET_PIN = 18
+
+chip = lgpio.gpiochip_open(0)
+try:
+    lgpio.gpio_claim_output(chip, MAGNET_PIN, 0)
+    print(&quot;Захват груза (магнит ВКЛ)&quot;)
+    lgpio.gpio_write(chip, MAGNET_PIN, 1)
+    time.sleep(3.0)
+    print(&quot;Сброс груза (магнит ВЫКЛ)&quot;)
+    lgpio.gpio_write(chip, MAGNET_PIN, 0)
+finally:
+    lgpio.gpiochip_close(chip)</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="leds.html"><small>← Назад</small><strong>Светодиодная лента WS281x</strong></a>
+          <a class="pager-link next" href="sonar.html"><small>Далее →</small><strong>Ультразвуковой дальномер HC-SR04</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

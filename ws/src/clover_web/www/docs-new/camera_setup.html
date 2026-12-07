@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Настройка камеры · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html" class="active">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Настройка и навигация / Настройка камеры</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Настройка камеры</h1>
+        <p class="docs-lead">Фокусировка, настройка ориентации camera_tf в ~/clover.yaml, захват 1280×960 → 320×240 и калибровка OV5647 fisheye.</p>
+        
+<p>Для точной работы <a href="aruco.html">ArUco-навигации</a> и <a href="optical_flow.html">Optical Flow</a> камера должна быть правильно сфокусирована, ориентирована относительно корпуса и откалибрована.</p>
+
+<h2>1. Настройка фокуса камеры</h2>
+<ol>
+  <li>Откройте веб-панель (<code>http://192.168.11.1/</code>) → вкладка <strong>«Изображения»</strong> → выберите поток <strong>HD</strong> (<code>1280×960</code>) для максимальной чёткости.</li>
+  <li>Вращая объектив камеры, добейтесь резкого изображения объектов на рабочей высоте полёта (обычно 1.5–3 м).</li>
+</ol>
+
+<h2>2. Настройка расположения и ориентации (<code>camera_tf</code>)</h2>
+<p>В CloverOS вместо редактирования <code>main_camera.launch</code> статическая трансформация между корпусом дрона (<code>base_link</code>) и оптическим фреймом камеры (<code>main_camera_optical</code>) задаётся в секции <code>camera_tf</code> файла <code>~/clover.yaml</code>:</p>
+<ul>
+  <li>Ось <strong>X</strong> камеры направлена направо на изображении;</li>
+  <li>Ось <strong>Y</strong> — вниз на изображении;</li>
+  <li>Ось <strong>Z</strong> — вперёд от плоскости матрицы (вдоль направления обзора).</li>
+</ul>
+
+<p>Сдвиги <code>x, y, z</code> указываются в метрах, углы <code>roll, pitch, yaw</code> — в радианах (применяются в порядке <code>static_transform_publisher</code> ROS 2).</p>
+
+<h3>Типовые варианты крепления камеры</h3>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Положение камеры</th><th>x, y, z (м)</th><th>roll</th><th>pitch</th><th>yaw</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Вниз, шлейф назад</strong> (стандарт Clover 4)</td><td><code>0.05, 0.0, -0.07</code></td><td><code>3.1415926</code></td><td><code>0.0</code></td><td><code>-1.5707963</code></td></tr>
+      <tr><td><strong>Вниз, шлейф вперёд</strong></td><td><code>0.05, 0.0, -0.07</code></td><td><code>3.1415926</code></td><td><code>0.0</code></td><td><code>1.5707963</code></td></tr>
+      <tr><td><strong>Вверх, шлейф назад</strong> (навигация по потолку)</td><td><code>0.05, 0.0, 0.07</code></td><td><code>0.0</code></td><td><code>0.0</code></td><td><code>-1.5707963</code></td></tr>
+      <tr><td><strong>Вверх, шлейф вперёд</strong></td><td><code>0.05, 0.0, 0.07</code></td><td><code>0.0</code></td><td><code>0.0</code></td><td><code>1.5707963</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Секция в ~/clover.yaml (пример по умолчанию: вниз, шлейф назад)
+camera_tf:
+  parent_frame: base_link
+  child_frame: main_camera_optical
+  x: 0.05
+  y: 0.0
+  z: -0.07
+  roll: 3.1415926
+  pitch: 0.0
+  yaw: -1.5707963</code></pre></div>
+
+<p>После правки перезапустите стек командой <code>sudo systemctl restart clover</code> и проверьте трансформацию:</p>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 run tf2_ros tf2_echo base_link main_camera_optical</code></pre></div>
+
+<h2>3. Разрешение, два потока и калибровка</h2>
+<p>Узел <code>camera_ros</code> захватывает с сенсора OV5647 кадр <code>1280×960</code> (4:3, полный угол обзора fisheye), а узел <code>camera_splitter_node</code> (внутри того же процесса, zero-copy) формирует два потока:</p>
+<ul>
+  <li><code>/main_camera/image_raw</code> — <strong>320×240 @ 30 FPS</strong> для ArUco, Optical Flow и OpenCV;</li>
+  <li><code>/main_camera/image_raw_throttled</code> — <strong>1280×960 @ 5 FPS</strong> (замедленный HD-поток);</li>
+  <li><code>/main_camera/camera_info</code> — калибровочная матрица, автоматически пересчитанная из <code>1280×960</code> в <code>320×240</code>.</li>
+</ul>
+
+<div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>camera_ros:
+  role: video
+  width: 1280
+  height: 960
+  format: BGR888
+  frame_id: main_camera_optical
+  camera_info_file: fisheye_cam_1280x960.yaml
+  FrameDurationLimits: [33333, 33333]</code></pre></div>
+
+<p>Готовая калибровка широкоугольной камеры OV5647 (<code>fisheye_cam_1280x960.yaml</code>, модель <code>rational_polynomial</code>) уже встроена в образ и доступна в <code>~/camera_info/</code>. Проверить её публикацию можно командой:</p>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 topic echo /main_camera/camera_info --once</code></pre></div>
+
+<div class="callout note">
+  <strong>Если CSI-камера не определилась автоматически</strong>
+  В <code>/boot/firmware/config.txt</code> по умолчанию включён <code>camera_auto_detect=1</code>. Для некоторых сторонних модулей OV5647 или IMX219 замените эту строку на явный оверлей (<code>dtoverlay=ov5647</code> или <code>dtoverlay=imx219</code>) и перезагрузите Raspberry Pi.
+</div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="config.html"><small>← Назад</small><strong>Конфиг clover.yaml и selfcheck</strong></a>
+          <a class="pager-link next" href="aruco.html"><small>Далее →</small><strong>Визуальные маркеры (ArUco)</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

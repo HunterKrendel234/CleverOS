@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Автозапуск ПО (systemd и launch) · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html" class="active">Автозапуск ПО (systemd и launch)</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Периферия и инструменты / Автозапуск ПО (systemd и launch)</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Автозапуск ПО (systemd и launch)</h1>
+        <p class="docs-lead">Управление системными службами CloverOS, ручной запуск стека в консоли и автозапуск собственного полётного скрипта.</p>
+        
+<h2>1. Системные службы CloverOS (<code>systemd</code>)</h2>
+<p>Полётный стек и сервисы панели управляются через <code>systemd</code>:</p>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Служба</th><th>Назначение</th></tr></thead>
+    <tbody>
+      <tr><td><code>clover.service</code></td><td>Основной ROS 2 launch (MAVROS 2, камера, ArUco, Optical Flow, дальномер, <code>simple_offboard</code>)</td></tr>
+      <tr><td><code>clover-led.service</code></td><td>Драйвер светодиодной ленты WS281x (<code>led_node</code>)</td></tr>
+      <tr><td><code>clover-autocalib.service</code></td><td>Периодическая автокалибровка компаса и горизонта PX4</td></tr>
+      <tr><td><code>clover-web-backend.service</code></td><td>Бэкенд телеметрии и API веб-панели</td></tr>
+      <tr><td><code>clover-web.service</code></td><td>Веб-сервер <code>nginx</code> (порт 80)</td></tr>
+      <tr><td><code>clover-wifi.service</code></td><td>Менеджер Wi-Fi (клиент / точка доступа)</td></tr>
+      <tr><td><code>clover-show.service</code></td><td>Клиент шоу дронов (по умолчанию выключен)</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Перезапуск основного стека (например, после правки ~/clover.yaml)
+sudo systemctl restart clover
+
+# Просмотр логов в реальном времени
+journalctl -u clover -f
+
+# Остановка и ручной запуск в текущей консоли для отладки
+sudo systemctl stop clover
+ros2 launch clover_bringup clover.launch.py led_mode:=external
+
+# Отключить автозапуск при загрузке (если требуется)
+sudo systemctl disable clover</code></pre></div>
+
+<h2>2. Автозапуск собственного Python-скрипта (рекомендуемый способ — отдельный <code>systemd</code>-юнит)</h2>
+<p>В отличие от правки системного launch-файла, отдельный <code>systemd</code>-сервис не затирается при обновлении стека, стартует после <code>clover.service</code> и позволяет легко смотреть логи и перезапускать только вашу программу.</p>
+
+<ol>
+  <li>Убедитесь, что в первой строке вашего скрипта (например, <code>/home/clover/my_mission.py</code>) есть shebang <code>#!/usr/bin/env python3</code>, и выдайте права на выполнение:</li>
+</ol>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>chmod +x /home/clover/my_mission.py</code></pre></div>
+
+<ol start="2">
+  <li>Создайте файл <code>/etc/systemd/system/my-mission.service</code>:</li>
+</ol>
+<div class="code-block"><div class="code-head"><span>ini</span><button class="code-copy" type="button">Копировать</button></div><pre><code>[Unit]
+Description=My Clover ROS 2 Mission
+After=clover.service
+Wants=clover.service
+
+[Service]
+Type=simple
+User=clover
+WorkingDirectory=/home/clover
+Environment=ROS_DOMAIN_ID=0
+Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+Environment=CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml
+ExecStart=/usr/bin/bash -lc &#x27;source /opt/ros/jazzy/setup.bash &amp;&amp; source /home/clover/clover_ws/install/setup.bash &amp;&amp; exec python3 /home/clover/my_mission.py&#x27;
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target</code></pre></div>
+
+<ol start="3">
+  <li>Включите и запустите службу:</li>
+</ol>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>sudo systemctl daemon-reload
+sudo systemctl enable --now my-mission.service
+journalctl -u my-mission.service -f</code></pre></div>
+
+<h2>3. Добавление своего узла в <code>clover.launch.py</code></h2>
+<p>Если вы оформили свой код как ROS 2 пакет в <code>~/clover_ws/src/</code> и собрали его через <code>colcon build</code>, вы также можете добавить запуск узла напрямую в <code>~/clover_ws/src/clover_bringup/launch/clover.launch.py</code>:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>actions.append(
+    Node(
+        package=&quot;my_package&quot;,
+        executable=&quot;my_node&quot;,
+        name=&quot;my_node&quot;,
+        output=&quot;screen&quot;,
+    )
+)</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="rviz.html"><small>← Назад</small><strong>Визуализация: панель, RViz2 и rqt</strong></a>
+          <span></span>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

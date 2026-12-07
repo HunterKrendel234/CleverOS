@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ультразвуковой дальномер HC-SR04 · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html" class="active">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Периферия и инструменты / Ультразвуковой дальномер HC-SR04</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Ультразвуковой дальномер HC-SR04</h1>
+        <p class="docs-lead">Подключение сонара HC-SR04 / RCW-0001 через делитель напряжения, чтение на lgpio, медианная фильтрация и обход препятствий в ROS 2.</p>
+        
+<p>Ультразвуковые дальномеры <strong>HC-SR04</strong> и совместимые <strong>RCW-0001</strong> измеряют дистанцию до препятствий (1.5–3 м) по времени возврата импульса 40 кГц. Устанавливайте датчик на мягкую виброразвязку (поролон), чтобы вибрации моторов не давали ложных срабатываний.</p>
+
+<div class="callout warn">
+  <strong>Делитель напряжения на пин ECHO обязателен!</strong>
+  HC-SR04 питается от <code>5V</code> и выдаёт на <code>ECHO</code> логические <code>5V</code>, тогда как пины Raspberry Pi рассчитаны строго на <code>3.3V</code>. Подключайте <code>ECHO</code> к Raspberry Pi через делитель из резисторов <strong>1.0 кОм</strong> и <strong>2.2 кОм</strong> (например, <code>TRIG → GPIO23</code>, <code>ECHO → делитель → GPIO24</code>).
+</div>
+
+<h2>1. Чтение HC-SR04 и медианная фильтрация (<code>lgpio</code>)</h2>
+<p>Установите <code>python3-lgpio</code> (<code>sudo apt-get install -y python3-lgpio</code>). Пример ниже измеряет дистанцию и сглаживает выбросы медианным фильтром:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import collections
+import time
+import lgpio
+import numpy as np
+
+TRIG = 23
+ECHO = 24
+
+
+class UltrasonicSonar:
+    def __init__(self, trig: int = TRIG, echo: int = ECHO, window: int = 7) -&gt; None:
+        self.trig = trig
+        self.echo = echo
+        self.chip = lgpio.gpiochip_open(0)
+        lgpio.gpio_claim_output(self.chip, self.trig, 0)
+        lgpio.gpio_claim_input(self.chip, self.echo)
+        self.history: collections.deque[float] = collections.deque(maxlen=window)
+
+    def read_distance(self, timeout_sec: float = 0.04) -&gt; float | None:
+        lgpio.gpio_write(self.chip, self.trig, 1)
+        time.sleep(0.000015)  # импульс 15 мкс
+        lgpio.gpio_write(self.chip, self.trig, 0)
+
+        t_limit = time.perf_counter() + timeout_sec
+        while lgpio.gpio_read(self.chip, self.echo) == 0:
+            if time.perf_counter() &gt; t_limit:
+                return None
+        t_rise = time.perf_counter()
+
+        t_limit = t_rise + timeout_sec
+        while lgpio.gpio_read(self.chip, self.echo) == 1:
+            if time.perf_counter() &gt; t_limit:
+                return None
+        t_fall = time.perf_counter()
+
+        # Скорость звука ~343 м/с -&gt; туда и обратно = 171.5 м/с
+        return (t_fall - t_rise) * 171.5
+
+    def read_filtered(self) -&gt; float | None:
+        dist = self.read_distance()
+        if dist is not None and 0.02 &lt;= dist &lt;= 4.0:
+            self.history.append(dist)
+        if not self.history:
+            return None
+        return float(np.median(self.history))
+
+    def close(self) -&gt; None:
+        lgpio.gpiochip_close(self.chip)
+
+
+if __name__ == &quot;__main__&quot;:
+    sonar = UltrasonicSonar()
+    try:
+        while True:
+            d = sonar.read_filtered()
+            if d is not None:
+                print(f&quot;Дистанция: {d:.2f} м&quot;)
+            time.sleep(0.06)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sonar.close()</code></pre></div>
+
+<h2>2. Остановка перед препятствием (<code>CloverClient</code>)</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import time
+import rclpy
+from clover_peripherals.clover_client import CloverClient
+
+
+def fly_until_obstacle(clover: CloverClient, sonar) -&gt; None:
+    clover.navigate_wait(z=1.0, frame_id=&quot;body&quot;, auto_arm=True)
+    # Полёт вперёд со скоростью 0.5 м/с
+    clover.set_velocity(vx=0.5, vy=0.0, vz=0.0, frame_id=&quot;body&quot;)
+
+    while rclpy.ok():
+        dist = sonar.read_filtered()
+        if dist is not None and dist &lt; 1.0:
+            # Препятствие ближе 1 м — зависаем на месте и садимся
+            clover.set_position(x=0.0, y=0.0, z=0.0, frame_id=&quot;body&quot;)
+            break
+        time.sleep(0.1)</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="gpio.html"><small>← Назад</small><strong>Работа с GPIO, серво и магнитом</strong></a>
+          <a class="pager-link next" href="rviz.html"><small>Далее →</small><strong>Визуализация: панель, RViz2 и rqt</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

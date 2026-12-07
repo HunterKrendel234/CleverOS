@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Навигация по Optical Flow · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Конфиг clover.yaml и selfcheck</a></div><div class="docs-nav-group"><div class="docs-nav-label">Настройка и навигация</div><a href="camera_setup.html">Настройка камеры</a><a href="aruco.html">Визуальные маркеры (ArUco)</a><a href="optical_flow.html" class="active">Навигация по Optical Flow</a><a href="frames.html">Системы координат (TF2)</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Программирование на ROS 2</a><a href="simple_offboard.html">Автономный полёт (OFFBOARD)</a><a href="snippets.html">Примеры кода и сниппеты</a><a href="camera.html">Компьютерное зрение (OpenCV)</a><a href="ros.html">Основы ROS 2 Jazzy</a><a href="mavros.html">MAVROS 2</a></div><div class="docs-nav-group"><div class="docs-nav-label">Периферия и инструменты</div><a href="laser.html">Лазерный дальномер VL53L1X</a><a href="leds.html">Светодиодная лента WS281x</a><a href="gpio.html">Работа с GPIO, серво и магнитом</a><a href="sonar.html">Ультразвуковой дальномер HC-SR04</a><a href="rviz.html">Визуализация: панель, RViz2 и rqt</a><a href="autolaunch.html">Автозапуск ПО (systemd и launch)</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Настройка и навигация / Навигация по Optical Flow</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Навигация по Optical Flow</h1>
+        <p class="docs-lead">Удержание позиции в POSCTL и автономные полёты в OFFBOARD по текстуре пола с использованием камеры и лазерного дальномера.</p>
+        
+<p>Технология Optical Flow вычисляет сдвиг текстуры поверхности пола между соседними кадрами основной камеры и передаёт угловой поток в полётный контроллер PX4. Для расчёта линейной скорости по этим данным обязателен <a href="laser.html">лазерный дальномер VL53L1X</a>.</p>
+
+<h2>1. Включение в <code>~/clover.yaml</code></h2>
+<div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
+  camera: true
+  optical_flow: true
+  rangefinder: true
+
+optical_flow:
+  enabled: true
+  roi: 128
+  roi_rad: 0.8
+  calc_flow_gyro: true
+  disable_on_vpe: false   # автоматически станет true, если включить aruco_vpe: true</code></pre></div>
+
+<p>Топики узла <code>/optical_flow</code>:</p>
+<ul>
+  <li><code>/mavros/px4flow/raw/send</code> — поток <code>mavros_msgs/msg/OpticalFlowRad</code>, отправляемый в PX4;</li>
+  <li><code>/optical_flow/debug</code> — визуализация вектора смещения (доступна на вкладке «Изображения» в веб-панели);</li>
+  <li><code>/optical_flow/angular_velocity</code> и <code>/optical_flow/shift</code> — отладочные векторы скорости и сдвига.</li>
+</ul>
+
+<h2>2. Параметры полётного контроллера PX4</h2>
+<p>При использовании прошивки PX4 для Clover параметры настроены заранее. Для ручной проверки в QGroundControl:</p>
+<ul>
+  <li><strong>EKF2</strong> (<code>SYS_MC_EST_GROUP = ekf2</code>):
+    <ul>
+      <li><code>EKF2_AID_MASK</code> — включён флаг <em>use optical flow</em>;</li>
+      <li><code>EKF2_OF_DELAY = 0</code>, <code>EKF2_OF_QMIN = 10</code>, <code>EKF2_OF_N_MIN = 0.05</code>, <code>EKF2_OF_N_MAX = 0.2</code>;</li>
+      <li><code>SENS_FLOW_ROT = No rotation</code>, <code>SENS_FLOW_MAXHGT = 4.0</code>, <code>SENS_FLOW_MINHGT = 0.0</code>;</li>
+      <li><code>EKF2_HGT_MODE = Range sensor</code> (при полёте над ровным полом).</li>
+    </ul>
+  </li>
+  <li><strong>LPE</strong> (<code>SYS_MC_EST_GROUP = local_position_estimator</code>): <code>LPE_FUSION</code> (<em>fuse optical flow</em> + <em>flow gyro compensation</em>), <code>LPE_FLW_QMIN = 10</code>, <code>LPE_FLW_SCALE = 1.0</code>, <code>LPE_FLW_R = 0.2</code>, <code>LPE_FLW_RR = 0.0</code>.</li>
+</ul>
+
+<h2>3. Полёт в <code>POSCTL</code> и <code>OFFBOARD</code></h2>
+<p>Перед автономными полётами обязательно проверьте удержание позиции в ручном режиме <strong>Position (POSCTL)</strong> над поверхностью с чёткой текстурой (не над однотонным блестящим полом). После этого можно запускать автономный полёт на ROS 2:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import rclpy
+from clover_peripherals.clover_client import CloverClient
+
+
+def main() -&gt; None:
+    rclpy.init()
+    clover = CloverClient(&quot;flow_flight&quot;)
+    try:
+        # Взлёт на 1.5 м и удержание позиции
+        clover.navigate_wait(z=1.5, frame_id=&quot;body&quot;, auto_arm=True)
+        # Полёт вперёд на 1 м относительно коптера
+        clover.navigate_wait(x=1.0, frame_id=&quot;body&quot;)
+        # Полёт назад на 1 м относительно предыдущей целевой точки
+        clover.navigate_wait(x=-1.0, frame_id=&quot;navigate_target&quot;)
+        clover.land_wait()
+    finally:
+        clover.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>4. Тонкая настройка и диагностика</h2>
+<ul>
+  <li><strong>Дрон дрейфует по горизонтали:</strong> проверьте фокус и <code>camera_tf</code>, при необходимости увеличьте <code>MPC_XY_VEL_P</code>.</li>
+  <li><strong>Дрон плавает по высоте:</strong> проверьте <code>/rangefinder/range</code>, подберите газ висения <code>MPC_THR_HOVER</code>, увеличьте <code>MPC_Z_VEL_P</code> или установите <code>MPC_ALT_MODE = 2</code> (Terrain following).</li>
+  <li><strong>Дрон поворачивает по рысканью:</strong> перекалибруйте гироскоп и компас (вкладка «Калибровка» в панели), проверьте <code>EKF2_MAG_TYPE</code>.</li>
+  <li><strong>Ограничение скорости:</strong> максимальная скорость в Optical Flow ограничивается параметром <code>SENS_FLOW_MAXR</code> (обычно до 50% от его значения).</li>
+  <li><strong>Ошибка <code>EKF INTERNAL CHECKS</code> в QGC:</strong> перезапустите фильтр в MAVLink-консоли командами <code>ekf2 stop</code> и <code>ekf2 start</code>.</li>
+  <li><strong>Вкл/выкл на лету:</strong> <code>ros2 param set /optical_flow enabled false</code> / <code>true</code>.</li>
+</ul>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="aruco.html"><small>← Назад</small><strong>Визуальные маркеры (ArUco)</strong></a>
+          <a class="pager-link next" href="frames.html"><small>Далее →</small><strong>Системы координат (TF2)</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>
