@@ -69,6 +69,7 @@ class AttitudeTests(unittest.TestCase):
         self.assertTrue(snap["calibration"]["armed"])
         self.assertEqual(snap["calibration"]["state"], "armed")
 
+        self.node._calibration["state"] = "armed"
         self.node._on_fcu_state(SimpleNamespace(connected=True, armed=False))
         snap = self.node.snapshot(include_topics=False)
         self.assertFalse(snap["calibration"]["armed"])
