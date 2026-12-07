@@ -1,5 +1,5 @@
 [Unit]
-Description=Clover periodic PX4 compass and level calibration
+Description=Clover periodic PX4 gyro and level horizon calibration
 Requires=clover.service
 After=clover.service
 

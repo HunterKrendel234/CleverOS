@@ -5,9 +5,8 @@ autocalib_node:
     state_timeout_sec: 5.0
     timeout_sec: 45.0
     command_id: 241
-    param2: 2.0
+    param1: 1.0
     param5: 2.0
-    sequential_commands: true
     success_phrases:
       - "calibration done"
       - "calibration complete"
@@ -18,6 +17,7 @@ autocalib_node:
       - "calibration error"
       - "calibration cancelled"
       - "calibration aborted"
+      - "motion during calibration"
     idle_effect: "fill"
     idle_r: 0
     idle_g: 64

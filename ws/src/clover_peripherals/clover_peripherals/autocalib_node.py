@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Periodically calibrate PX4 magnetometer and level horizon while disarmed."""
+"""Periodically calibrate PX4 gyro and level horizon while disarmed."""
 
 from __future__ import annotations
 
@@ -27,6 +27,12 @@ from rclpy.qos import (
 from .calibration_schedule import CalibrationSchedule, calibration_state
 
 
+MAV_STATE_CALIBRATING = 2
+MAV_STATE_STANDBY = 3
+# PX4 can emit success before its calibration worker exits (600 ms in PX4).
+CALIBRATION_SETTLE_SEC = 1.0
+
+
 class AutoCalibNode(Node):
     """Timer-driven state machine; no calibration wait blocks ROS callbacks."""
 
@@ -37,9 +43,11 @@ class AutoCalibNode(Node):
         self._state_timeout = float(self.declare_parameter("state_timeout_sec", 5.0).value)
         self._timeout = float(self.declare_parameter("timeout_sec", 45.0).value)
         self._command_id = int(self.declare_parameter("command_id", 241).value)
-        self._param2 = float(self.declare_parameter("param2", 2.0).value)
-        self._param5 = float(self.declare_parameter("param5", 2.0).value)
-        self._sequential = bool(self.declare_parameter("sequential_commands", True).value)
+        gyro = float(self.declare_parameter("param1", 1.0).value)
+        level = float(self.declare_parameter("param5", 2.0).value)
+        if (self._command_id, gyro, level) != (241, 1.0, 2.0):
+            raise ValueError("Autocalib requires command 241 with gyro param1=1 and level horizon param5=2")
+        self._commands = ((gyro, 0.0), (0.0, level))
         self._success_phrases = [
             str(v).lower()
             for v in self.declare_parameter(
@@ -51,7 +59,10 @@ class AutoCalibNode(Node):
             str(v).lower()
             for v in self.declare_parameter(
                 "failure_phrases",
-                ["calibration failed", "calibration error", "calibration cancelled", "calibration aborted"],
+                [
+                    "calibration failed", "calibration error", "calibration cancelled",
+                    "calibration aborted", "motion during calibration",
+                ],
             ).value
         ]
         self._idle_effect = str(self.declare_parameter("idle_effect", "fill").value)
@@ -87,6 +98,7 @@ class AutoCalibNode(Node):
         self._armed = False
         self._ever_connected = False
         self._state_received_at: float | None = None
+        self._system_status: int | None = None
         self._schedule = CalibrationSchedule(self._initial_delay, self._interval)
         self._phase = "waiting"
         self._manual_calibration = False
@@ -94,9 +106,8 @@ class AutoCalibNode(Node):
         self._last_completed_ts: float | None = None
         self._future: Any | None = None
         self._deadline = 0.0
-        self._status_result: bool | None = None
+        self._stage_confirmed_at: float | None = None
         self._stage = 0
-        self._commands: list[tuple[float, float]] = []
         self._prior_led: tuple[str, int, int, int, bool] | None = None
         self._restore_led_snapshot: tuple[str, int, int, int, bool] | None = None
         self._restore_at = 0.0
@@ -110,9 +121,20 @@ class AutoCalibNode(Node):
         was_connected = self._state_is_fresh(now)
         was_raw_connected = self._connected
         was_armed = self._armed
+        previous_system_status = self._system_status
         self._connected = bool(message.connected)
         self._armed = bool(message.armed)
+        self._system_status = message.system_status
         self._state_received_at = now
+        if (
+            self._phase in {"command_pending", "waiting_status"}
+            and was_connected and self._connected and not self._armed
+            and previous_system_status == MAV_STATE_CALIBRATING
+            and self._system_status == MAV_STATE_STANDBY
+            and self._stage_confirmed_at is None
+        ):
+            self._stage_confirmed_at = now
+            self.get_logger().info("PX4 returned to standby after calibration")
         if self._connected and not was_connected:
             self._ever_connected = True
             self._schedule.connect(now)
@@ -165,7 +187,7 @@ class AutoCalibNode(Node):
 
     def _cancel_calibration_for_pause(self) -> None:
         self._future = None
-        self._status_result = None
+        self._stage_confirmed_at = None
         self._manual_calibration = False
         self._last_result = "Калибровка прервана: автокалибровка приостановлена"
         self._restore_previous_led()
@@ -185,10 +207,9 @@ class AutoCalibNode(Node):
             return
         text = str(message.text).strip().lower()
         if any(phrase and phrase in text for phrase in self._failure_phrases):
-            self._status_result = False
-            self.get_logger().error(f"PX4 calibration failure: {message.text}")
-        elif any(phrase and phrase in text for phrase in self._success_phrases):
-            self._status_result = True
+            self._finish(False, f"PX4 reported calibration failure: {message.text}")
+        elif self._stage_confirmed_at is None and any(phrase and phrase in text for phrase in self._success_phrases):
+            self._stage_confirmed_at = time.monotonic()
             self.get_logger().info(f"PX4 calibration status: {message.text}")
 
     def _set_led(self, effect: str, rgb: tuple[int, int, int]):
@@ -254,8 +275,6 @@ class AutoCalibNode(Node):
                         return
                     self._phase = "waiting_status"
                     self._deadline = now + self._timeout
-                    if self._status_result is not None:
-                        self._complete_stage(self._status_result, now)
                     return
                 if self._phase == "restoring_led":
                     self._phase = "waiting"
@@ -275,10 +294,11 @@ class AutoCalibNode(Node):
             return
 
         if self._phase == "waiting_status":
-            if self._status_result is not None:
-                self._complete_stage(self._status_result, now)
+            if self._stage_confirmed_at is not None and self._system_status != MAV_STATE_CALIBRATING:
+                if now - self._stage_confirmed_at >= CALIBRATION_SETTLE_SEC:
+                    self._complete_stage(now)
             elif now >= self._deadline:
-                self._finish(False, f"PX4 status text did not confirm calibration within {self._timeout:g} seconds")
+                self._finish(False, f"PX4 did not confirm calibration completion within {self._timeout:g} seconds")
             return
 
         if self._phase == "restore_indicator" and now >= self._restore_at:
@@ -291,15 +311,14 @@ class AutoCalibNode(Node):
         if not self._led_client.service_is_ready():
             self.get_logger().warning("Calibration skipped: /led/set_effect is unavailable")
             return False
-        self._commands = [(self._param2, 0.0), (0.0, self._param5)] if self._sequential else [(self._param2, self._param5)]
         self._stage = 0
-        self._status_result = None
+        self._stage_confirmed_at = None
         self._restore_led_snapshot = self._prior_led
         self._future = self._set_led("blink_fast", (255, 100, 0))
         self._phase = "starting_led"
         self._manual_calibration = manual
         self._deadline = now + 5.0
-        self.get_logger().warning("Starting PX4 compass and level horizon calibration")
+        self.get_logger().warning("Starting PX4 gyro and level horizon calibration")
         self._publish_status(force=True)
         return True
 
@@ -314,46 +333,45 @@ class AutoCalibNode(Node):
         if not self._connected or self._armed:
             self._finish(False, "FCU state changed before calibration command")
             return
+        if self._system_status == MAV_STATE_CALIBRATING:
+            self._finish(False, "PX4 is already calibrating")
+            return
         if not self._command_client.service_is_ready():
             self._finish(False, "/mavros/cmd/command became unavailable")
             return
-        param2, param5 = self._commands[self._stage]
+        param1, param5 = self._commands[self._stage]
         request = CommandLong.Request()
         request.broadcast = False
         request.command = self._command_id
         request.confirmation = 0
-        request.param1 = 0.0
-        request.param2 = param2
+        request.param1 = param1
+        request.param2 = 0.0
         request.param3 = 0.0
         request.param4 = 0.0
         request.param5 = param5
         request.param6 = 0.0
         request.param7 = 0.0
-        self._status_result = None
+        self._stage_confirmed_at = None
         self._deadline = now + self._timeout + 5.0
         self._future = self._command_client.call_async(request)
         self._phase = "command_pending"
         self.get_logger().info(
             f"Sent MAV_CMD_PREFLIGHT_CALIBRATION stage {self._stage + 1}/{len(self._commands)} "
-            f"(param2={param2:g}, param5={param5:g})"
+            f"(param1={param1:g}, param5={param5:g})"
         )
 
-    def _complete_stage(self, success: bool, now: float) -> None:
-        self._status_result = None
-        if not success:
-            self._finish(False, "PX4 reported calibration failure")
-            return
+    def _complete_stage(self, now: float) -> None:
         if self._stage + 1 < len(self._commands):
             self._stage += 1
             self._send_stage(now)
             return
-        self._finish(True, "compass and level horizon calibration completed")
+        self._finish(True, "gyro and level horizon calibration completed")
 
     def _finish(self, success: bool, reason: str) -> None:
         if self._phase == "restore_indicator":
             return
         self._future = None
-        self._status_result = None
+        self._stage_confirmed_at = None
         self._manual_calibration = False
         self._last_result = reason
         self._last_completed_ts = time.time()

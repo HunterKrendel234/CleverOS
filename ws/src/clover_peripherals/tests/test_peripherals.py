@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+from concurrent.futures import Future
 import math
 import sys
 from types import SimpleNamespace
@@ -11,10 +12,13 @@ from unittest.mock import Mock, patch
 
 import rclpy
 from clover_msgs.srv import SetLEDEffect
-from mavros_msgs.msg import RCIn, State
+from mavros_msgs.msg import RCIn, State, StatusText
+from mavros_msgs.srv import CommandLong
 from rclpy.impl.implementation_singleton import rclpy_implementation
 from sensor_msgs.msg import BatteryState
+from std_srvs.srv import Trigger
 
+from clover_peripherals.autocalib_node import AutoCalibNode
 from clover_peripherals.led_node import EFFECTS, LedNode
 from clover_peripherals.vl53l1x_node import VL53L1XNode
 
@@ -27,6 +31,88 @@ class PeripheralTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         rclpy.shutdown()
+
+    def _start_calibration(self):
+        clock = Mock()
+        clock.monotonic.return_value = 10.0
+        clock.time.return_value = 100.0
+        clock_patch = patch("clover_peripherals.autocalib_node.time", clock)
+        clock_patch.start()
+        self.addCleanup(clock_patch.stop)
+        node = AutoCalibNode()
+        self.addCleanup(node.destroy_node)
+
+        node._led_client = Mock()
+        led_response = Future()
+        led_response.set_result(SetLEDEffect.Response(success=True))
+        node._led_client.call_async.return_value = led_response
+        node._command_client = Mock()
+        node._command_client.call_async.side_effect = lambda _request: Future()
+        node._on_state(State(connected=True, system_status=3))
+        self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
+        node._tick()
+        return node, clock
+
+    def _assert_calibration_command(self, request, params: tuple[float, ...]) -> None:
+        self.assertEqual(request.command, 241)
+        self.assertEqual(tuple(getattr(request, f"param{i}") for i in range(1, 8)), params)
+
+    def test_autocalib_sends_gyro_then_level_and_confirms_via_statustext(self) -> None:
+        node, clock = self._start_calibration()
+        self._assert_calibration_command(
+            node._command_client.call_async.call_args.args[0], (1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        )
+        node._on_status(StatusText(text="[cal] calibration done: gyro"))
+        clock.monotonic.return_value = 11.1
+        node._tick()
+        node._command_client.call_async.assert_called_once()
+
+        node._future.set_result(CommandLong.Response(success=True, result=0))
+        node._tick()
+        node._tick()
+        self.assertEqual(node._command_client.call_async.call_count, 2)
+        self._assert_calibration_command(
+            node._command_client.call_async.call_args.args[0], (0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+        )
+
+        node._future.set_result(CommandLong.Response(success=True, result=0))
+        node._tick()
+        node._on_status(StatusText(text="calibration complete"))
+        clock.monotonic.return_value = 12.2
+        node._tick()
+        self.assertEqual(node._last_result, "gyro and level horizon calibration completed")
+
+    def test_autocalib_requires_a_new_calibrating_to_standby_transition_per_stage(self) -> None:
+        node, clock = self._start_calibration()
+        for stage in range(2):
+            node._future.set_result(CommandLong.Response(success=True, result=0))
+            node._tick()
+            node._on_state(State(connected=True, system_status=3))
+            clock.monotonic.return_value += 1.1
+            node._tick()
+            self.assertEqual(node._command_client.call_async.call_count, stage + 1)
+            self.assertEqual(node._last_result, "")
+            node._on_state(State(connected=True, system_status=2))
+            node._on_state(State(connected=True, system_status=3))
+            clock.monotonic.return_value += 1.1
+            node._tick()
+        self.assertEqual(node._command_client.call_async.call_count, 2)
+        self.assertEqual(node._last_result, "gyro and level horizon calibration completed")
+
+    def test_autocalib_fails_immediately_on_motion_or_rejected_command(self) -> None:
+        for failure in ("motion during calibration", "PX4 command was rejected"):
+            with self.subTest(failure=failure):
+                node, _ = self._start_calibration()
+                node._on_state(State(connected=True, system_status=2))
+                node._on_state(State(connected=True, system_status=3))
+                if failure == "motion during calibration":
+                    node._on_status(StatusText(text=failure))
+                else:
+                    node._future.set_result(CommandLong.Response(success=False, result=2))
+                    node._tick()
+                self.assertIn(failure, node._last_result)
+                self.assertEqual(node._phase, "restore_indicator")
+                node._command_client.call_async.assert_called_once()
 
     def test_led_effects_and_rainbow_colors(self) -> None:
         self.assertEqual(
