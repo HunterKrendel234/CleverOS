@@ -114,8 +114,8 @@ class LedNode(Node):
         self._service = self.create_service(
             SetLEDEffect, self._service_name, self._set_effect
         )
-        self._animation_timer = self.create_timer(0.05, self._animate)
-        self._heartbeat_timer = self.create_timer(0.5, self._publish_state)
+        self._animation_timer = self.create_timer(0.066, self._animate)
+        self._heartbeat_timer = self.create_timer(2.0, self._publish_state)
         if self.declare_parameter("led_notify", True).value:
             self._mode_colors = {}
             for mode in (*MODE_COLORS, *OPTIONAL_MODES):

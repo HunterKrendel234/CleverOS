@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 import json
+import math
 from typing import Any
 
 import rclpy
@@ -14,6 +15,7 @@ from mavros_msgs.msg import State, StatusText
 from mavros_msgs.srv import CommandLong
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from sensor_msgs.msg import Range
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 from rclpy.qos import (
@@ -41,6 +43,11 @@ class AutoCalibNode(Node):
         self._initial_delay = float(self.declare_parameter("startup_delay_sec", 30.0).value)
         self._interval = float(self.declare_parameter("interval_sec", 120.0).value)
         self._state_timeout = float(self.declare_parameter("state_timeout_sec", 5.0).value)
+        range_topic = str(self.declare_parameter("range_topic", "/rangefinder/range").value)
+        self._require_ground_rangefinder = bool(self.declare_parameter("require_ground_rangefinder", True).value)
+        self._range_timeout = float(self.declare_parameter("range_timeout_sec", 2.0).value)
+        self._max_ground_range = float(self.declare_parameter("max_ground_range_m", 0.25).value)
+        self._max_range_delta = float(self.declare_parameter("max_range_delta_m", 0.04).value)
         self._timeout = float(self.declare_parameter("timeout_sec", 45.0).value)
         self._command_id = int(self.declare_parameter("command_id", 241).value)
         gyro = float(self.declare_parameter("param1", 1.0).value)
@@ -76,6 +83,12 @@ class AutoCalibNode(Node):
             raise ValueError(
                 "startup_delay_sec must be nonnegative; interval_sec, timeout_sec, and state_timeout_sec must be positive"
             )
+        if not (
+            math.isfinite(self._range_timeout) and self._range_timeout > 0.0
+            and math.isfinite(self._max_ground_range) and self._max_ground_range >= 0.0
+            and math.isfinite(self._max_range_delta) and self._max_range_delta >= 0.0
+        ):
+            raise ValueError("range_timeout_sec must be finite and positive; range limits must be finite and nonnegative")
 
         latched = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -84,6 +97,7 @@ class AutoCalibNode(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self._state_sub = self.create_subscription(State, "/mavros/state", self._on_state, qos_profile_sensor_data)
+        self._range_sub = self.create_subscription(Range, range_topic, self._on_range, qos_profile_sensor_data)
         self._status_sub = self.create_subscription(
             StatusText, "/mavros/statustext/recv", self._on_status, qos_profile_sensor_data
         )
@@ -98,6 +112,9 @@ class AutoCalibNode(Node):
         self._armed = False
         self._ever_connected = False
         self._state_received_at: float | None = None
+        self._range = math.nan
+        self._range_received_at: float | None = None
+        self._range_baseline: float | None = None
         self._system_status: int | None = None
         self._schedule = CalibrationSchedule(self._initial_delay, self._interval)
         self._phase = "waiting"
@@ -160,13 +177,12 @@ class AutoCalibNode(Node):
         elif self._phase != "waiting":
             response.success = False
             response.message = "Калибровка уже выполняется"
-        elif not self._begin_calibration(now, manual=True):
-            response.success = False
-            response.message = "Не удалось запустить калибровку: сервис светодиодов или PX4 недоступен"
         else:
-            self._schedule.manual_trigger(now)
-            response.success = True
-            response.message = "Калибровка запущена; таймер автокалибровки сброшен"
+            error = self._begin_calibration(now, manual=True)
+            response.success = error is None
+            if response.success:
+                self._schedule.manual_trigger(now)
+            response.message = error or "Калибровка запущена; таймер автокалибровки сброшен"
         self._publish_status(force=True)
         return response
 
@@ -188,10 +204,37 @@ class AutoCalibNode(Node):
     def _cancel_calibration_for_pause(self) -> None:
         self._future = None
         self._stage_confirmed_at = None
+        self._range_baseline = None
         self._manual_calibration = False
         self._last_result = "Калибровка прервана: автокалибровка приостановлена"
         self._restore_previous_led()
         self._publish_status(force=True)
+
+    def _on_range(self, message: Range) -> None:
+        now = time.monotonic()
+        if self._range_received_at is not None and now - self._range_received_at > self._range_timeout:
+            self._abort_if_range_changed(now)
+        self._range = 0.0 if message.range == -math.inf else message.range
+        self._range_received_at = now
+        self._abort_if_range_changed(now)
+
+    def _ground_range(self, now: float) -> float | None:
+        if (
+            self._range_received_at is not None
+            and now - self._range_received_at <= self._range_timeout
+            and 0.0 <= self._range <= self._max_ground_range
+        ):
+            return self._range
+        return None
+
+    def _abort_if_range_changed(self, now: float) -> bool:
+        if self._range_baseline is None:
+            return False
+        current = self._ground_range(now)
+        if current is None or abs(current - self._range_baseline) > self._max_range_delta:
+            self._finish(False, "rangefinder changed during calibration; calibration aborted")
+            return True
+        return False
 
     def _on_led_state(self, message: LedState) -> None:
         self._prior_led = (
@@ -239,6 +282,8 @@ class AutoCalibNode(Node):
             self._begin_calibration(now)
             return
 
+        if self._abort_if_range_changed(now):
+            return
         if self._phase not in {"restore_indicator", "restoring_led"} and not self._state_is_fresh(now):
             self._finish(False, "MAVROS vehicle state became stale during calibration")
             return
@@ -304,15 +349,20 @@ class AutoCalibNode(Node):
         if self._phase == "restore_indicator" and now >= self._restore_at:
             self._restore_previous_led()
 
-    def _begin_calibration(self, now: float, *, manual: bool = False) -> bool:
+    def _begin_calibration(self, now: float, *, manual: bool = False) -> str | None:
+        baseline = self._ground_range(now) if self._require_ground_rangefinder else None
+        if self._require_ground_rangefinder and baseline is None:
+            self.get_logger().warning("Calibration skipped: no fresh rangefinder reading confirms the vehicle is on the ground")
+            return "Калибровка невозможна: дальномер не подтверждает, что дрон на земле"
         if not self._command_client.service_is_ready():
             self.get_logger().warning("Calibration skipped: /mavros/cmd/command is unavailable")
-            return False
+            return "Не удалось запустить калибровку: сервис PX4 недоступен"
         if not self._led_client.service_is_ready():
             self.get_logger().warning("Calibration skipped: /led/set_effect is unavailable")
-            return False
+            return "Не удалось запустить калибровку: сервис светодиодов недоступен"
         self._stage = 0
         self._stage_confirmed_at = None
+        self._range_baseline = baseline
         self._restore_led_snapshot = self._prior_led
         self._future = self._set_led("blink_fast", (255, 100, 0))
         self._phase = "starting_led"
@@ -320,7 +370,7 @@ class AutoCalibNode(Node):
         self._deadline = now + 5.0
         self.get_logger().warning("Starting PX4 gyro and level horizon calibration")
         self._publish_status(force=True)
-        return True
+        return None
 
     def _state_is_fresh(self, now: float) -> bool:
         return (
@@ -372,6 +422,7 @@ class AutoCalibNode(Node):
             return
         self._future = None
         self._stage_confirmed_at = None
+        self._range_baseline = None
         self._manual_calibration = False
         self._last_result = reason
         self._last_completed_ts = time.time()

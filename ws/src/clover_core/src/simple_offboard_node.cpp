@@ -44,7 +44,6 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2/utils.hpp>
 #include <tf2_ros/buffer.hpp>
-#include <tf2_ros/static_transform_broadcaster.hpp>
 #include <tf2_ros/transform_broadcaster.hpp>
 #include <tf2_ros/transform_listener.hpp>
 #include <tf2_ros/qos.hpp>
@@ -156,12 +155,8 @@ public:
     arming_timeout_ = rclcpp::Duration::from_seconds(arming_timeout_sec_);
 
     transform_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
-    static_transform_broadcaster_ =
-      std::make_shared<tf2_ros::StaticTransformBroadcaster>(this);
 
     body_tf_.child_frame_id = body_frame_;
-    terrain_tf_.header.frame_id = local_frame_;
-    terrain_tf_.child_frame_id = terrain_frame_;
     target_tf_.child_frame_id = target_frame_;
     setpoint_tf_.child_frame_id = setpoint_frame_;
 
@@ -440,17 +435,16 @@ private:
 
   void publish_terrain(double distance_m, const builtin_interfaces::msg::Time & stamp)
   {
-    if (!wait_transform(local_frame_, body_frame_, rclcpp::Time(stamp, get_clock()->get_clock_type()),
-      rclcpp::Duration::from_seconds(0.1)))
-    {
+    if (!tf_buffer_.canTransform(local_frame_, body_frame_, tf2::TimePointZero)) {
       return;
     }
     try {
       auto transform = tf_buffer_.lookupTransform(
-        local_frame_, body_frame_, rclcpp::Time(stamp, get_clock()->get_clock_type()));
+        local_frame_, body_frame_, tf2::TimePointZero);
+      transform.header.stamp = stamp;
       transform.child_frame_id = terrain_frame_;
       transform.transform.translation.z -= distance_m;
-      static_transform_broadcaster_->sendTransform(transform);
+      transform_broadcaster_->sendTransform(transform);
     } catch (const tf2::TransformException & error) {
       RCLCPP_DEBUG(get_logger(), "Terrain transform unavailable: %s", error.what());
     }
@@ -474,7 +468,7 @@ private:
     const clover_msgs::srv::GetTelemetry::Request & request,
     clover_msgs::srv::GetTelemetry::Response & response)
   {
-    const auto stamp = now();
+    const rclcpp::Time latest(0, 0, get_clock()->get_clock_type());
     const std::string frame_id = request.frame_id.empty() ? local_frame_ : request.frame_id;
     response.frame_id = frame_id;
     response.x = response.y = response.z = NAN;
@@ -507,8 +501,10 @@ private:
     }
 
     try {
-      wait_transform(frame_id, fcu_frame_, stamp, telemetry_transform_timeout_);
-      auto transform = tf_buffer_.lookupTransform(frame_id, fcu_frame_, stamp);
+      if (!tf_buffer_.canTransform(frame_id, fcu_frame_, latest)) {
+        wait_transform(frame_id, fcu_frame_, latest, telemetry_transform_timeout_);
+      }
+      auto transform = tf_buffer_.lookupTransform(frame_id, fcu_frame_, latest);
       response.x = transform.transform.translation.x;
       response.y = transform.transform.translation.y;
       response.z = transform.transform.translation.z;
@@ -523,12 +519,16 @@ private:
 
     if (!timed_out(velocity, velocity_timeout_)) {
       try {
-        const rclcpp::Time velocity_stamp(
-          velocity.header.stamp, get_clock()->get_clock_type());
-        wait_transform(frame_id, fcu_frame_, velocity_stamp, telemetry_transform_timeout_);
         Vector3Stamped input;
         input.header = velocity.header;
         input.vector = velocity.twist.linear;
+        const rclcpp::Time velocity_stamp(input.header.stamp, get_clock()->get_clock_type());
+        if (!tf_buffer_.canTransform(frame_id, input.header.frame_id, velocity_stamp)) {
+          input.header.stamp = latest;
+          if (!tf_buffer_.canTransform(frame_id, input.header.frame_id, latest)) {
+            wait_transform(frame_id, input.header.frame_id, latest, telemetry_transform_timeout_);
+          }
+        }
         auto output = tf_buffer_.transform(input, frame_id);
         response.vx = output.vector.x;
         response.vy = output.vector.y;
@@ -700,41 +700,20 @@ private:
     return pose;
   }
 
-  void publish_target_tf(const rclcpp::Time & stamp, bool static_command = false)
+  void publish_target_tf(const rclcpp::Time & stamp)
   {
-    const bool single_frame = setpoint_position_.header.frame_id == setpoint_altitude_.header.frame_id;
-    bool same_yaw_frame = true;
-    if (yaw_type_ == YAW_ANGLE || yaw_type_ == YAW_RATE_MODE) {
-      if (setpoint_altitude_.header.frame_id == yaw_frame_id_) {
-        tf2::Quaternion q;
-        q.setRPY(0.0, 0.0, setpoint_yaw_);
-        target_tf_.transform.rotation = tf2::toMsg(q);
-      } else {
-        same_yaw_frame = false;
-        tf2::Quaternion q;
-        q.setRPY(0.0, 0.0, yaw_local_);
-        target_tf_.transform.rotation = tf2::toMsg(q);
-      }
-    } else if (yaw_type_ == TOWARDS) {
-      same_yaw_frame = false;
-      tf2::Quaternion q;
-      q.setRPY(0.0, 0.0, yaw_local_);
-      target_tf_.transform.rotation = tf2::toMsg(q);
+    if (target_frame_.empty()) {
+      return;
     }
-
-    if (static_command && single_frame && same_yaw_frame) {
-      target_tf_.header.frame_id = setpoint_position_.header.frame_id;
-      target_tf_.header.stamp = stamp;
-      target_tf_.transform.translation.x = setpoint_position_.point.x;
-      target_tf_.transform.translation.y = setpoint_position_.point.y;
-      target_tf_.transform.translation.z = setpoint_position_.point.z;
-    } else if (!static_command) {
-      target_tf_.header = setpoint_pose_local_.header;
-      target_tf_.transform.translation.x = setpoint_pose_local_.pose.position.x;
-      target_tf_.transform.translation.y = setpoint_pose_local_.pose.position.y;
-      target_tf_.transform.translation.z = setpoint_pose_local_.pose.position.z;
-    }
-    static_transform_broadcaster_->sendTransform(target_tf_);
+    tf2::Quaternion q;
+    q.setRPY(0.0, 0.0, yaw_local_);
+    target_tf_.header.frame_id = local_frame_;
+    target_tf_.header.stamp = stamp;
+    target_tf_.transform.translation.x = setpoint_pose_local_.pose.position.x;
+    target_tf_.transform.translation.y = setpoint_pose_local_.pose.position.y;
+    target_tf_.transform.translation.z = setpoint_pose_local_.pose.position.z;
+    target_tf_.transform.rotation = tf2::toMsg(q);
+    transform_broadcaster_->sendTransform(target_tf_);
   }
 
   void publish(const rclcpp::Time & stamp)
@@ -742,15 +721,16 @@ private:
     if (setpoint_type_ == NONE) {
       return;
     }
+    const rclcpp::Time latest(0, 0, get_clock()->get_clock_type());
     position_raw_msg_.header.stamp = stamp;
 
     if (setpoint_type_ == NAVIGATE || setpoint_type_ == NAVIGATE_GLOBAL ||
       setpoint_type_ == POSITION)
     {
-      setpoint_position_.header.stamp = stamp;
-      setpoint_altitude_.header.stamp = stamp;
+      setpoint_position_.header.stamp = latest;
+      setpoint_altitude_.header.stamp = latest;
       try {
-        auto xy = tf_buffer_.transform(setpoint_position_, local_frame_, 50ms);
+        auto xy = tf_buffer_.transform(setpoint_position_, local_frame_);
         setpoint_pose_local_.header = xy.header;
         setpoint_pose_local_.pose.position.x = xy.point.x;
         setpoint_pose_local_.pose.position.y = xy.point.y;
@@ -759,7 +739,7 @@ private:
           "can't transform horizontal setpoint: %s", error.what());
       }
       try {
-        auto altitude = tf_buffer_.transform(setpoint_altitude_, local_frame_, 50ms);
+        auto altitude = tf_buffer_.transform(setpoint_altitude_, local_frame_);
         setpoint_pose_local_.pose.position.z = altitude.point.z;
       } catch (const tf2::TransformException & error) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
@@ -770,13 +750,13 @@ private:
     if (yaw_type_ == YAW_ANGLE) {
       try {
         QuaternionStamped quaternion;
-        quaternion.header.stamp = stamp;
+        quaternion.header.stamp = latest;
         quaternion.header.frame_id = yaw_frame_id_;
         tf2::Quaternion q;
         q.setRPY(0.0, 0.0, setpoint_yaw_);
         quaternion.quaternion = tf2::toMsg(q);
         yaw_local_ = tf2::getYaw(tf_buffer_.transform(
-          quaternion, local_frame_, 50ms).quaternion);
+          quaternion, local_frame_).quaternion);
       } catch (const tf2::TransformException & error) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
           "can't transform yaw setpoint: %s", error.what());
@@ -856,9 +836,9 @@ private:
     }
 
     if (setpoint_type_ == VELOCITY) {
-      setpoint_velocity_.header.stamp = stamp;
+      setpoint_velocity_.header.stamp = latest;
       try {
-        setpoint_velocity_local_ = tf_buffer_.transform(setpoint_velocity_, local_frame_, 50ms);
+        setpoint_velocity_local_ = tf_buffer_.transform(setpoint_velocity_, local_frame_);
       } catch (const tf2::TransformException & error) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
           "can't transform velocity: %s", error.what());
@@ -976,17 +956,17 @@ private:
     target.position_in_map.z = NAN;
     PointStamped horizontal_target = setpoint_position_;
     PointStamped altitude_target = setpoint_altitude_;
-    const auto stamp = now();
-    horizontal_target.header.stamp = stamp;
-    altitude_target.header.stamp = stamp;
+    const rclcpp::Time latest(0, 0, get_clock()->get_clock_type());
+    horizontal_target.header.stamp = latest;
+    altitude_target.header.stamp = latest;
     if (horizontal_target.header.frame_id.empty()) horizontal_target.header.frame_id = local_frame_;
     if (altitude_target.header.frame_id.empty()) altitude_target.header.frame_id = local_frame_;
     try {
       if (horizontal_target.header.frame_id != "map") {
-        horizontal_target = tf_buffer_.transform(horizontal_target, std::string("map"), 50ms);
+        horizontal_target = tf_buffer_.transform(horizontal_target, std::string("map"));
       }
       if (altitude_target.header.frame_id != "map") {
-        altitude_target = tf_buffer_.transform(altitude_target, std::string("map"), 50ms);
+        altitude_target = tf_buffer_.transform(altitude_target, std::string("map"));
       }
       target.position_in_map.x = horizontal_target.point.x;
       target.position_in_map.y = horizontal_target.point.y;
@@ -1071,7 +1051,6 @@ private:
         throw std::runtime_error("Altitude cannot be set in velocity, attitude or rates mode.");
       }
 
-      mavros_msgs::msg::State state = state_snapshot();
       if (request_type == NAVIGATE || request_type == NAVIGATE_GLOBAL) {
         sensor_msgs::msg::NavSatFix global;
         PoseStamped local;
@@ -1116,6 +1095,13 @@ private:
       }
 
       std::unique_lock<std::recursive_mutex> lock(control_mutex_);
+      const auto state = state_snapshot();
+      if (!auto_arm && (state.mode != "OFFBOARD" || !state.armed)) {
+        reset_setpoint_state();
+        throw std::runtime_error(state.mode != "OFFBOARD" ?
+          "Copter is not in OFFBOARD mode, use auto_arm?" :
+          "Copter is not armed, use auto_arm?");
+      }
       if (request_type <= RATES) {
         setpoint_type_ = request_type;
       }
@@ -1229,11 +1215,6 @@ private:
       wait_armed_ = auto_arm;
       publish(stamp);
       setpoint_timer_->reset();
-      if (setpoint_type_ == NAVIGATE || setpoint_type_ == NAVIGATE_GLOBAL ||
-        setpoint_type_ == POSITION)
-      {
-        publish_target_tf(stamp, true);
-      }
       publish_state();
 
       if (request_type == NAVIGATE || request_type == NAVIGATE_GLOBAL || request_type == POSITION) {
@@ -1247,15 +1228,14 @@ private:
       lock.unlock();
 
       if (auto_arm) {
-        offboard_and_arm();
+        try {
+          offboard_and_arm();
+        } catch (const std::exception &) {
+          reset_setpoint_state();
+          throw;
+        }
         std::lock_guard<std::recursive_mutex> final_lock(control_mutex_);
         wait_armed_ = false;
-      } else if (state.mode != "OFFBOARD") {
-        setpoint_timer_->cancel();
-        throw std::runtime_error("Copter is not in OFFBOARD mode, use auto_arm?");
-      } else if (!state.armed) {
-        setpoint_timer_->cancel();
-        throw std::runtime_error("Copter is not armed, use auto_arm?");
       }
       success = true;
     } catch (const std::exception & error) {
@@ -1360,6 +1340,8 @@ private:
     std::lock_guard<std::recursive_mutex> lock(control_mutex_);
     setpoint_timer_->cancel();
     setpoint_type_ = NONE;
+    nav_from_sp_flag_ = false;
+    wait_armed_ = false;
     setpoint_position_.header.frame_id.clear();
     setpoint_altitude_.header.frame_id.clear();
     yaw_frame_id_.clear();
@@ -1437,8 +1419,7 @@ private:
   tf2_ros::Buffer tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> transform_listener_;
   std::shared_ptr<tf2_ros::TransformBroadcaster> transform_broadcaster_;
-  std::shared_ptr<tf2_ros::StaticTransformBroadcaster> static_transform_broadcaster_;
-  TransformStamped body_tf_, terrain_tf_, target_tf_, setpoint_tf_;
+  TransformStamped body_tf_, target_tf_, setpoint_tf_;
   PointStamped setpoint_position_, setpoint_altitude_;
   Vector3Stamped setpoint_velocity_, setpoint_velocity_local_;
   PoseStamped position_msg_, setpoint_pose_local_;

@@ -19,8 +19,8 @@
       <DeliveryQueueMaxSamples>64</DeliveryQueueMaxSamples>
       <Watermarks>
         <WhcAdaptive>true</WhcAdaptive>
-        <!-- A raw 640x480 BGR frame is 921600 bytes before serialization. -->
-        <WhcHigh>1MB</WhcHigh>
+        <!-- A raw 800x600 BGR frame is 1440000 bytes before serialization. -->
+        <WhcHigh>4MB</WhcHigh>
         <WhcHighInit>32kB</WhcHighInit>
         <WhcLow>16kB</WhcLow>
       </Watermarks>

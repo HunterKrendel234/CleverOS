@@ -96,9 +96,11 @@ private:
     output.header = header;
     try {
       if (!frame_id_.empty()) {
+        const rclcpp::Time stamp(header.stamp, get_clock()->get_clock_type());
+        const rclcpp::Time latest(0, 0, get_clock()->get_clock_type());
         const auto transform = tf_buffer_.lookupTransform(
-          frame_id_, child_frame_id_, rclcpp::Time(header.stamp, get_clock()->get_clock_type()),
-          20ms);
+          frame_id_, child_frame_id_,
+          tf_buffer_.canTransform(frame_id_, child_frame_id_, stamp) ? stamp : latest);
         output.pose.position.x = transform.transform.translation.x;
         output.pose.position.y = transform.transform.translation.y;
         output.pose.position.z = transform.transform.translation.z;
@@ -115,7 +117,10 @@ private:
         {
           if (!frame_id_.empty()) {
             offset_ = tf_buffer_.lookupTransform(
-              local_frame_id_, frame_id_, stamp, 20ms);
+              local_frame_id_, frame_id_, tf2::TimePointZero);
+            tf2::Quaternion yaw_only;
+            yaw_only.setRPY(0.0, 0.0, tf2::getYaw(offset_.transform.rotation));
+            offset_.transform.rotation = tf2::toMsg(yaw_only);
           } else {
             auto local = tf_buffer_.lookupTransform(
               local_frame_id_, child_frame_id_, stamp, 20ms);
@@ -157,7 +162,7 @@ private:
   {
     const auto current = now();
     std::lock_guard<std::mutex> lock(mutex_);
-    if (have_vpe_ && (current - last_vpe_stamp_) < force_init_timeout_) {
+    if (have_vpe_) {
       return;
     }
     if (local_pose_received_.nanoseconds() != 0 &&
@@ -167,7 +172,7 @@ private:
         force_init_started_ = current;
         RCLCPP_INFO(get_logger(), "got local position; publishing force-init zero pose");
       }
-      if ((current - force_init_started_) > force_init_duration_) {
+      if ((current - force_init_started_) >= force_init_duration_) {
         return;
       }
     } else {

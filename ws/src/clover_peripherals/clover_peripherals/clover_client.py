@@ -60,7 +60,7 @@ class CloverClient(Node):
         speed: float = 0.5,
         frame_id: str = "",
         auto_arm: bool = False,
-        timeout_sec: float = 5.0,
+        timeout_sec: float = 10.0,
     ) -> Navigate.Response:
         req = Navigate.Request()
         req.x, req.y, req.z, req.yaw, req.speed = float(x), float(y), float(z), float(yaw), float(speed)
@@ -84,6 +84,12 @@ class CloverClient(Node):
             raise RuntimeError(res.message or "navigate failed")
         while rclpy.ok():
             telem = self.get_telemetry(frame_id="navigate_target")
+            if not telem.armed:
+                raise RuntimeError("Vehicle disarmed while navigating")
+            if telem.mode != "OFFBOARD":
+                raise RuntimeError(f"Vehicle left OFFBOARD while navigating (mode: {telem.mode})")
+            if not all(math.isfinite(value) for value in (telem.x, telem.y, telem.z)):
+                raise RuntimeError("Navigation target telemetry is unavailable")
             if math.sqrt(telem.x ** 2 + telem.y ** 2 + telem.z ** 2) < tolerance:
                 break
             time.sleep(0.2)
@@ -98,12 +104,13 @@ class CloverClient(Node):
         speed: float = 0.5,
         frame_id: str = "map",
         auto_arm: bool = False,
+        timeout_sec: float = 10.0,
     ) -> NavigateGlobal.Response:
         req = NavigateGlobal.Request()
         req.lat, req.lon, req.z, req.yaw, req.speed = float(lat), float(lon), float(z), float(yaw), float(speed)
         req.frame_id = frame_id
         req.auto_arm = bool(auto_arm)
-        return self._call("/navigate_global", NavigateGlobal, req)
+        return self._call("/navigate_global", NavigateGlobal, req, timeout_sec=timeout_sec)
 
     def set_position(
         self,
@@ -187,6 +194,8 @@ class CloverClient(Node):
 
     def land_wait(self) -> Trigger.Response:
         res = self.land()
+        if not res.success:
+            raise RuntimeError(res.message or "land failed")
         while rclpy.ok() and self.get_telemetry().armed:
             time.sleep(0.2)
         return res

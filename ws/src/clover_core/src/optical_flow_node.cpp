@@ -2,7 +2,6 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -63,8 +62,17 @@ public:
     camera_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       camera_info_topic_, qos,
       [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
-        std::lock_guard<std::mutex> lock(info_mutex_);
+        // CameraInfo is republished with each image. Rebuild only when calibration changes.
+        if (camera_info_ && camera_info_->k == message->k && camera_info_->d == message->d &&
+          camera_info_->width == message->width && camera_info_->height == message->height)
+        {
+          return;
+        }
+        camera_matrix_ = camera_matrix(*message);
+        distortion_ = cv::Mat(message->d, true);
         camera_info_ = std::move(message);
+        roi_initialized_ = false;
+        previous_.release();
       });
     image_sub_ = create_subscription<sensor_msgs::msg::Image>(
       image_topic_, qos,
@@ -185,11 +193,7 @@ private:
     {
       return;
     }
-    sensor_msgs::msg::CameraInfo::ConstSharedPtr info;
-    {
-      std::lock_guard<std::mutex> lock(info_mutex_);
-      info = camera_info_;
-    }
+    const auto & info = camera_info_;
     if (!info) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Waiting for camera info");
       return;
@@ -204,8 +208,8 @@ private:
     }
 
     try {
-      const auto matrix = camera_matrix(*info);
-      const cv::Mat distortion(info->d, true);
+      const auto & matrix = camera_matrix_;
+      const auto & distortion = distortion_;
       const auto shared_image = cv_bridge::toCvShare(message);
       cv::Mat view = shared_image->image;
       if (!roi_initialized_) {
@@ -215,7 +219,13 @@ private:
       if (roi_.width > 0) {
         view = view(roi_);
       }
-      if (shared_image->encoding != sensor_msgs::image_encodings::MONO8) {
+      if (shared_image->encoding == sensor_msgs::image_encodings::BGR8) {
+        cv::cvtColor(view, gray_, cv::COLOR_BGR2GRAY);
+        view = gray_;
+      } else if (shared_image->encoding == sensor_msgs::image_encodings::RGB8) {
+        cv::cvtColor(view, gray_, cv::COLOR_RGB2GRAY);
+        view = gray_;
+      } else if (shared_image->encoding != sensor_msgs::image_encodings::MONO8) {
         view = cv_bridge::cvtColor(std::make_shared<cv_bridge::CvImage>(
             message->header, shared_image->encoding, view), sensor_msgs::image_encodings::MONO8)->image;
       }
@@ -331,11 +341,10 @@ private:
   double flow_gyro_default_{NAN};
   std::string local_frame_id_, fcu_frame_id_, image_topic_, camera_info_topic_;
   cv::Rect roi_;
-  cv::Mat previous_, hann_;
+  cv::Mat previous_, hann_, gray_, camera_matrix_, distortion_;
   rclcpp::Time previous_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_vpe_stamp_{0, 0, RCL_ROS_TIME};
   mavros_msgs::msg::OpticalFlowRad flow_;
-  std::mutex info_mutex_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
   tf2_ros::Buffer tf_buffer_;
   rclcpp::CallbackGroup::SharedPtr tf_callback_group_;

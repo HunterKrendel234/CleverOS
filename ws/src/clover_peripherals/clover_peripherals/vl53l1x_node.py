@@ -79,6 +79,8 @@ class VL53L1XNode(Node):
             )
             sensor.open()
             sensor.start_ranging(self._mode)
+            if hasattr(sensor, "set_timing"):
+                sensor.set_timing(50000, 66)
             self._sensor = sensor
             self._last_error_log = 0.0
             if rclpy.ok():

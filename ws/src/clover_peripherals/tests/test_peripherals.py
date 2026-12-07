@@ -11,12 +11,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 import rclpy
+from clover_msgs.msg import LedState
 from clover_msgs.srv import SetLEDEffect
 from mavros_msgs.msg import RCIn, State, StatusText
 from mavros_msgs.srv import CommandLong
 from rcl_interfaces.msg import Log
 from rclpy.impl.implementation_singleton import rclpy_implementation
-from sensor_msgs.msg import BatteryState
+from sensor_msgs.msg import BatteryState, Range
 from std_srvs.srv import Trigger
 
 from clover_peripherals.autocalib_node import AutoCalibNode
@@ -33,7 +34,7 @@ class PeripheralTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         rclpy.shutdown()
 
-    def _start_calibration(self):
+    def _calibration_node(self):
         clock = Mock()
         clock.monotonic.return_value = 10.0
         clock.time.return_value = 100.0
@@ -50,9 +51,19 @@ class PeripheralTests(unittest.TestCase):
         node._command_client = Mock()
         node._command_client.call_async.side_effect = lambda _request: Future()
         node._on_state(State(connected=True, system_status=3))
+        return node, clock
+
+    def _start_calibration(self):
+        node, clock = self._calibration_node()
+        node._on_range(Range(range=0.1))
         self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
         node._tick()
         return node, clock
+
+    def _advance_with_fcu_heartbeat(self, node, clock, when: float) -> None:
+        while clock.monotonic.return_value < when:
+            clock.monotonic.return_value = min(clock.monotonic.return_value + 1.0, when)
+            node._on_state(State(connected=True, system_status=3))
 
     def _assert_calibration_command(self, request, params: tuple[float, ...]) -> None:
         self.assertEqual(request.command, 241)
@@ -65,6 +76,7 @@ class PeripheralTests(unittest.TestCase):
         )
         node._on_status(StatusText(text="[cal] calibration done: gyro"))
         clock.monotonic.return_value = 11.1
+        node._on_range(Range(range=0.1))
         node._tick()
         node._command_client.call_async.assert_called_once()
 
@@ -80,6 +92,7 @@ class PeripheralTests(unittest.TestCase):
         node._tick()
         node._on_status(StatusText(text="calibration complete"))
         clock.monotonic.return_value = 12.2
+        node._on_range(Range(range=0.1))
         node._tick()
         self.assertEqual(node._last_result, "gyro and level horizon calibration completed")
 
@@ -90,12 +103,14 @@ class PeripheralTests(unittest.TestCase):
             node._tick()
             node._on_state(State(connected=True, system_status=3))
             clock.monotonic.return_value += 1.1
+            node._on_range(Range(range=0.1))
             node._tick()
             self.assertEqual(node._command_client.call_async.call_count, stage + 1)
             self.assertEqual(node._last_result, "")
             node._on_state(State(connected=True, system_status=2))
             node._on_state(State(connected=True, system_status=3))
             clock.monotonic.return_value += 1.1
+            node._on_range(Range(range=0.1))
             node._tick()
         self.assertEqual(node._command_client.call_async.call_count, 2)
         self.assertEqual(node._last_result, "gyro and level horizon calibration completed")
@@ -114,6 +129,77 @@ class PeripheralTests(unittest.TestCase):
                 self.assertIn(failure, node._last_result)
                 self.assertEqual(node._phase, "restore_indicator")
                 node._command_client.call_async.assert_called_once()
+
+    def test_autocalib_starts_for_finite_and_below_minimum_ground_range(self) -> None:
+        for distance, expected_baseline in ((0.25, 0.25), (-math.inf, 0.0)):
+            with self.subTest(distance=distance):
+                node, clock = self._calibration_node()
+                self._advance_with_fcu_heartbeat(node, clock, clock.monotonic.return_value + node._initial_delay)
+                node._on_range(Range(range=distance))
+                node._tick()
+                self.assertEqual(node._phase, "starting_led")
+                self.assertEqual(node._range_baseline, expected_baseline)
+                node._tick()
+                node._command_client.call_async.assert_called_once()
+
+    def test_autocalib_skips_and_rejects_invalid_ground_range(self) -> None:
+        for distance, age in ((0.26, 0.0), (math.inf, 0.0), (math.nan, 0.0), (0.1, 2.1), (None, 0.0)):
+            with self.subTest(distance=distance, age=age):
+                node, clock = self._calibration_node()
+                due = clock.monotonic.return_value + node._initial_delay
+                self._advance_with_fcu_heartbeat(node, clock, due - age)
+                if distance is not None:
+                    node._on_range(Range(range=distance))
+                self._advance_with_fcu_heartbeat(node, clock, due)
+                node._tick()
+                response = node._on_trigger(Trigger.Request(), Trigger.Response())
+                self.assertFalse(response.success)
+                self.assertIn("дрон на земле", response.message)
+                self.assertEqual(node._phase, "waiting")
+                node._led_client.call_async.assert_not_called()
+                node._command_client.call_async.assert_not_called()
+
+    def test_autocalib_aborts_for_movement_or_lost_range_and_restores_led(self) -> None:
+        cases = (
+            ("starting_led", math.nan),
+            ("command_pending", math.inf),
+            ("waiting_status", 0.19),  # On ground, but more than 4 cm from baseline.
+            ("settling", 0.26),  # Within 4 cm, but above the ground threshold.
+            ("settling", None),  # Range becomes stale before stage two.
+        )
+        for phase, distance in cases:
+            with self.subTest(phase=phase, distance=distance):
+                node, clock = self._calibration_node()
+                node._on_led_state(LedState(effect="fill", r=12, g=34, b=56, active=True))
+                node._on_range(Range(range=0.24))
+                self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
+                if phase != "starting_led":
+                    node._tick()
+                if phase in {"waiting_status", "settling"}:
+                    node._future.set_result(CommandLong.Response(success=True, result=0))
+                    node._tick()
+                if phase == "settling":
+                    node._on_status(StatusText(text="calibration done"))
+
+                if distance is None:
+                    clock.monotonic.return_value += node._range_timeout + 0.1
+                    node._tick()
+                else:
+                    node._on_range(Range(range=distance))
+                self.assertEqual(node._phase, "restore_indicator")
+                self.assertEqual(node._last_result, "rangefinder changed during calibration; calibration aborted")
+                self.assertEqual(node._command_client.call_async.call_count, int(phase != "starting_led"))
+                requests = [call.args[0] for call in node._led_client.call_async.call_args_list]
+                self.assertEqual(
+                    [(request.effect, request.r, request.g, request.b) for request in requests],
+                    [("blink_fast", 255, 100, 0), ("flash", 255, 0, 0)],
+                )
+                clock.monotonic.return_value += node._failure_hold + 0.1
+                node._tick()
+                restored = node._led_client.call_async.call_args.args[0]
+                self.assertEqual((restored.effect, restored.r, restored.g, restored.b), ("fill", 12, 34, 56))
+                node._tick()
+                self.assertEqual(node._phase, "waiting")
 
     def test_led_effects_and_rainbow_colors(self) -> None:
         self.assertEqual(
