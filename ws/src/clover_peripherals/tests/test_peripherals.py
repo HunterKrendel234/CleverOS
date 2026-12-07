@@ -69,8 +69,10 @@ class PeripheralTests(unittest.TestCase):
         )
         declare_parameter = LedNode.declare_parameter
 
-        def declare_startup_rgb(node, name, default):
-            return declare_parameter(node, name, [12, 24, 36] if name == "startup_rgb" else default)
+        def declare_startup_rgb(self, name, *args, **kwargs):
+            if name == "startup_rgb":
+                return SimpleNamespace(value=[12, 24, 36])
+            return declare_parameter(self, name, *args, **kwargs)
 
         with patch.dict(sys.modules, {"rpi_ws281x": ws281x}), patch.object(
             LedNode, "declare_parameter", declare_startup_rgb
