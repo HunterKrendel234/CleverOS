@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ArUco из кода и динамические параметры · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html" class="active">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Программирование (ROS 2) / ArUco из кода и динамические параметры</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>ArUco из кода и динамические параметры</h1>
+        <p class="docs-lead">Подписка на распознанные маркеры, чтение координат, динамическое переключение детектора и переопределение размеров меток.</p>
+        
+<h2>1. Подписка на найденные маркеры (<code>/aruco_detect/markers</code>)</h2>
+<p>Узел <code>aruco_detect</code> публикует все видимые в кадре маркеры в топик <code>/aruco_detect/markers</code> с типом <code>clover_msgs/msg/MarkerArray</code> и QoS <code>qos_profile_sensor_data</code>.</p>
+
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from clover_msgs.msg import MarkerArray
+
+
+class ArucoWatcher(Node):
+    def __init__(self) -&gt; None:
+        super().__init__(&quot;aruco_watcher&quot;)
+        self.create_subscription(
+            MarkerArray, &quot;/aruco_detect/markers&quot;, self.on_markers, qos_profile_sensor_data
+        )
+
+    def on_markers(self, msg: MarkerArray) -&gt; None:
+        if not msg.markers:
+            return
+        summary = []
+        for m in msg.markers:
+            p = m.pose.position
+            summary.append(f&quot;id={m.id} len={m.length:.2f}m pos=({p.x:.2f}, {p.y:.2f}, {p.z:.2f})&quot;)
+        self.get_logger().info(&quot;Вижу маркеры: &quot; + &quot; | &quot;.join(summary), throttle_duration_sec=0.5)
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = ArucoWatcher()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>2. Чтение загруженной карты (<code>/aruco_map/map</code>)</h2>
+<p>Топик <code>/aruco_map/map</code> публикуется однократно с политикой <code>TRANSIENT_LOCAL</code> (аналог <code>latch=True</code> в ROS 1), поэтому при подписке нужно указать <code>DurabilityPolicy.TRANSIENT_LOCAL</code>:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from clover_msgs.msg import MarkerArray
+
+latched_qos = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
+node.create_subscription(MarkerArray, &quot;/aruco_map/map&quot;, callback, latched_qos)</code></pre></div>
+
+<h2>3. Включение/выключение <code>aruco_detect</code> на лету (ROS 2 параметры)</h2>
+<p>В ROS 2 вместо устаревшего <code>dynamic_reconfigure</code> используются стандартные сервисы параметров узла. Узел <code>/aruco_detect</code> поддерживает динамическое изменение <code>enabled</code>, <code>length</code>, <code>estimate_poses</code> и <code>send_tf</code>:</p>
+
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import rclpy
+from rclpy.node import Node
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import SetParameters
+
+
+def set_aruco_enabled(node: Node, enabled: bool) -&gt; bool:
+    cli = node.create_client(SetParameters, &quot;/aruco_detect/set_parameters&quot;)
+    cli.wait_for_service(timeout_sec=3.0)
+
+    param = Parameter(
+        name=&quot;enabled&quot;,
+        value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=bool(enabled)),
+    )
+    future = cli.call_async(SetParameters.Request(parameters=[param]))
+    rclpy.spin_until_future_complete(node, future)
+    return bool(future.result().results[0].successful)
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = Node(&quot;aruco_toggle&quot;)
+    try:
+        print(&quot;Отключаем aruco_detect:&quot;, set_aruco_enabled(node, False))
+        print(&quot;Включаем aruco_detect:&quot;, set_aruco_enabled(node, True))
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<p>То же самое из терминала одной строкой:</p>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code>ros2 param set /aruco_detect enabled false
+ros2 param set /aruco_detect enabled true
+ros2 param set /aruco_detect length 0.18</code></pre></div>
+
+<h2>4. Переопределение размера отдельных маркеров</h2>
+<p>Если на поле одновременно используются маркеры разного размера (например, карта 0.33 м и отдельный маркер груза <code>id=175</code> размером 0.12 м), можно задать индивидуальный размер через сервис <code>/aruco_detect/set_length_override</code>:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from clover_msgs.msg import Marker
+from clover_msgs.srv import SetMarkers
+
+cli = node.create_client(SetMarkers, &quot;/aruco_detect/set_length_override&quot;)
+cli.wait_for_service(timeout_sec=3.0)
+
+req = SetMarkers.Request()
+m = Marker()
+m.id = 175
+m.length = 0.12
+req.markers = [m]
+
+future = cli.call_async(req)
+rclpy.spin_until_future_complete(node, future)
+print(future.result().success, future.result().message)</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="camera.html"><small>← Назад</small><strong>Камера и OpenCV</strong></a>
+          <a class="pager-link next" href="tf_and_peripherals.html"><small>Далее →</small><strong>TF2, LED, дальномер и MAVLink</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

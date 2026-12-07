@@ -43,11 +43,10 @@
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M6.5 8.5l2.5 2-2.5 2M10.5 12.5h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Терминал</span>
         </button>
-        <a class="nav-item docs-link" href="/docs/" target="_blank" rel="noopener">
+        <button class="nav-item docs-link" data-page="docs">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 3.5h7.5L16 7v9.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1z" stroke-linejoin="round"/><path d="M12 3.5V7h3.5M7 10.5h6M7 13.5h4" stroke-linecap="round"/></svg>
           <span>Документация</span>
-          <span class="external" aria-hidden="true">↗</span>
-        </a>
+        </button>
         <button class="nav-item logs-link" data-page="logs">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3.5" y="3.5" width="13" height="13" rx="1.5"/><path d="M6.5 7.5h7M6.5 10.5h7M6.5 13.5h4.5" stroke-linecap="round"/></svg>
           <span>Логи</span>
@@ -234,6 +233,63 @@
           <a class="action-link" href="/terminal/" target="_blank" rel="noopener">Открыть отдельно ↗</a>
         </div>
         <div class="panel terminal-panel"><iframe data-src="/terminal/" title="Веб-терминал" loading="lazy"></iframe></div>
+      </section>
+
+      <section class="page" id="page-docs">
+        <div class="page-intro">
+          <h2>Выбор документации</h2>
+          <span class="docs-offline-note">Обе версии доступны полностью офлайн</span>
+        </div>
+        <div class="docs-chooser-grid">
+          <article class="panel docs-card docs-card-featured">
+            <div class="docs-card-head">
+              <div>
+                <h3>Новая документация (ROS 2 Jazzy)</h3>
+                <p class="docs-card-sub">Актуальное руководство для текущего образа CloverOS</p>
+              </div>
+              <span class="badge on">АКТУАЛЬНАЯ</span>
+            </div>
+            <p class="docs-card-desc">
+              Переписанные под новую архитектуру разделы: где скачать и как прошить образ, настройка Wi-Fi через <code>clover-wifi.ini</code>, единый конфиг <code>~/clover.yaml</code>, генерация карт ArUco и полное руководство по программированию с примерами на современном ROS 2 (<code>rclpy</code> и <code>CloverClient</code>) без прослоек.
+            </p>
+            <div class="docs-quick-links" aria-label="Быстрые разделы новой документации">
+              <a href="/docs-new/image.html" target="_blank" rel="noopener">Установка образа</a>
+              <a href="/docs-new/wifi.html" target="_blank" rel="noopener">Wi-Fi и панель</a>
+              <a href="/docs-new/config.html" target="_blank" rel="noopener">Конфиг clover.yaml</a>
+              <a href="/docs-new/aruco.html" target="_blank" rel="noopener">Карта ArUco</a>
+              <a href="/docs-new/programming.html" target="_blank" rel="noopener">Программирование ROS 2</a>
+              <a href="/docs-new/simple_offboard.html" target="_blank" rel="noopener">Автономный полёт</a>
+              <a href="/docs-new/camera.html" target="_blank" rel="noopener">Камера и OpenCV</a>
+              <a href="/docs-new/snippets.html" target="_blank" rel="noopener">Сниппеты кода</a>
+            </div>
+            <div class="docs-card-actions">
+              <a class="docs-btn primary" href="/docs-new/" target="_blank" rel="noopener">Открыть новую документацию ↗</a>
+            </div>
+          </article>
+
+          <article class="panel docs-card">
+            <div class="docs-card-head">
+              <div>
+                <h3>Оригинальная документация (Clover v0.25)</h3>
+                <p class="docs-card-sub">Классический GitBook CopterExpress (ROS 1 Noetic)</p>
+              </div>
+              <span class="badge">ОРИГИНАЛ v0.25</span>
+            </div>
+            <p class="docs-card-desc">
+              Полный архивный справочник оригинального Клевера: инструкции по сборке рамы, пайке, настройке полётного контроллера PX4 в QGroundControl, радиоаппаратуре и классическим примерам на <code>rospy</code> (старые скрипты также работают на этом образе через встроенную прослойку совместимости).
+            </p>
+            <div class="docs-quick-links" aria-label="Популярные разделы оригинальной документации">
+              <a href="/docs/ru/assemble.html" target="_blank" rel="noopener">Сборка дрона</a>
+              <a href="/docs/ru/px4_setup.html" target="_blank" rel="noopener">Настройка PX4</a>
+              <a href="/docs/ru/aruco_map.html" target="_blank" rel="noopener">Карта маркеров</a>
+              <a href="/docs/ru/programming.html" target="_blank" rel="noopener">Программирование (ROS 1)</a>
+            </div>
+            <div class="docs-card-actions">
+              <a class="docs-btn" href="/docs/ru/" target="_blank" rel="noopener">Открыть оригинал (RU) ↗</a>
+              <a class="docs-btn secondary" href="/docs/en/" target="_blank" rel="noopener">English ↗</a>
+            </div>
+          </article>
+        </div>
       </section>
 
       <section class="page" id="page-logs">

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TF2, LED, дальномер и MAVLink · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html" class="active">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Программирование (ROS 2) / TF2, LED, дальномер и MAVLink</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>TF2, LED, дальномер и MAVLink</h1>
+        <p class="docs-lead">Преобразование координат через tf2_ros, управление светодиодной лентой, чтение дальномера, параметры PX4 и произвольные MAVLink-сообщения.</p>
+        
+<h2>1. Преобразование координат (TF2 в ROS 2)</h2>
+<p>В ROS 2 <code>TransformListener</code> принимает вторым аргументом сам узел (<code>node</code>). Для трансформации <code>PoseStamped</code> или <code>PointStamped</code> используется <code>tf2_geometry_msgs</code>:</p>
+
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import time
+import rclpy
+from rclpy.duration import Duration
+from rclpy.node import Node
+from rclpy.time import Time
+from geometry_msgs.msg import Point, PointStamped, PoseStamped
+import tf2_ros
+import tf2_geometry_msgs
+
+
+class TfExample(Node):
+    def __init__(self) -&gt; None:
+        super().__init__(&quot;tf_example&quot;)
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+
+    def transform_pose_to_base_link(self) -&gt; PoseStamped:
+        pose = PoseStamped()
+        pose.header.frame_id = &quot;map&quot;
+        pose.header.stamp = self.get_clock().now().to_msg()
+        pose.pose.position.x = 1.0
+        pose.pose.position.y = 2.0
+        pose.pose.position.z = 3.0
+        pose.pose.orientation.w = 1.0
+
+        transform = self.tf_buffer.lookup_transform(
+            &quot;base_link&quot;, &quot;map&quot;, Time(), timeout=Duration(seconds=0.5)
+        )
+        return tf2_geometry_msgs.do_transform_pose_stamped(pose, transform)
+
+    def get_frame_origin(self, target_frame: str, source_frame: str) -&gt; tuple[float, float, float]:
+        transform = self.tf_buffer.lookup_transform(
+            target_frame, source_frame, Time(), timeout=Duration(seconds=0.2)
+        )
+        pt = PointStamped(point=Point(x=0.0, y=0.0, z=0.0))
+        res = tf2_geometry_msgs.do_transform_point(pt, transform)
+        return res.point.x, res.point.y, res.point.z
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = TfExample()
+    try:
+        end = time.monotonic() + 1.0
+        while time.monotonic() &lt; end:
+            rclpy.spin_once(node, timeout_sec=0.05)
+
+        new_pose = node.transform_pose_to_base_link()
+        print(&quot;В base_link:&quot;, new_pose.pose.position)
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>2. Управление светодиодной лентой (<code>/led/set_effect</code>)</h2>
+<p>Доступные эффекты: <code>fill</code>, <code>blink</code>, <code>blink_fast</code>, <code>fade</code>, <code>wipe</code>, <code>flash</code>, <code>rainbow</code>, <code>rainbow_fill</code>. Чтобы выключить ленту, передайте <code>effect="fill"</code> и нули <code>r=0, g=0, b=0</code>.</p>
+
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Через CloverClient
+clover.set_effect(&quot;fill&quot;, 0, 255, 0)     # зелёный
+clover.set_effect(&quot;blink&quot;, 255, 160, 0)  # мигание оранжевым
+clover.set_effect(&quot;rainbow&quot;)             # радуга
+clover.set_effect(&quot;fill&quot;, 0, 0, 0)       # выключить
+
+# На чистом rclpy
+from clover_msgs.srv import SetLEDEffect
+
+led_cli = node.create_client(SetLEDEffect, &quot;/led/set_effect&quot;)
+led_cli.wait_for_service(timeout_sec=3.0)
+req = SetLEDEffect.Request(effect=&quot;fade&quot;, r=0, g=120, b=255)
+future = led_cli.call_async(req)
+rclpy.spin_until_future_complete(node, future)</code></pre></div>
+
+<h2>3. Лазерный дальномер (<code>/rangefinder/range</code>)</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>import math
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Range
+
+def on_range(msg: Range) -&gt; None:
+    if math.isfinite(msg.range) and msg.min_range &lt;= msg.range &lt;= msg.max_range:
+        node.get_logger().info(f&quot;Высота по дальномеру: {msg.range:.2f} м&quot;, throttle_duration_sec=0.5)
+
+node.create_subscription(Range, &quot;/rangefinder/range&quot;, on_range, qos_profile_sensor_data)</code></pre></div>
+
+<h2>4. Экстренное отключение моторов (Kill Switch) и режимы MAVROS</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from mavros_msgs.srv import CommandLong, SetMode
+
+# Экстренный Kill Switch (MAV_CMD_COMPONENT_ARM_DISARM = 400, param2 = 21196.0 — force)
+cmd_cli = node.create_client(CommandLong, &quot;/mavros/cmd/command&quot;)
+cmd_cli.wait_for_service(timeout_sec=3.0)
+req = CommandLong.Request(
+    broadcast=False, command=400, confirmation=0,
+    param1=0.0, param2=21196.0,
+)
+rclpy.spin_until_future_complete(node, cmd_cli.call_async(req))
+
+# Смена режима полётника (например, AUTO.LAND или POSCTL)
+mode_cli = node.create_client(SetMode, &quot;/mavros/set_mode&quot;)
+mode_cli.wait_for_service(timeout_sec=3.0)
+rclpy.spin_until_future_complete(node, mode_cli.call_async(SetMode.Request(custom_mode=&quot;AUTO.LAND&quot;)))</code></pre></div>
+
+<h2>5. Чтение и запись параметров PX4 (MAVROS 2)</h2>
+<p>В MAVROS 2 чтение параметров выполняется стандартным ROS 2 сервисом <code>/mavros/param/get_parameters</code>, а запись — через <code>ParamSetV2</code>:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>from mavros_msgs.srv import ParamSetV2
+from rcl_interfaces.msg import ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters
+
+# Чтение параметра PX4
+get_cli = node.create_client(GetParameters, &quot;/mavros/param/get_parameters&quot;)
+get_cli.wait_for_service(timeout_sec=3.0)
+fut = get_cli.call_async(GetParameters.Request(names=[&quot;MPC_XY_VEL_MAX&quot;]))
+rclpy.spin_until_future_complete(node, fut)
+val = fut.result().values[0]
+print(&quot;MPC_XY_VEL_MAX =&quot;, val.double_value)
+
+# Запись параметра PX4
+set_cli = node.create_client(ParamSetV2, &quot;/mavros/param/set&quot;)
+set_cli.wait_for_service(timeout_sec=3.0)
+req = ParamSetV2.Request(
+    param_id=&quot;MPC_XY_VEL_MAX&quot;,
+    value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=2.0),
+)
+rclpy.spin_until_future_complete(node, set_cli.call_async(req))</code></pre></div>
+
+<h2>6. Отправка произвольного MAVLink-сообщения</h2>
+<p>В MAVROS 2 входящий поток MAVLink-пакетов для отправки в полётник находится на топике <code>/uas1/mavlink_sink</code> (а приём из полётника — <code>/uas1/mavlink_source</code>):</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import struct
+import rclpy
+from rclpy.node import Node
+from mavros_msgs.msg import Mavlink
+from pymavlink import mavutil
+
+
+def pack_mavlink_to_ros(mavmsg) -&gt; Mavlink:
+    buf = bytes(mavmsg.get_msgbuf())
+    hdr = mavmsg.get_header()
+    payload_len = buf[1]
+    payload_start = 10 if buf[0] == 0xFD else 6
+    payload = buf[payload_start : payload_start + payload_len]
+    crc = struct.unpack(&quot;&lt;H&quot;, buf[payload_start + payload_len : payload_start + payload_len + 2])[0]
+    padded = payload + b&quot;\x00&quot; * ((8 - len(payload) % 8) % 8)
+
+    ros_msg = Mavlink()
+    ros_msg.framing_status = Mavlink.FRAMING_OK
+    ros_msg.magic = buf[0]
+    ros_msg.len = payload_len
+    ros_msg.seq = hdr.seq
+    ros_msg.sysid = hdr.srcSystem
+    ros_msg.compid = hdr.srcComponent
+    ros_msg.msgid = hdr.msgId
+    ros_msg.checksum = crc
+    ros_msg.payload64 = list(struct.unpack(f&quot;&lt;{len(padded) // 8}Q&quot;, padded))
+    return ros_msg
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = Node(&quot;mavlink_sender&quot;)
+    pub = node.create_publisher(Mavlink, &quot;/uas1/mavlink_sink&quot;, 10)
+    try:
+        msg = mavutil.mavlink.MAVLink_heartbeat_message(mavutil.mavlink.MAV_TYPE_GCS, 0, 0, 0, 0, 0)
+        msg.pack(mavutil.mavlink.MAVLink(&quot;&quot;, 2, 1))
+        pub.publish(pack_mavlink_to_ros(msg))
+        rclpy.spin_once(node, timeout_sec=0.1)
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="aruco_code.html"><small>← Назад</small><strong>ArUco из кода и параметры</strong></a>
+          <a class="pager-link next" href="snippets.html"><small>Далее →</small><strong>Готовые сниппеты и шпаргалка</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

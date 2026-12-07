@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Скачивание и установка образа · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html" class="active">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Начало работы / Скачивание и установка образа</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Скачивание и установка образа</h1>
+        <p class="docs-lead">Где взять готовый образ CloverOS для Raspberry Pi 4B, как записать его на microSD и выполнить первый вход.</p>
+        
+<h2>1. Где скачать образ</h2>
+<p>Готовые сборки образа публикуются автоматически через GitHub Actions в разделе релизов репозитория:</p>
+<ul>
+  <li>Страница релизов: <a href="https://github.com/HunterKrendel234/CloverOS/releases" target="_blank" rel="noopener">github.com/HunterKrendel234/CloverOS/releases</a></li>
+  <li>В каждом релизе доступны два файла:
+    <ul>
+      <li><code>clover-rpi4b-vX.Y.Z.img.xz</code> — сжатый системный образ;</li>
+      <li><code>clover-rpi4b-vX.Y.Z.img.xz.sha256</code> — контрольная сумма для проверки целостности.</li>
+    </ul>
+  </li>
+</ul>
+
+<div class="callout tip">
+  <strong>Рекомендуемое железо</strong>
+  Raspberry Pi 4 Model B (от 2 GB RAM), карта памяти microSD от 16 GB (Class 10 / U1 / A1), широкоугольная CSI-камера OV5647 (fisheye), лазерный дальномер VL53L1X по I2C и полётный контроллер PX4 (Pixracer / Pixhawk), подключённый к UART0 (<code>/dev/ttyAMA0</code>, 921600 бод).
+</div>
+
+<h2>2. Проверка контрольной суммы (опционально)</h2>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Linux / macOS
+sha256sum -c clover-rpi4b-v1.0.0.img.xz.sha256
+
+# Windows (PowerShell)
+Get-FileHash .\clover-rpi4b-v1.0.0.img.xz -Algorithm SHA256</code></pre></div>
+
+<h2>3. Запись образа на карту microSD</h2>
+<ol>
+  <li>Откройте <strong>Raspberry Pi Imager</strong> или <strong>balenaEtcher</strong>.</li>
+  <li>Выберите скачанный архив <code>clover-rpi4b-*.img.xz</code> напрямую (распаковывать вручную не требуется).</li>
+  <li>Выберите вашу microSD-карту. В Raspberry Pi Imager на вопрос о применении кастомных настроек (OS Customisation) нажмите <strong>«Нет»</strong> — пользователь, Wi-Fi и хостнейм уже настроены в образе.</li>
+  <li>Дождитесь окончания записи и верификации.</li>
+</ol>
+
+<h2>4. Предварительная настройка Wi-Fi на ПК (по желанию)</h2>
+<p>После записи на карте памяти появится раздел <code>system-boot</code> (в Linux — <code>/boot/firmware</code>). Вы можете сразу отредактировать файл <code>clover-wifi.ini</code> на компьютере, чтобы дрон при первом же включении подключился к вашему роутеру. Если оставить поля <code>ssid</code> и <code>psk</code> пустыми, дрон поднимет собственную точку доступа <code>clover-XXXX</code>.</p>
+
+<h2>5. Первый запуск и вход</h2>
+<p>Вставьте карту в Raspberry Pi и подайте питание. При первой загрузке служба <code>clover-growroot</code> автоматически расширит корневой раздел на весь объём карты памяти (это займёт 10–20 секунд).</p>
+
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Параметр</th><th>Значение по умолчанию</th></tr></thead>
+    <tbody>
+      <tr><td>Логин</td><td><code>clover</code></td></tr>
+      <tr><td>Пароль SSH и веб-терминала</td><td><code>clover</code></td></tr>
+      <tr><td>Имя хоста в сети (mDNS)</td><td><code>clover.local</code></td></tr>
+      <tr><td>Адрес в режиме точки доступа</td><td><code>http://192.168.11.1/</code></td></tr>
+      <tr><td>Пароль точки доступа Wi-Fi</td><td><code>cloverwifi</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Подключение по SSH (в режиме точки доступа или в сети роутера)
+ssh clover@192.168.11.1
+# или по mDNS-имени:
+ssh clover@clover.local
+
+# Смена стандартного пароля (рекомендуется)
+passwd</code></pre></div>
+
+<h2>6. Структура домашнего каталога <code>/home/clover</code></h2>
+<ul>
+  <li><code>~/clover_ws</code> — собранный ROS 2 Jazzy workspace (исходники в <code>src/</code>, установленные пакеты в <code>install/</code>).</li>
+  <li><code>~/clover.yaml</code> — симлинк на главный файл конфигурации.</li>
+  <li><code>~/maps/</code> — симлинк на каталог с картами ArUco (<code>map.txt</code>, <code>cmit.txt</code> и др.).</li>
+  <li><code>~/camera_info/</code> — симлинк на калибровки камеры (<code>fisheye_cam_1280x960.yaml</code>).</li>
+  <li><code>~/examples/</code> — готовые примеры полётных программ на ROS 2.</li>
+  <li><code>~/clever-show/</code> — конфигурация клиента шоу дронов (<code>client.ini</code>).</li>
+</ul>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="index.html"><small>← Назад</small><strong>Обзор CloverOS</strong></a>
+          <a class="pager-link next" href="wifi.html"><small>Далее →</small><strong>Wi-Fi, панель и Clever Show</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

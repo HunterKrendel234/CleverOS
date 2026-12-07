@@ -36,6 +36,7 @@
       visualization: "3D визуализация",
       calibration: "Калибровка",
       terminal: "Терминал",
+      docs: "Документация",
       logs: "Логи",
     };
     byId("page-title").textContent = titles[page] || "Обзор";

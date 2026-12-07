@@ -49,6 +49,8 @@ jobs:
             ws/src/clover_bringup/launch \
             system/clover-wifi-manager.py
           node --check ws/src/clover_web/www/assets/app.js
+          node --check ws/src/clover_web/www/docs-new/docs.js
+          node --check ws/src/clover_web/www/docs-new/docs-search.js
           node ws/src/clover_web/tests/check_offline_assets.js
           python3 - <<'PY'
           from pathlib import Path

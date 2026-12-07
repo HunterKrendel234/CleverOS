@@ -136,12 +136,15 @@ EOF
     nginx_pid=$!
     trap 'kill "$nginx_pid" 2>/dev/null || true; wait "$nginx_pid" || true' EXIT
     for route in /docs /docs/ru/ /docs/en/ /docs/ru/search_index.json /docs/en/search_index.json \
-        /docs/gitbook/style.css /docs/gitbook/gitbook.js /vendor/three.min.js /vendor/OrbitControls.js; do
+        /docs/gitbook/style.css /docs/gitbook/gitbook.js /docs-new /docs-new/ /docs-new/programming.html \
+        /docs-new/docs.css /docs-new/docs.js /docs-new/docs-search.js /vendor/three.min.js /vendor/OrbitControls.js; do
         curl --fail --silent --show-error --location --retry 5 --retry-connrefused \
             --retry-delay 1 --max-time 10 --output /dev/null "http://127.0.0.1:18080$route"
     done
     [[ $(curl --silent --output /dev/null --write-out '%{http_code}' \
         http://127.0.0.1:18080/docs/this-page-does-not-exist.html) == 404 ]]
+    [[ $(curl --silent --output /dev/null --write-out '%{http_code}' \
+        http://127.0.0.1:18080/docs-new/this-page-does-not-exist.html) == 404 ]]
 )
 log 'Validated installed nginx routes for both languages, offline search, and Three.js.'
 CLOVER_TEST_ROOT="$ROOTFS" expect <<'EOF'

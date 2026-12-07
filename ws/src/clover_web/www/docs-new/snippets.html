@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Готовые сниппеты и шпаргалка · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html" class="active">Готовые сниппеты и шпаргалка</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Программирование (ROS 2) / Готовые сниппеты и шпаргалка</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Готовые сниппеты и шпаргалка</h1>
+        <p class="docs-lead">Проверенные рецепты на чистом ROS 2 Jazzy: безопасная посадка по Ctrl+C, многопоточная работа с камерой и команды терминала.</p>
+        
+<h2>1. Безопасный шаблон миссии (автопосадка при Ctrl+C)</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import rclpy
+from clover_peripherals.clover_client import CloverClient
+
+
+def main() -&gt; None:
+    rclpy.init()
+    clover = CloverClient(&quot;safe_mission&quot;)
+    try:
+        clover.set_effect(&quot;fill&quot;, 0, 120, 255)
+        clover.navigate_wait(z=1.0, frame_id=&quot;body&quot;, auto_arm=True)
+        clover.navigate_wait(x=1.0, y=1.0, z=1.2, frame_id=&quot;aruco_map&quot;)
+        clover.set_effect(&quot;fill&quot;, 0, 255, 0)
+        clover.land_wait()
+    except KeyboardInterrupt:
+        print(&quot;Прервано оператором — выполняю посадку...&quot;)
+        try:
+            clover.land()
+        except Exception:
+            pass
+    finally:
+        try:
+            clover.set_effect(&quot;fill&quot;, 0, 0, 0)
+        except Exception:
+            pass
+        clover.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>2. Камера + полёт в одном узле (<code>MultiThreadedExecutor</code>)</h2>
+<p>Если нужно одновременно обрабатывать кадры с камеры OpenCV и лететь по точкам (например, остановиться при обнаружении цветной площадки), запускайте <code>MultiThreadedExecutor</code> в фоновом потоке, а логику миссии — в основном:</p>
+
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import math
+import threading
+import time
+import cv2
+import rclpy
+from cv_bridge import CvBridge
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image
+from clover_msgs.srv import GetTelemetry, Navigate
+from std_srvs.srv import Trigger
+
+
+class VisionFlightNode(Node):
+    def __init__(self) -&gt; None:
+        super().__init__(&quot;vision_flight&quot;)
+        self.cb_group = ReentrantCallbackGroup()
+        self.bridge = CvBridge()
+        self.target_found = threading.Event()
+
+        self.create_subscription(
+            Image, &quot;/main_camera/image_raw&quot;, self.on_image,
+            qos_profile_sensor_data, callback_group=self.cb_group,
+        )
+        self.nav_cli = self.create_client(Navigate, &quot;/navigate&quot;, callback_group=self.cb_group)
+        self.telem_cli = self.create_client(GetTelemetry, &quot;/get_telemetry&quot;, callback_group=self.cb_group)
+        self.land_cli = self.create_client(Trigger, &quot;/land&quot;, callback_group=self.cb_group)
+
+    def on_image(self, msg: Image) -&gt; None:
+        if self.target_found.is_set():
+            return
+        frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding=&quot;bgr8&quot;)
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[60:180, 100:220]
+        mask = cv2.inRange(hsv, (50, 80, 80), (95, 255, 255))
+        if cv2.countNonZero(mask) &gt; 40:
+            self.get_logger().info(&quot;Обнаружена зелёная зона!&quot;)
+            self.target_found.set()
+
+    def call_sync(self, cli, req, timeout: float = 5.0):
+        cli.wait_for_service(timeout_sec=timeout)
+        fut = cli.call_async(req)
+        done = threading.Event()
+        fut.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout):
+            raise TimeoutError(&quot;Service call timed out&quot;)
+        return fut.result()
+
+    def fly_until_found(self, x: float, y: float, z: float, frame_id: str = &quot;aruco_map&quot;) -&gt; None:
+        self.call_sync(self.nav_cli, Navigate.Request(
+            x=float(x), y=float(y), z=float(z), yaw=float(&quot;nan&quot;), speed=0.5, frame_id=frame_id,
+        ))
+        while rclpy.ok() and not self.target_found.is_set():
+            t = self.call_sync(self.telem_cli, GetTelemetry.Request(frame_id=&quot;navigate_target&quot;))
+            if math.sqrt(t.x**2 + t.y**2 + t.z**2) &lt; 0.2:
+                break
+            time.sleep(0.15)
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = VisionFlightNode()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    spin_thread.start()
+    try:
+        node.call_sync(node.nav_cli, Navigate.Request(
+            z=1.0, yaw=float(&quot;nan&quot;), speed=0.5, frame_id=&quot;body&quot;, auto_arm=True,
+        ))
+        time.sleep(3.0)
+        for x, y in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)):
+            if node.target_found.is_set():
+                break
+            node.fly_until_found(x, y, 1.2)
+        node.call_sync(node.land_cli, Trigger.Request())
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>3. Шпаргалка по командам ROS 2 в терминале</h2>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Список узлов, топиков и сервисов
+ros2 node list
+ros2 topic list -t
+ros2 service list
+
+# Просмотр данных из топиков (обратите внимание на --qos-reliability best_effort для сенсоров)
+ros2 topic echo /rangefinder/range --qos-reliability best_effort
+ros2 topic echo /aruco_detect/markers --qos-reliability best_effort
+ros2 topic hz /main_camera/image_raw
+ros2 topic echo /main_camera/camera_info --once
+
+# Вызов сервисов из командной строки
+ros2 service call /get_telemetry clover_msgs/srv/GetTelemetry &quot;{frame_id: &#x27;aruco_map&#x27;}&quot;
+ros2 service call /led/set_effect clover_msgs/srv/SetLEDEffect &quot;{effect: &#x27;fill&#x27;, r: 0, g: 255, b: 0}&quot;
+ros2 service call /land std_srvs/srv/Trigger &quot;{}&quot;
+
+# Проверка дерева трансформаций TF2
+ros2 run tf2_ros tf2_echo aruco_map base_link
+ros2 run tf2_ros tf2_echo map body</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="tf_and_peripherals.html"><small>← Назад</small><strong>TF2, LED, дальномер и MAVLink</strong></a>
+          <span></span>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

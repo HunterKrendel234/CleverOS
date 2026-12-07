@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Автономный полёт (simple_offboard) · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html" class="active">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Программирование (ROS 2) / Автономный полёт (simple_offboard)</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Автономный полёт (simple_offboard)</h1>
+        <p class="docs-lead">Полный справочник сервисов автономного полёта simple_offboard и современные примеры на ROS 2 Jazzy.</p>
+        
+<h2>1. Сервисы <code>simple_offboard</code></h2>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Сервис</th><th>Тип ROS 2</th><th>Назначение</th></tr></thead>
+    <tbody>
+      <tr><td><code>/get_telemetry</code></td><td><code>clover_msgs/srv/GetTelemetry</code></td><td>Получить позицию, скорость, углы, напряжение и режим полёта</td></tr>
+      <tr><td><code>/navigate</code></td><td><code>clover_msgs/srv/Navigate</code></td><td>Плавный полёт в точку <code>(x, y, z)</code> с заданной скоростью <code>speed</code></td></tr>
+      <tr><td><code>/navigate_global</code></td><td><code>clover_msgs/srv/NavigateGlobal</code></td><td>Полёт в глобальные координаты <code>(lat, lon, z)</code></td></tr>
+      <tr><td><code>/set_position</code></td><td><code>clover_msgs/srv/SetPosition</code></td><td>Мгновенная установка целевой позиции (для траекторий и слежения)</td></tr>
+      <tr><td><code>/set_velocity</code></td><td><code>clover_msgs/srv/SetVelocity</code></td><td>Задание вектора линейной скорости <code>(vx, vy, vz)</code></td></tr>
+      <tr><td><code>/set_attitude</code></td><td><code>clover_msgs/srv/SetAttitude</code></td><td>Управление углами ориентации <code>(roll, pitch, yaw, thrust)</code></td></tr>
+      <tr><td><code>/set_rates</code></td><td><code>clover_msgs/srv/SetRates</code></td><td>Управление угловыми скоростями <code>(roll_rate, pitch_rate, yaw_rate, thrust)</code></td></tr>
+      <tr><td><code>/set_altitude</code></td><td><code>clover_msgs/srv/SetAltitude</code></td><td>Изменение только высоты <code>z</code></td></tr>
+      <tr><td><code>/set_yaw</code></td><td><code>clover_msgs/srv/SetYaw</code></td><td>Поворот по рысканью на угол <code>yaw</code> (в радианах)</td></tr>
+      <tr><td><code>/set_yaw_rate</code></td><td><code>clover_msgs/srv/SetYawRate</code></td><td>Задание угловой скорости рысканья <code>yaw_rate</code> (рад/с)</td></tr>
+      <tr><td><code>/land</code></td><td><code>std_srvs/srv/Trigger</code></td><td>Автоматическая посадка</td></tr>
+      <tr><td><code>/simple_offboard/release</code></td><td><code>std_srvs/srv/Trigger</code></td><td>Прекратить публикацию setpoints (отпустить управление)</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>2. Основные системы координат (<code>frame_id</code>)</h2>
+<ul>
+  <li><code>map</code> — локальная система координат PX4 (точка включения/инициализации).</li>
+  <li><code>body</code> — система координат коптера без учёта крена и тангажа (X вперёд, Y влево, Z вверх).</li>
+  <li><code>base_link</code> — жёстко связанная с корпусом дрона система координат (с учётом крена и тангажа).</li>
+  <li><code>aruco_map</code> — система координат активной карты ArUco-маркеров.</li>
+  <li><code>aruco_N</code> — система координат конкретного маркера с номером <code>N</code> (например, <code>aruco_17</code>).</li>
+  <li><code>navigate_target</code> — текущая целевая точка, заданная последним вызовом <code>/navigate</code>.</li>
+  <li><code>terrain</code> — высота относительно поверхности по лазерному дальномеру.</li>
+</ul>
+
+<h2>3. Взлёт, пролёт вперёд и посадка (<code>CloverClient</code>)</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import time
+import rclpy
+from clover_peripherals.clover_client import CloverClient
+
+
+def main() -&gt; None:
+    rclpy.init()
+    clover = CloverClient(&quot;flight_basic&quot;)
+    try:
+        print(&quot;Взлёт на 1.0 м...&quot;)
+        clover.navigate_wait(x=0.0, y=0.0, z=1.0, frame_id=&quot;body&quot;, auto_arm=True)
+        time.sleep(2.0)
+
+        print(&quot;Полёт вперёд на 1.0 м...&quot;)
+        clover.navigate_wait(x=1.0, y=0.0, z=0.0, speed=0.5, frame_id=&quot;body&quot;)
+        time.sleep(2.0)
+
+        print(&quot;Посадка...&quot;)
+        clover.land_wait()
+    finally:
+        clover.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>4. То же самое на чистом <code>rclpy</code> (с реализацией <code>navigate_wait</code>)</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import math
+import time
+import rclpy
+from rclpy.node import Node
+from clover_msgs.srv import GetTelemetry, Navigate
+from std_srvs.srv import Trigger
+
+
+class FlightNode(Node):
+    def __init__(self) -&gt; None:
+        super().__init__(&quot;flight_native&quot;)
+        self.get_telemetry_cli = self.create_client(GetTelemetry, &quot;/get_telemetry&quot;)
+        self.navigate_cli = self.create_client(Navigate, &quot;/navigate&quot;)
+        self.land_cli = self.create_client(Trigger, &quot;/land&quot;)
+        for cli in (self.get_telemetry_cli, self.navigate_cli, self.land_cli):
+            cli.wait_for_service(timeout_sec=5.0)
+
+    def _call(self, cli, req):
+        future = cli.call_async(req)
+        rclpy.spin_until_future_complete(self, future)
+        return future.result()
+
+    def get_telemetry(self, frame_id: str = &quot;map&quot;) -&gt; GetTelemetry.Response:
+        req = GetTelemetry.Request(frame_id=frame_id)
+        return self._call(self.get_telemetry_cli, req)
+
+    def navigate_wait(
+        self,
+        x: float = 0.0,
+        y: float = 0.0,
+        z: float = 0.0,
+        yaw: float = float(&quot;nan&quot;),
+        speed: float = 0.5,
+        frame_id: str = &quot;body&quot;,
+        auto_arm: bool = False,
+        tolerance: float = 0.2,
+    ) -&gt; None:
+        req = Navigate.Request(
+            x=float(x), y=float(y), z=float(z), yaw=float(yaw),
+            speed=float(speed), frame_id=frame_id, auto_arm=auto_arm,
+        )
+        res = self._call(self.navigate_cli, req)
+        if not res.success:
+            raise RuntimeError(f&quot;navigate failed: {res.message}&quot;)
+
+        while rclpy.ok():
+            telem = self.get_telemetry(frame_id=&quot;navigate_target&quot;)
+            if math.sqrt(telem.x**2 + telem.y**2 + telem.z**2) &lt; tolerance:
+                break
+            time.sleep(0.2)
+
+    def land_wait(self) -&gt; None:
+        self._call(self.land_cli, Trigger.Request())
+        while rclpy.ok() and self.get_telemetry().armed:
+            time.sleep(0.2)
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = FlightNode()
+    try:
+        node.navigate_wait(z=1.0, frame_id=&quot;body&quot;, auto_arm=True)
+        node.navigate_wait(x=1.0, y=0.0, z=1.0, frame_id=&quot;aruco_map&quot;)
+        node.navigate_wait(x=0.0, y=0.0, z=1.0, frame_id=&quot;aruco_map&quot;)
+        node.land_wait()
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>5. Полёт по кругу с помощью <code>set_position</code></h2>
+<p>Аналог классического примера полёта по окружности — теперь без <code>rospy.Rate</code>, с точным временем и нативным <code>rclpy</code>:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import math
+import time
+import rclpy
+from clover_peripherals.clover_client import CloverClient
+
+RADIUS = 0.6  # метры
+SPEED = 0.3   # рад/с
+
+
+def main() -&gt; None:
+    rclpy.init()
+    clover = CloverClient(&quot;circle_flight&quot;)
+    try:
+        clover.navigate_wait(z=1.2, frame_id=&quot;body&quot;, auto_arm=True)
+        start = clover.get_telemetry(frame_id=&quot;map&quot;)
+        start_time = time.monotonic()
+
+        duration = 2.0 * math.pi / SPEED
+        while rclpy.ok():
+            elapsed = time.monotonic() - start_time
+            if elapsed &gt;= duration:
+                break
+            angle = elapsed * SPEED
+            x = start.x + math.sin(angle) * RADIUS
+            y = start.y + math.cos(angle) * RADIUS
+            clover.set_position(x=x, y=y, z=start.z, frame_id=&quot;map&quot;)
+            time.sleep(0.1)
+
+        clover.land_wait()
+    finally:
+        clover.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>6. Полёт по карте ArUco и к одиночному маркеру</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import math
+import rclpy
+from clover_peripherals.clover_client import CloverClient
+
+
+def main() -&gt; None:
+    rclpy.init()
+    clover = CloverClient(&quot;aruco_mission&quot;)
+    try:
+        clover.navigate_wait(z=1.0, frame_id=&quot;body&quot;, auto_arm=True)
+
+        waypoints = [(0.0, 0.0, 1.2), (1.0, 0.0, 1.2), (1.0, 1.0, 1.2), (0.0, 1.0, 1.2)]
+        for x, y, z in waypoints:
+            clover.navigate_wait(x=x, y=y, z=z, speed=0.6, frame_id=&quot;aruco_map&quot;)
+
+        telem = clover.get_telemetry(frame_id=&quot;aruco_17&quot;)
+        if not math.isnan(telem.x):
+            clover.navigate_wait(x=0.0, y=0.0, z=0.8, frame_id=&quot;aruco_17&quot;)
+
+        clover.land_wait()
+    finally:
+        clover.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>7. Управление скоростью, углами, высотой и глобальной навигацией</h2>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Движение со скоростью 0.5 м/с вперёд в системе координат body
+clover.set_velocity(vx=0.5, vy=0.0, vz=0.0, frame_id=&quot;body&quot;)
+
+# Изменение высоты до 1.5 м относительно карты
+clover.set_altitude(z=1.5, frame_id=&quot;aruco_map&quot;)
+
+# Поворот по рысканью на 90° (pi/2 рад) в фрейме body
+clover.set_yaw(yaw=1.5708, frame_id=&quot;body&quot;)
+
+# Постоянное вращение по рысканью (0.5 рад/с)
+clover.set_yaw_rate(yaw_rate=0.5)
+
+# Полёт по GPS (при наличии GPS-приёмника)
+clover.navigate_global(lat=55.7030, lon=37.7248, z=3.0, speed=2.0, frame_id=&quot;map&quot;)
+
+# Отпустить управление offboard (переход на удержание / ручное управление)
+clover.release()</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="programming.html"><small>← Назад</small><strong>Введение в ROS 2 Jazzy</strong></a>
+          <a class="pager-link next" href="camera.html"><small>Далее →</small><strong>Камера и OpenCV</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

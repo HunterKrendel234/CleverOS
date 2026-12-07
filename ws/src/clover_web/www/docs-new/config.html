@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Настройка clover.yaml и диагностика · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html" class="active">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Начало работы / Настройка clover.yaml и диагностика</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Настройка clover.yaml и диагностика</h1>
+        <p class="docs-lead">Все параметры полётного стека собраны в одном файле ~/clover.yaml. После правок достаточно перезапустить службу clover.</p>
+        
+<h2>1. Главный файл параметров <code>~/clover.yaml</code></h2>
+<p>Вместо редактирования пяти разных <code>.launch</code>-файлов в CloverOS всё настраивается в одном месте — <code>~/clover.yaml</code> (симлинк на <code>~/clover_ws/install/clover_bringup/share/clover_bringup/config/clover.yaml</code>).</p>
+
+<div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>features:
+  camera: true           # основная CSI-камера (camera_ros + splitter)
+  aruco: true            # общий переключатель ArUco
+  aruco_detect: true     # детекция одиночных маркеров
+  aruco_map: true        # локализация по карте маркеров
+  aruco_vpe: false       # передача позиции по ArUco в PX4 (как в v0.25 — выкл.)
+  optical_flow: true     # навигация по Optical Flow
+  rangefinder: true      # лазерный дальномер VL53L1X
+  leds: true             # светодиодная лента WS281x
+  mavros: true           # связь с PX4 через MAVROS 2
+  web: true              # web_video_server
+
+aruco:
+  map: map.txt           # имя карты из ~/maps/
+  length: 0.33           # размер стороны одиночных маркеров (м)
+  placement: floor       # floor (пол) или ceiling (потолок)
+  dictionary: 2          # 2 = DICT_4X4_250
+  known_vertical: map    # выравнивание по вертикали (map или &quot;&quot;)</code></pre></div>
+
+<div class="callout tip">
+  <strong>Пересборка не нужна</strong>
+  После изменения <code>~/clover.yaml</code> или файлов карт в <code>~/maps/</code> не нужно запускать <code>colcon build</code>. Достаточно выполнить:
+  <br><code>sudo systemctl restart clover</code>
+</div>
+
+<h2>2. Камера и калибровка</h2>
+<p>По умолчанию камера захватывает поток <code>1280×960</code> (4:3, полный угол обзора OV5647 fisheye), после чего узел <code>camera_splitter_node</code> внутри одного процесса (zero-copy) выдаёт:</p>
+<ul>
+  <li><code>/main_camera/image_raw</code> — <strong>320×240 @ 30 FPS</strong> (для ArUco, Optical Flow и OpenCV-скриптов);</li>
+  <li><code>/main_camera/camera_info</code> — откалиброванная матрица камеры, автоматически пересчитанная под <code>320×240</code>;</li>
+  <li><code>/main_camera/image_raw_throttled</code> — <strong>1280×960 @ 5 FPS</strong> (замедленный HD-поток для просмотра и нейросетей на ПК).</li>
+</ul>
+
+<div class="code-block"><div class="code-head"><span>yaml</span><button class="code-copy" type="button">Копировать</button></div><pre><code>camera_ros:
+  role: video
+  width: 1280
+  height: 960
+  format: BGR888
+  frame_id: main_camera_optical
+  camera_info_file: fisheye_cam_1280x960.yaml
+  FrameDurationLimits: [33333, 33333]</code></pre></div>
+
+<p>Файлы калибровки лежат в <code>~/camera_info/</code>. Если вы заменили объектив или модуль камеры, положите новый YAML-файл туда и укажите его имя в <code>camera_info_file</code>. Для нестандартных клонов камеры можно явно задать оверлей в <code>/boot/firmware/config.txt</code> (например, <code>dtoverlay=ov5647</code> или <code>dtoverlay=imx219</code>).</p>
+
+<h2>3. Автокалибровка PX4</h2>
+<p>Служба <code>clover-autocalib.service</code> запускает калибровку компаса и уровня горизонта через 30 секунд после подключения полётного контроллера, а затем повторяет её каждые 2 минуты при условии, что дрон находится в состоянии <code>DISARMED</code>. Параметры интервалов лежат в <code>/etc/clover/autocalib.yaml</code>, а управлять ею можно прямо со вкладки «Калибровка» в веб-панели.</p>
+
+<h2>4. Самодиагностика и консольные команды</h2>
+<div class="code-block"><div class="code-head"><span>bash</span><button class="code-copy" type="button">Копировать</button></div><pre><code># Полная проверка связей: FCU, локальная позиция, камера, дальномер, LED, карта ArUco, температура CPU
+ros2 run clover_peripherals selfcheck
+
+# Проверить без камеры или дальномера (например, на столе)
+ros2 run clover_peripherals selfcheck --skip-camera --skip-rangefinder
+
+# Быстрые утилиты терминала
+clover-telemetry                  # текущая телеметрия в фрейме map
+clover-telemetry --frame aruco_map
+clover-land                       # команда посадки
+clover-led fill 0 255 0           # залить ленту зелёным
+clover-led rainbow                # включить радугу
+clover-led off                    # выключить ленту
+
+# Управление системными службами
+sudo systemctl restart clover
+sudo systemctl status clover clover-web-backend clover-autocalib
+journalctl -u clover -f</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="wifi.html"><small>← Назад</small><strong>Wi-Fi, панель и Clever Show</strong></a>
+          <a class="pager-link next" href="aruco.html"><small>Далее →</small><strong>Карта ArUco и маркеры</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Камера и OpenCV · Документация ROS 2</title>
+  <link rel="stylesheet" href="docs.css">
+  <script defer src="docs-search.js"></script>
+  <script defer src="docs.js"></script>
+</head>
+<body>
+  <div class="docs-backdrop" id="docs-backdrop"></div>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <div class="docs-brand">
+        <a href="index.html">
+          <strong>Документация ROS 2</strong>
+          <span>Ubuntu 24.04 · ROS 2 Jazzy · Python 3.12</span>
+        </a>
+      </div>
+      <div class="docs-search-wrap">
+        <input class="docs-search-input" id="docs-search" type="search" placeholder="Поиск по документации…" autocomplete="off">
+        <div class="docs-search-results" id="docs-search-results"></div>
+      </div>
+      <nav class="docs-nav" aria-label="Разделы документации">
+        <div class="docs-nav-group"><div class="docs-nav-label">Начало работы</div><a href="index.html">Обзор CloverOS</a><a href="image.html">Скачивание и установка образа</a><a href="wifi.html">Wi-Fi, панель и Clever Show</a><a href="config.html">Настройка clover.yaml и диагностика</a><a href="aruco.html">Карта ArUco и маркеры</a></div><div class="docs-nav-group"><div class="docs-nav-label">Программирование (ROS 2)</div><a href="programming.html">Введение в ROS 2 Jazzy</a><a href="simple_offboard.html">Автономный полёт (simple_offboard)</a><a href="camera.html" class="active">Камера и OpenCV</a><a href="aruco_code.html">ArUco из кода и параметры</a><a href="tf_and_peripherals.html">TF2, LED, дальномер и MAVLink</a><a href="snippets.html">Готовые сниппеты и шпаргалка</a></div>
+      </nav>
+      <div class="docs-sidebar-footer">
+        <a href="/"><span>← Панель управления</span><span>/</span></a>
+        <a href="/docs/ru/"><span>Оригинал v0.25 (ROS 1)</span><span>↗</span></a>
+      </div>
+    </aside>
+
+    <div class="docs-main">
+      <header class="docs-topbar">
+        <div class="docs-topbar-left">
+          <button class="docs-menu-btn" id="menu-toggle" type="button" aria-label="Меню">☰</button>
+          <span class="docs-breadcrumb">Программирование (ROS 2) / Камера и OpenCV</span>
+        </div>
+        <div class="docs-topbar-right">
+          <a class="docs-top-btn" href="/docs/ru/">Оригинал v0.25</a>
+          <button class="docs-top-btn" id="theme-toggle" type="button">Светлая тема</button>
+        </div>
+      </header>
+
+      <main class="docs-content">
+        <h1>Камера и OpenCV</h1>
+        <p class="docs-lead">Подписка на камеру через rclpy и CvBridge, распознавание цвета, публикация отладочного потока и чтение HD с ПК.</p>
+        
+<h2>1. Топики камеры в CloverOS</h2>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Топик</th><th>Разрешение и FPS</th><th>QoS</th><th>Назначение</th></tr></thead>
+    <tbody>
+      <tr><td><code>/main_camera/image_raw</code></td><td><code>320×240</code> @ 30 FPS</td><td><code>qos_profile_sensor_data</code></td><td>Основной быстрый поток для OpenCV, ArUco и Optical Flow</td></tr>
+      <tr><td><code>/main_camera/image_raw_throttled</code></td><td><code>1280×960</code> @ 5 FPS</td><td><code>qos_profile_sensor_data</code></td><td>Высокое разрешение (HD) для просмотра и съёмки</td></tr>
+      <tr><td><code>/main_camera/camera_info</code></td><td>Под <code>320×240</code></td><td><code>qos_profile_sensor_data</code></td><td>Матрица калибровки <code>K</code> и коэффициенты дисторсии <code>D</code></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="callout warn">
+  <strong>Обязательно используйте <code>qos_profile_sensor_data</code></strong>
+  В ROS 2 камера публикует кадры с политикой <code>BEST_EFFORT</code>. Если подписаться с обычным <code>depth=10</code> (<code>RELIABLE</code>), коллбэк просто не будет получать сообщения.
+</div>
+
+<h2>2. Подписка на камеру и распознавание цвета (HSV)</h2>
+<p>Пример современного ROS 2 узла, который ищет зелёный объект и публикует отладочный поток в топик <code>/color_debug</code> (его можно открыть в браузере через <code>web_video_server</code>):</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>#!/usr/bin/env python3
+import cv2
+import rclpy
+from cv_bridge import CvBridge
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image
+
+
+class ColorDetector(Node):
+    def __init__(self) -&gt; None:
+        super().__init__(&quot;color_detector&quot;)
+        self.bridge = CvBridge()
+        self.sub = self.create_subscription(
+            Image, &quot;/main_camera/image_raw&quot;, self.on_image, qos_profile_sensor_data
+        )
+        self.debug_pub = self.create_publisher(Image, &quot;/color_debug&quot;, qos_profile_sensor_data)
+
+    def on_image(self, msg: Image) -&gt; None:
+        frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding=&quot;bgr8&quot;)
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+
+        mask = cv2.inRange(hsv, (45, 80, 80), (85, 255, 255))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        if contours:
+            largest = max(contours, key=cv2.contourArea)
+            if cv2.contourArea(largest) &gt; 150:
+                x, y, w, h = cv2.boundingRect(largest)
+                cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
+                self.get_logger().info(
+                    f&quot;Зелёный объект: центр=({x + w // 2}, {y + h // 2}), площадь={int(cv2.contourArea(largest))}&quot;,
+                    throttle_duration_sec=0.5,
+                )
+
+        # Просмотр: http://192.168.11.1/stream/stream?topic=/color_debug&amp;type=mjpeg&amp;qos_profile=sensor_data
+        debug_msg = self.bridge.cv2_to_imgmsg(frame, encoding=&quot;bgr8&quot;)
+        debug_msg.header = msg.header
+        self.debug_pub.publish(debug_msg)
+
+
+def main() -&gt; None:
+    rclpy.init()
+    node = ColorDetector()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre></div>
+
+<h2>3. Чтение HD-потока с дрона на ПК (для YOLO и нейросетей)</h2>
+<p>Сетевой трафик DDS изолирован на локальном интерфейсе <code>lo</code>, чтобы сырые кадры не перегружали Wi-Fi. Чтобы обрабатывать HD-картинку <code>1280×960</code> на ноутбуке или ПК (например, в YOLO), забирайте сжатый MJPEG-поток через встроенный <code>web_video_server</code> — на ПК даже не нужен ROS 2:</p>
+<div class="code-block"><div class="code-head"><span>python</span><button class="code-copy" type="button">Копировать</button></div><pre><code>import cv2
+
+DRONE_IP = &quot;192.168.11.1&quot;  # или IP дрона в сети роутера
+URL = f&quot;http://{DRONE_IP}/stream/stream?topic=/main_camera/image_raw_throttled&amp;type=mjpeg&amp;qos_profile=sensor_data&quot;
+
+cap = cv2.VideoCapture(URL)
+while True:
+    ok, frame = cap.read()
+    if not ok:
+        continue
+    cv2.imshow(&quot;Clover HD (1280x960)&quot;, frame)
+    if cv2.waitKey(1) == 27:  # ESC
+        break
+cap.release()
+cv2.destroyAllWindows()</code></pre></div>
+
+        <nav class="docs-pager" aria-label="Навигация по страницам">
+          <a class="pager-link prev" href="simple_offboard.html"><small>← Назад</small><strong>Автономный полёт (simple_offboard)</strong></a>
+          <a class="pager-link next" href="aruco_code.html"><small>Далее →</small><strong>ArUco из кода и параметры</strong></a>
+        </nav>
+      </main>
+    </div>
+  </div>
+</body>
+</html>
