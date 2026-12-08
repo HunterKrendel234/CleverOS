@@ -120,7 +120,7 @@ private:
   void receive_vpe(const std_msgs::msg::Header & header, const geometry_msgs::msg::Pose & pose)
   {
     const auto age = (now() - rclcpp::Time(header.stamp, get_clock()->get_clock_type())).seconds();
-    if (age < 0.0 || age > 0.3) {
+    if (age < -0.05 || age > 0.3) {
       return;
     }
     const auto & position = pose.position;
@@ -276,13 +276,20 @@ private:
       shift_message.vector.y = shift.y;
       shift_pub_->publish(shift_message);
 
-      const double center_x = static_cast<double>(message->width) / 2.0;
-      const double center_y = static_cast<double>(message->height) / 2.0;
-      std::vector<cv::Point2d> distorted{{shift.x + center_x, shift.y + center_y}};
-      std::vector<cv::Point2d> undistorted(1);
+      const bool has_roi = roi_.width > 0 && roi_.height > 0;
+      const double ref_x = has_roi ?
+        static_cast<double>(roi_.x) + 0.5 * static_cast<double>(roi_.width) :
+        static_cast<double>(message->width) / 2.0;
+      const double ref_y = has_roi ?
+        static_cast<double>(roi_.y) + 0.5 * static_cast<double>(roi_.height) :
+        static_cast<double>(message->height) / 2.0;
+      std::vector<cv::Point2d> distorted{{ref_x, ref_y}, {shift.x + ref_x, shift.y + ref_y}};
+      std::vector<cv::Point2d> undistorted(2);
       cv::undistortPoints(distorted, undistorted, matrix, distortion, cv::noArray(), matrix);
-      const double flow_x = std::atan2(undistorted[0].x - center_x, matrix.at<double>(0, 0));
-      const double flow_y = std::atan2(undistorted[0].y - center_y, matrix.at<double>(1, 1));
+      const double flow_x = std::atan2(
+        undistorted[1].x - undistorted[0].x, matrix.at<double>(0, 0));
+      const double flow_y = std::atan2(
+        undistorted[1].y - undistorted[0].y, matrix.at<double>(1, 1));
 
       geometry_msgs::msg::Vector3Stamped flow_camera;
       flow_camera.header = message->header;

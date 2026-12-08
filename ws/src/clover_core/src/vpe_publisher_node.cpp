@@ -14,6 +14,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <std_srvs/srv/trigger.hpp>
+#include <tf2/LinearMath/Matrix3x3.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
 #include <tf2/LinearMath/Transform.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
@@ -200,10 +201,21 @@ private:
       const auto raw_position = vpe_transform.getOrigin();
       const auto age = (now() - stamp).seconds();
       auto raw_rotation = vpe_transform.getRotation();
-      if (age < 0.0 || age > 0.3 || stamp <= last_seen_stamp_ ||
-        !std::isfinite(raw_position.length2()) || std::abs(raw_position.z()) > 15.0 ||
-        !normalize_rotation(raw_rotation))
-      {
+      const char * rejection = nullptr;
+      if (age < -0.05 || age > 0.3) {
+        rejection = "timestamp outside acceptance window";
+      } else if (stamp <= last_seen_stamp_) {
+        rejection = "timestamp is duplicate or out of order";
+      } else if (!std::isfinite(raw_position.length2())) {
+        rejection = "position is non-finite";
+      } else if (std::abs(raw_position.z()) > 15.0) {
+        rejection = "position Z exceeds 15 m";
+      } else if (!normalize_rotation(raw_rotation)) {
+        rejection = "rotation is invalid";
+      }
+      if (rejection) {
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000, "Skipping VPE pose: %s (age %.3f s)", rejection, age);
         return;
       }
       if ((stamp - last_seen_stamp_).seconds() > 0.3) {
@@ -214,28 +226,36 @@ private:
       const bool jumped = have_vpe_ && max_jump_m_ > 0.0 &&
         raw_position.distance2(last_raw_position_) > max_jump_m_ * max_jump_m_;
       const bool reset = !offset_frame_id_.empty() &&
-        (reset_offset_ || !offset_initialized_ || jumped || expired);
+        (reset_offset_ || !offset_initialized_ || expired);
       if (reset || jumped) {
         const auto local = reset ? fresh_local_pose(stamp) : std::nullopt;
         if (reset && !local && !offset_initialized_) {
           candidate_count_ = 0;
           return;
         }
-        // Keep the established map transform when PX4 stops reporting local XY.
-        tf2::Quaternion heading = offset_.getRotation();
+        tf2::Quaternion heading = raw_rotation;
         if (local) {
-          heading.setRPY(
-            0.0, 0.0, tf2::getYaw(local->getRotation()) - tf2::getYaw(raw_rotation));
+          constexpr double kPi = 3.14159265358979323846;
+          const tf2::Quaternion delta = local->getRotation() * raw_rotation.inverse();
+          const bool ceiling_flipped = tf2::Matrix3x3(delta).getColumn(2).z() < 0.0;
+          tf2::Quaternion flip;
+          flip.setRPY(kPi, 0.0, 0.0);
+          const tf2::Quaternion unflipped = ceiling_flipped ? (delta * flip.inverse()) : delta;
+          heading.setRPY(0.0, 0.0, tf2::getYaw(unflipped));
+          if (ceiling_flipped) {
+            heading = heading * flip;
+          }
+          heading.normalize();
         }
         if (candidate_has_local_pose_ != local.has_value()) {
           candidate_count_ = 0;
           candidate_has_local_pose_ = local.has_value();
         }
-        // Confirm pairwise position and relative heading on three distinct capture times.
-        // Comparing map headings allows the vehicle itself to turn during reacquisition.
+        // Compare map headings with a local pose, or allow normal vehicle rotation without one.
+        const double max_candidate_angle = local ? 0.087266463 : 0.261799388;
         for (size_t i = 0; i < candidate_count_; ++i) {
           if (raw_position.distance2(candidate_positions_[i]) > 0.25 ||
-            heading.angleShortestPath(candidate_headings_[i]) > 0.087266463)
+            heading.angleShortestPath(candidate_headings_[i]) > max_candidate_angle)
           {
             candidate_count_ = 0;
             break;
@@ -258,6 +278,11 @@ private:
           offset_initialized_ = true;
           reset_offset_ = false;
           RCLCPP_INFO(get_logger(), "VPE offset reset");
+        } else if (reset_offset_) {
+          reset_offset_ = false;
+          RCLCPP_WARN_THROTTLE(
+            get_logger(), *get_clock(), 5000,
+            "Fresh local pose unavailable for VPE offset reset; keeping existing offset");
         }
       }
       candidate_count_ = 0;

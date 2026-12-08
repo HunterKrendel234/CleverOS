@@ -114,7 +114,7 @@ camera_splitter:
   throttled_image_topic: /main_camera/image_raw_throttled
   output_width: 320
   output_height: 240
-  output_fps: 30.0
+  output_fps: 35.0  # Avoid periodic frame drops at 33333 us; the sensor still caps output at 30 Hz.
   throttled_fps: 5.0
   jpeg_quality: 85
 

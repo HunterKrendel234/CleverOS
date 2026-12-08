@@ -97,11 +97,12 @@ void set_marker_corners(Marker & marker, const std::vector<cv::Point2f> & corner
   marker.c4.y = corners[3].y;
 }
 
-bool is_flipped(const tf2::Quaternion & quaternion)
+bool should_flip_vertical(
+  const tf2::Quaternion & marker_rotation, const tf2::Quaternion & vertical_rotation,
+  bool flip_vertical, bool auto_flip)
 {
-  double yaw, pitch, roll;
-  tf2::Matrix3x3(quaternion).getEulerYPR(yaw, pitch, roll);
-  return std::abs(pitch) > CV_PI / 2.0 || std::abs(roll) > CV_PI / 2.0;
+  return flip_vertical || (auto_flip && tf2::Matrix3x3(marker_rotation).getColumn(2).dot(
+    tf2::Matrix3x3(vertical_rotation).getColumn(2)) < 0.0);
 }
 
 geometry_msgs::msg::Quaternion align_to_vertical(
@@ -111,7 +112,7 @@ geometry_msgs::msg::Quaternion align_to_vertical(
   tf2::Quaternion marker_rotation, vertical_rotation;
   tf2::fromMsg(orientation, marker_rotation);
   tf2::fromMsg(vertical, vertical_rotation);
-  if (flip_vertical || (auto_flip && !is_flipped(marker_rotation))) {
+  if (should_flip_vertical(marker_rotation, vertical_rotation, flip_vertical, auto_flip)) {
     tf2::Quaternion flip;
     flip.setRPY(CV_PI, 0.0, 0.0);
     vertical_rotation *= flip;
@@ -796,7 +797,8 @@ private:
     tf2::fromMsg(vertical, reference);
     const auto normal = tf2::Matrix3x3(candidate).getColumn(2);
     const auto up = tf2::Matrix3x3(reference).getColumn(2);
-    return (flip_vertical_ || (auto_flip_ && !is_flipped(candidate))) ? -normal.dot(up) : normal.dot(up);
+    const bool should_flip = should_flip_vertical(candidate, reference, flip_vertical_, auto_flip_);
+    return should_flip ? -normal.dot(up) : normal.dot(up);
   }
 
   static constexpr double min_normal_alignment = 0.8191520442889918;  // cos(35 degrees)
@@ -901,9 +903,20 @@ private:
     // A corrupted marker can spoil a minimal random sample. Try whole observed
     // squares and score each hypothesis against the board, bounding Pi CPU cost.
     for (int i = 0; i < std::min(object_points.rows, 32) && inliers.size() < object_points.total(); i += 4) {
+      const auto corners = object_points.rowRange(i, i + 4);
+      if (!std::all_of(
+          corners.begin<cv::Point3f>(), corners.end<cv::Point3f>(),
+          [](const cv::Point3f & corner) {return std::abs(corner.z) <= 1e-4f;}))
+      {
+        continue;
+      }
       std::vector<cv::Vec3d> rotations, translations;
-      cv::solvePnPGeneric(object_points.rowRange(i, i + 4), image_points.rowRange(i, i + 4),
-        camera_matrix_, distortion_, rotations, translations, false, cv::SOLVEPNP_IPPE);
+      try {
+        cv::solvePnPGeneric(corners, image_points.rowRange(i, i + 4),
+          camera_matrix_, distortion_, rotations, translations, false, cv::SOLVEPNP_IPPE);
+      } catch (const cv::Exception &) {
+        continue;
+      }
       for (size_t j = 0; j < rotations.size(); ++j) {
         consider(rotations[j], translations[j]);
       }
@@ -973,6 +986,10 @@ private:
       cv::subtract(object_points, center, object_points);
       const auto vertical = find_vertical(detected.header.frame_id, markers_stamp);
       if (!known_vertical_.empty() && !vertical) {
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000,
+          "Skipping ArUco map pose: known_vertical '%s' transform unavailable",
+          known_vertical_.c_str());
         return;
       }
       cv::Vec3d rotation, translation;
