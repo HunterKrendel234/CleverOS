@@ -4,6 +4,7 @@
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -38,7 +39,7 @@ public:
     local_frame_id_ = declare_parameter<std::string>("local_frame", "map");
     child_frame_id_ = declare_parameter<std::string>("child_frame", "base_link");
     offset_timeout_ = rclcpp::Duration::from_seconds(
-      declare_parameter<double>("offset_timeout", 5.0));
+      declare_parameter<double>("offset_timeout", 3.0));
     const auto force_init = declare_parameter<bool>(
       "force_init", declare_parameter<bool>("publish_zero", false));
     force_init_timeout_ = rclcpp::Duration::from_seconds(
@@ -50,10 +51,10 @@ public:
       throw std::invalid_argument("max_jump_m must be finite and nonnegative");
     }
 
-    const auto xy_variance = declare_parameter<double>("xy_variance", 0.15);
-    const auto z_variance = declare_parameter<double>("z_variance", 0.25);
-    const auto rpy_variance = declare_parameter<double>("rpy_variance", 0.1);
-    const auto yaw_variance = declare_parameter<double>("yaw_variance", 0.08);
+    const auto xy_variance = declare_parameter<double>("xy_variance", 0.005);
+    const auto z_variance = declare_parameter<double>("z_variance", 0.01);
+    const auto rpy_variance = declare_parameter<double>("rpy_variance", 0.01);
+    const auto yaw_variance = declare_parameter<double>("yaw_variance", 0.01);
     const std::array diagonal{xy_variance, xy_variance, z_variance,
       rpy_variance, rpy_variance, yaw_variance};
     if (!std::all_of(diagonal.begin(), diagonal.end(), [](double value) {
@@ -72,7 +73,7 @@ public:
     const auto output_cov_topic = declare_parameter<std::string>(
       "output_cov_topic", "/vpe_publisher/vpe_cov");
     const auto output_qos = rclcpp::QoS(1).reliable();
-    if (declare_parameter<bool>("publish_pose_cov", true)) {
+    if (declare_parameter<bool>("publish_pose_cov", false)) {
       covariance_publisher_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
         output_cov_topic, output_qos);
     } else {
@@ -103,6 +104,7 @@ public:
         std_srvs::srv::Trigger::Response::SharedPtr response) {
         std::lock_guard<std::mutex> lock(mutex_);
         reset_offset_ = true;
+        candidate_count_ = 0;
         response->success = true;
         response->message = "VPE offset will be recalculated on the next pose";
       });
@@ -144,6 +146,29 @@ private:
     }
   }
 
+  std::optional<tf2::Transform> fresh_local_pose(const rclcpp::Time & stamp)
+  {
+    try {
+      const auto local = tf_buffer_.canTransform(local_frame_id_, child_frame_id_, stamp, 20ms) ?
+        tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, stamp) :
+        tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, tf2::TimePointZero);
+      const rclcpp::Time local_stamp(local.header.stamp, stamp.get_clock_type());
+      tf2::Transform transform;
+      tf2::fromMsg(local.transform, transform);
+      auto rotation = transform.getRotation();
+      if (std::abs((stamp - local_stamp).seconds()) <= 0.1 &&
+        (now() - local_stamp).seconds() <= 0.3 && normalize_rotation(rotation) &&
+        std::isfinite(transform.getOrigin().length2()))
+      {
+        transform.setRotation(rotation);
+        return transform;
+      }
+    } catch (const tf2::TransformException & error) {
+      RCLCPP_DEBUG(get_logger(), "Local pose unavailable for VPE offset: %s", error.what());
+    }
+    return std::nullopt;
+  }
+
   void publish_pose(
     const std_msgs::msg::Header & header, const geometry_msgs::msg::Pose & input_pose)
   {
@@ -167,46 +192,63 @@ private:
           vpe_transform = (base_to_camera * vpe_transform).inverse();
         }
       } else {
-        const rclcpp::Time latest(0, 0, get_clock()->get_clock_type());
-        const auto transform = tf_buffer_.lookupTransform(
-          frame_id_, child_frame_id_,
-          tf_buffer_.canTransform(frame_id_, child_frame_id_, stamp) ? stamp : latest);
+        const auto transform = tf_buffer_.lookupTransform(frame_id_, child_frame_id_, stamp, 20ms);
         tf2::fromMsg(transform.transform, vpe_transform);
       }
 
       std::lock_guard<std::mutex> lock(mutex_);
       const auto raw_position = vpe_transform.getOrigin();
-      if (!std::isfinite(raw_position.length2()) || (have_vpe_ && stamp == last_vpe_stamp_)) {
-        return;
-      }
-      const bool expired = stamp - last_vpe_stamp_ > offset_timeout_;
-      if (have_vpe_ && !expired && max_jump_m_ > 0.0 &&
-        raw_position.distance2(last_raw_position_) > max_jump_m_ * max_jump_m_)
+      const auto age = (now() - stamp).seconds();
+      auto raw_rotation = vpe_transform.getRotation();
+      if (age < 0.0 || age > 0.3 || stamp <= last_seen_stamp_ ||
+        !std::isfinite(raw_position.length2()) || std::abs(raw_position.z()) > 15.0 ||
+        !normalize_rotation(raw_rotation))
       {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Dropping a vision position jump");
         return;
       }
-      if (!offset_frame_id_.empty()) {
-        if (reset_offset_ || !offset_initialized_ || expired)
-        {
-          const auto local = frame_id_.empty() ?
-            tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, stamp, 20ms) :
-            tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, tf2::TimePointZero);
-          tf2::Transform local_transform;
-          tf2::fromMsg(local.transform, local_transform);
-          tf2::Quaternion yaw_only;
-          if (!frame_id_.empty()) {
-            const auto relative_rotation =
-              local_transform.getRotation() * vpe_transform.getRotation().inverse();
-            yaw_only.setRPY(0.0, 0.0, tf2::getYaw(relative_rotation));
-            // Anchor the leveled map to the current vehicle position.
-            offset_ = tf2::Transform(yaw_only, local_transform.getOrigin() -
-                tf2::quatRotate(yaw_only, vpe_transform.getOrigin()));
-          } else {
-            yaw_only.setRPY(0.0, 0.0, tf2::getYaw(local_transform.getRotation()));
-            local_transform.setRotation(yaw_only);
-            offset_ = local_transform * vpe_transform.inverse();
+      if ((stamp - last_seen_stamp_).seconds() > 0.3) {
+        candidate_count_ = 0;
+      }
+      last_seen_stamp_ = stamp;
+      const bool expired = have_vpe_ && stamp - last_vpe_stamp_ > offset_timeout_;
+      const bool jumped = have_vpe_ && max_jump_m_ > 0.0 &&
+        raw_position.distance2(last_raw_position_) > max_jump_m_ * max_jump_m_;
+      const bool reset = !offset_frame_id_.empty() &&
+        (reset_offset_ || !offset_initialized_ || jumped || expired);
+      if (reset || jumped) {
+        const auto local = reset ? fresh_local_pose(stamp) : std::nullopt;
+        if (reset && !local && !offset_initialized_) {
+          candidate_count_ = 0;
+          return;
+        }
+        // Keep the established map transform when PX4 stops reporting local XY.
+        tf2::Quaternion heading = offset_.getRotation();
+        if (local) {
+          heading.setRPY(
+            0.0, 0.0, tf2::getYaw(local->getRotation()) - tf2::getYaw(raw_rotation));
+        }
+        if (candidate_has_local_pose_ != local.has_value()) {
+          candidate_count_ = 0;
+          candidate_has_local_pose_ = local.has_value();
+        }
+        // Confirm pairwise position and relative heading on three distinct capture times.
+        // Comparing map headings allows the vehicle itself to turn during reacquisition.
+        for (size_t i = 0; i < candidate_count_; ++i) {
+          if (raw_position.distance2(candidate_positions_[i]) > 0.25 ||
+            heading.angleShortestPath(candidate_headings_[i]) > 0.087266463)
+          {
+            candidate_count_ = 0;
+            break;
           }
+        }
+        if (candidate_count_ < candidate_positions_.size()) {
+          candidate_positions_[candidate_count_] = raw_position;
+          candidate_headings_[candidate_count_++] = heading;
+          return;
+        }
+        if (local) {
+          offset_ = tf2::Transform(
+            heading, local->getOrigin() - tf2::quatRotate(heading, raw_position));
           geometry_msgs::msg::TransformStamped offset_tf;
           offset_tf.header.frame_id = local_frame_id_;
           offset_tf.header.stamp = header.stamp;
@@ -217,6 +259,9 @@ private:
           reset_offset_ = false;
           RCLCPP_INFO(get_logger(), "VPE offset reset");
         }
+      }
+      candidate_count_ = 0;
+      if (!offset_frame_id_.empty()) {
         vpe_transform = offset_ * vpe_transform;
       }
       auto orientation = vpe_transform.getRotation();
@@ -275,6 +320,11 @@ private:
   bool have_vpe_{false};
   double max_jump_m_{1.5};
   std::array<double, 36> covariance_{};
+  size_t candidate_count_{0};
+  bool candidate_has_local_pose_{false};
+  std::array<tf2::Vector3, 2> candidate_positions_;
+  std::array<tf2::Quaternion, 2> candidate_headings_;
+  rclcpp::Time last_seen_stamp_{0, 0, RCL_ROS_TIME};
   tf2::Vector3 last_raw_position_{0.0, 0.0, 0.0};
   rclcpp::Time last_vpe_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time force_init_started_{0, 0, RCL_ROS_TIME};

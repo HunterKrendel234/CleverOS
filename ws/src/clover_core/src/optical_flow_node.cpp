@@ -87,12 +87,12 @@ public:
       vpe_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
         "/mavros/vision_pose/pose", qos,
         [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {
-          receive_vpe(message->pose);
+          receive_vpe(message->header, message->pose);
         });
       vpe_cov_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
         "/mavros/vision_pose/pose_cov", qos,
         [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr message) {
-          receive_vpe(message->pose.pose);
+          receive_vpe(message->header, message->pose.pose);
         });
     }
     tf_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
@@ -117,8 +117,12 @@ public:
   }
 
 private:
-  void receive_vpe(const geometry_msgs::msg::Pose & pose)
+  void receive_vpe(const std_msgs::msg::Header & header, const geometry_msgs::msg::Pose & pose)
   {
+    const auto age = (now() - rclcpp::Time(header.stamp, get_clock()->get_clock_type())).seconds();
+    if (age < 0.0 || age > 0.3) {
+      return;
+    }
     const auto & position = pose.position;
     const auto & orientation = pose.orientation;
     // Force-init messages contain a zero position and identity orientation.
@@ -128,6 +132,7 @@ private:
     {
       return;
     }
+    previous_.release();
     last_vpe_received_ = SteadyClock::now();
   }
 
@@ -323,12 +328,14 @@ private:
           tf2::Quaternion previous_rotation, current_rotation;
           tf2::fromMsg(previous_transform.transform.rotation, previous_rotation);
           tf2::fromMsg(current_transform.transform.rotation, current_rotation);
-          const auto delta = ((current_rotation - previous_rotation) * previous_rotation.inverse()) * 2.0;
+          const auto delta = current_rotation * previous_rotation.inverse();
+          // Equivalent quaternion signs must produce the same integrated rotation.
+          const double scale = delta.w() < 0.0 ? 2.0 : -2.0;
           geometry_msgs::msg::Vector3Stamped gyro;
           gyro.header = message->header;
-          gyro.vector.x = -delta.x();
-          gyro.vector.y = -delta.y();
-          gyro.vector.z = -delta.z();
+          gyro.vector.x = scale * delta.x();
+          gyro.vector.y = scale * delta.y();
+          gyro.vector.z = scale * delta.z();
           geometry_msgs::msg::Vector3Stamped gyro_fcu;
           tf2::doTransform(gyro, gyro_fcu, camera_to_fcu);
           flow_.integrated_xgyro = static_cast<float>(gyro_fcu.vector.x);

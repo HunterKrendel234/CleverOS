@@ -197,7 +197,9 @@ def _launch_camera(context, *args, **kwargs):
                 aruco_map["known_vertical"] = str(aruco_common["known_vertical"])
             if ceiling_flip:
                 aruco_map["flip_vertical"] = True
-            known_vertical_vpe = aruco_map.pop("known_vertical_vpe", "")
+            known_vertical_vpe = aruco_map.pop(
+                "known_vertical_vpe", aruco_map.get("known_vertical", "map")
+            )
             if vpe_enabled:
                 aruco_map["frame_id"] = "aruco_map_detected"
                 aruco_map["known_vertical"] = str(known_vertical_vpe or "")

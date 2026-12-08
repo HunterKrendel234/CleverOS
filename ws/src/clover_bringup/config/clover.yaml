@@ -29,6 +29,8 @@ aruco:
 # ==============================================================================
 
 aruco_map:
+  ransac_reproj_px: 4.0
+  max_reprojection_error_px: 6.0
   map_file: map.txt
   dictionary: 2
   frame_id: aruco_map
@@ -43,6 +45,7 @@ aruco_detect:
   dictionary: 2
   max_fps: 0.0
   debug_fps: 10.0
+  adaptive_thresh_constant: 11.0
   estimate_poses: true
   send_tf: true
   use_map_markers: true
@@ -57,7 +60,7 @@ optical_flow:
   enabled: true
   roi: 128
   roi_rad: 0.8
-  calc_flow_gyro: true
+  calc_flow_gyro: false
   disable_on_vpe: false
   local_frame: map
   fcu_frame: base_link
@@ -65,7 +68,8 @@ optical_flow:
 vpe_publisher:
   frame_id: aruco_map
   offset_frame_id: aruco_map
-  offset_timeout: 5.0
+  offset_timeout: 3.0
+  publish_pose_cov: false
   local_frame: map
   child_frame: base_link
   force_init: true
@@ -76,9 +80,19 @@ camera_ros:
   role: video
   width: 960
   height: 720
-  format: BGR888
+  format: RGB888  # libcamera RGB888 is ROS bgr8 on this platform.
   frame_id: main_camera_optical
   camera_info_file: fisheye_cam_960x720.yaml
+  AeExposureMode: 1  # ExposureShort, automatic gain and shutter
+  Sharpness: 1.5
+  NoiseReductionMode: 1  # Fast
+  # Optional fixed exposure for a bright hall:
+  # AeEnable: false
+  # ExposureTimeMode: 1  # Manual on current Jazzy libcamera
+  # AnalogueGainMode: 1
+  # ExposureTime: 2500
+  # AnalogueGain: 4.0
+  use_node_time: false  # Preserve sensor capture time in the ROS clock domain.
   FrameDurationLimits: [33333, 33333]
 
 # Крепление камеры по умолчанию в Clover: direction_z=down, direction_y=backward.

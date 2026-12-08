@@ -182,10 +182,9 @@ private:
         // The callback owns the image for the lifetime of this view.
         const auto cv_image = cv_bridge::toCvShare(*message, {}, message->encoding);
         cv::Mat resized;
-        // INTER_AREA has a SIMD fast path for exact 2x downscales.
-        const bool half_size = message->width == 2U * static_cast<std::uint32_t>(output_width_) &&
-          message->height == 2U * static_cast<std::uint32_t>(output_height_);
-        const auto interpolation = half_size ? cv::INTER_AREA : cv::INTER_LINEAR;
+        const bool downscale = output_width_ < cv_image->image.cols &&
+          output_height_ < cv_image->image.rows;
+        const auto interpolation = downscale ? cv::INTER_AREA : cv::INTER_LINEAR;
         cv::resize(
           cv_image->image, resized, cv::Size(output_width_, output_height_), 0.0, 0.0,
           interpolation);
