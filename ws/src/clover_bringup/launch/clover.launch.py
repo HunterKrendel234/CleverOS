@@ -197,8 +197,10 @@ def _launch_camera(context, *args, **kwargs):
                 aruco_map["known_vertical"] = str(aruco_common["known_vertical"])
             if ceiling_flip:
                 aruco_map["flip_vertical"] = True
+            known_vertical_vpe = aruco_map.pop("known_vertical_vpe", "")
             if vpe_enabled:
                 aruco_map["frame_id"] = "aruco_map_detected"
+                aruco_map["known_vertical"] = str(known_vertical_vpe or "")
             else:
                 aruco_map.setdefault("frame_id", "aruco_map")
             components.append(
@@ -279,6 +281,7 @@ def _launch_camera(context, *args, **kwargs):
         vpe = dict(config.get("vpe_publisher", {}) or {})
         vpe_remappings = [
             ("/vpe_publisher/vpe", "/mavros/vision_pose/pose"),
+            ("/vpe_publisher/vpe_cov", "/mavros/vision_pose/pose_cov"),
             ("/vpe_publisher/pose_cov", "/aruco_map/pose"),
         ]
         vpe["frame_id"] = "aruco_map_detected"

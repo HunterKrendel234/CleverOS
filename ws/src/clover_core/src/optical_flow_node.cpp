@@ -10,6 +10,7 @@
 
 #include <cv_bridge/cv_bridge.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
@@ -86,16 +87,12 @@ public:
       vpe_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
         "/mavros/vision_pose/pose", qos,
         [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {
-          const auto & position = message->pose.position;
-          const auto & orientation = message->pose.orientation;
-          // Force-init messages contain a zero position and identity orientation.
-          if (position.x == 0.0 && position.y == 0.0 && position.z == 0.0 &&
-            orientation.x == 0.0 && orientation.y == 0.0 && orientation.z == 0.0 &&
-            orientation.w == 1.0)
-          {
-            return;
-          }
-          last_vpe_received_ = SteadyClock::now();
+          receive_vpe(message->pose);
+        });
+      vpe_cov_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        "/mavros/vision_pose/pose_cov", qos,
+        [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr message) {
+          receive_vpe(message->pose.pose);
         });
     }
     tf_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
@@ -120,6 +117,20 @@ public:
   }
 
 private:
+  void receive_vpe(const geometry_msgs::msg::Pose & pose)
+  {
+    const auto & position = pose.position;
+    const auto & orientation = pose.orientation;
+    // Force-init messages contain a zero position and identity orientation.
+    if (position.x == 0.0 && position.y == 0.0 && position.z == 0.0 &&
+      orientation.x == 0.0 && orientation.y == 0.0 && orientation.z == 0.0 &&
+      orientation.w == 1.0)
+    {
+      return;
+    }
+    last_vpe_received_ = SteadyClock::now();
+  }
+
   static cv::Mat camera_matrix(const sensor_msgs::msg::CameraInfo & info)
   {
     cv::Mat matrix(3, 3, CV_64F);
@@ -366,6 +377,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr vpe_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr vpe_cov_sub_;
   rclcpp::Publisher<mavros_msgs::msg::OpticalFlowRad>::SharedPtr flow_pub_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr velocity_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr shift_pub_;

@@ -41,7 +41,7 @@ aruco_map:
 aruco_detect:
   enabled: true
   dictionary: 2
-  max_fps: 20.0
+  max_fps: 0.0
   debug_fps: 10.0
   estimate_poses: true
   send_tf: true

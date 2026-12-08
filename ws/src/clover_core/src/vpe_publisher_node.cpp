@@ -1,6 +1,10 @@
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -41,11 +45,39 @@ public:
       declare_parameter<double>("force_init_timeout", 5.0));
     force_init_duration_ = rclcpp::Duration::from_seconds(
       declare_parameter<double>("force_init_duration", 5.0));
+    max_jump_m_ = declare_parameter<double>("max_jump_m", 1.5);
+    if (!std::isfinite(max_jump_m_) || max_jump_m_ < 0.0) {
+      throw std::invalid_argument("max_jump_m must be finite and nonnegative");
+    }
+
+    const auto xy_variance = declare_parameter<double>("xy_variance", 0.15);
+    const auto z_variance = declare_parameter<double>("z_variance", 0.25);
+    const auto rpy_variance = declare_parameter<double>("rpy_variance", 0.1);
+    const auto yaw_variance = declare_parameter<double>("yaw_variance", 0.08);
+    const std::array diagonal{xy_variance, xy_variance, z_variance,
+      rpy_variance, rpy_variance, yaw_variance};
+    if (!std::all_of(diagonal.begin(), diagonal.end(), [](double value) {
+        return std::isfinite(value) && value >= 0.0;
+      }))
+    {
+      throw std::invalid_argument("Pose variances must be finite and nonnegative");
+    }
+    for (size_t i = 0; i < diagonal.size(); ++i) {
+      covariance_[i * 7] = diagonal[i];
+    }
 
     const auto qos = rclcpp::SensorDataQoS();
     const auto output_topic = declare_parameter<std::string>(
       "output_topic", "/vpe_publisher/vpe");
-    publisher_ = create_publisher<geometry_msgs::msg::PoseStamped>(output_topic, rclcpp::QoS(1).reliable());
+    const auto output_cov_topic = declare_parameter<std::string>(
+      "output_cov_topic", "/vpe_publisher/vpe_cov");
+    const auto output_qos = rclcpp::QoS(1).reliable();
+    if (declare_parameter<bool>("publish_pose_cov", true)) {
+      covariance_publisher_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        output_cov_topic, output_qos);
+    } else {
+      publisher_ = create_publisher<geometry_msgs::msg::PoseStamped>(output_topic, output_qos);
+    }
     pose_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
       "/vpe_publisher/pose", qos,
       [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {
@@ -89,22 +121,51 @@ public:
   }
 
 private:
+  static bool normalize_rotation(tf2::Quaternion & rotation)
+  {
+    const auto length_squared = rotation.length2();
+    if (!std::isfinite(length_squared) || length_squared <= 0.0) {
+      return false;
+    }
+    rotation.normalize();
+    return true;
+  }
+
+  void publish_estimate(const geometry_msgs::msg::PoseStamped & pose)
+  {
+    if (covariance_publisher_) {
+      geometry_msgs::msg::PoseWithCovarianceStamped output;
+      output.header = pose.header;
+      output.pose.pose = pose.pose;
+      output.pose.covariance = covariance_;
+      covariance_publisher_->publish(output);
+    } else {
+      publisher_->publish(pose);
+    }
+  }
+
   void publish_pose(
     const std_msgs::msg::Header & header, const geometry_msgs::msg::Pose & input_pose)
   {
     const rclcpp::Time stamp(header.stamp, get_clock()->get_clock_type());
     try {
       tf2::Transform vpe_transform;
-      if (frame_id_.empty()) {
-        tf2::fromMsg(input_pose, vpe_transform);
-      } else if (!header.frame_id.empty() && header.frame_id != frame_id_) {
-        // Use the board pose from this image even if its dynamic TF has not arrived yet.
-        const auto camera_tf = tf_buffer_.lookupTransform(
-          child_frame_id_, header.frame_id, tf2::TimePointZero);
-        tf2::Transform base_to_camera, camera_to_map_detected;
-        tf2::fromMsg(camera_tf.transform, base_to_camera);
-        tf2::fromMsg(input_pose, camera_to_map_detected);
-        vpe_transform = (base_to_camera * camera_to_map_detected).inverse();
+      if (frame_id_.empty() || (!header.frame_id.empty() && header.frame_id != frame_id_)) {
+        tf2::Quaternion rotation;
+        tf2::fromMsg(input_pose.orientation, rotation);
+        if (!normalize_rotation(rotation)) {
+          return;
+        }
+        vpe_transform = tf2::Transform(rotation, tf2::Vector3(
+            input_pose.position.x, input_pose.position.y, input_pose.position.z));
+        if (!frame_id_.empty()) {
+          // Use the board pose from this image even if its dynamic TF has not arrived yet.
+          const auto camera_tf = tf_buffer_.lookupTransform(
+            child_frame_id_, header.frame_id, tf2::TimePointZero);
+          tf2::Transform base_to_camera;
+          tf2::fromMsg(camera_tf.transform, base_to_camera);
+          vpe_transform = (base_to_camera * vpe_transform).inverse();
+        }
       } else {
         const rclcpp::Time latest(0, 0, get_clock()->get_clock_type());
         const auto transform = tf_buffer_.lookupTransform(
@@ -114,9 +175,19 @@ private:
       }
 
       std::lock_guard<std::mutex> lock(mutex_);
+      const auto raw_position = vpe_transform.getOrigin();
+      if (!std::isfinite(raw_position.length2()) || (have_vpe_ && stamp == last_vpe_stamp_)) {
+        return;
+      }
+      const bool expired = stamp - last_vpe_stamp_ > offset_timeout_;
+      if (have_vpe_ && !expired && max_jump_m_ > 0.0 &&
+        raw_position.distance2(last_raw_position_) > max_jump_m_ * max_jump_m_)
+      {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Dropping a vision position jump");
+        return;
+      }
       if (!offset_frame_id_.empty()) {
-        if (reset_offset_ || !offset_initialized_ ||
-          (stamp - last_vpe_stamp_) > offset_timeout_)
+        if (reset_offset_ || !offset_initialized_ || expired)
         {
           const auto local = frame_id_.empty() ?
             tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, stamp, 20ms) :
@@ -148,14 +219,19 @@ private:
         }
         vpe_transform = offset_ * vpe_transform;
       }
+      auto orientation = vpe_transform.getRotation();
+      if (!normalize_rotation(orientation) || !std::isfinite(vpe_transform.getOrigin().length2())) {
+        return;
+      }
       geometry_msgs::msg::PoseStamped output;
       output.header.frame_id = local_frame_id_;
       output.header.stamp = header.stamp;
       output.pose.position.x = vpe_transform.getOrigin().x();
       output.pose.position.y = vpe_transform.getOrigin().y();
       output.pose.position.z = vpe_transform.getOrigin().z();
-      output.pose.orientation = tf2::toMsg(vpe_transform.getRotation());
-      publisher_->publish(output);
+      output.pose.orientation = tf2::toMsg(orientation);
+      publish_estimate(output);
+      last_raw_position_ = raw_position;
       last_vpe_stamp_ = stamp;
       have_vpe_ = true;
     } catch (const tf2::TransformException & error) {
@@ -187,7 +263,7 @@ private:
     zero.header.frame_id = local_frame_id_;
     zero.header.stamp = current;
     zero.pose.orientation.w = 1.0;
-    publisher_->publish(zero);
+    publish_estimate(zero);
   }
 
   std::string frame_id_, offset_frame_id_, local_frame_id_, child_frame_id_;
@@ -197,6 +273,9 @@ private:
   bool reset_offset_{true};
   bool offset_initialized_{false};
   bool have_vpe_{false};
+  double max_jump_m_{1.5};
+  std::array<double, 36> covariance_{};
+  tf2::Vector3 last_raw_position_{0.0, 0.0, 0.0};
   rclcpp::Time last_vpe_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time force_init_started_{0, 0, RCL_ROS_TIME};
   rclcpp::Time local_pose_received_{0, 0, RCL_ROS_TIME};
@@ -208,6 +287,7 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> transform_listener_;
   std::shared_ptr<tf2_ros::StaticTransformBroadcaster> static_transform_broadcaster_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr covariance_publisher_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr pose_sub_, local_position_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_cov_sub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
