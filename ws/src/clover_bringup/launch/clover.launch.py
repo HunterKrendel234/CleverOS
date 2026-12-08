@@ -21,10 +21,13 @@ def _resolve_camera_info_url(camera_cfg: dict, bringup_share: Path) -> str:
     explicit_url = str(camera_cfg.get("camera_info_url") or "").strip()
     if explicit_url:
         return explicit_url
-    default_info_file = (
-        "fisheye_cam_1280x960.yaml"
-        if (camera_cfg.get("width"), camera_cfg.get("height")) == (1280, 960)
-        else "fisheye_cam_800x600.yaml"
+    default_info_file = {
+        (1280, 960): "fisheye_cam_1280x960.yaml",
+        (800, 600): "fisheye_cam_800x600.yaml",
+        (640, 480): "fisheye_cam_640x480.yaml",
+    }.get(
+        (camera_cfg.get("width"), camera_cfg.get("height")),
+        "fisheye_cam_960x720.yaml",
     )
     info_file = str(camera_cfg.get("camera_info_file") or default_info_file).strip()
     if not info_file:
@@ -144,8 +147,8 @@ def _launch_camera(context, *args, **kwargs):
         )
         bringup_share = Path(get_package_share_directory("clover_bringup"))
         camera_ros_params = dict(config.get("camera_ros", {}) or {})
-        camera_ros_params.setdefault("width", 640)
-        camera_ros_params.setdefault("height", 480)
+        camera_ros_params.setdefault("width", 960)
+        camera_ros_params.setdefault("height", 720)
         camera_info_url = _resolve_camera_info_url(camera_ros_params, bringup_share)
         camera_ros_params.pop("camera_info_file", None)
         if camera_info_url:

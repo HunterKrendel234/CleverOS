@@ -41,6 +41,8 @@ aruco_map:
 aruco_detect:
   enabled: true
   dictionary: 2
+  max_fps: 20.0
+  debug_fps: 10.0
   estimate_poses: true
   send_tf: true
   use_map_markers: true
@@ -63,6 +65,7 @@ optical_flow:
 vpe_publisher:
   frame_id: aruco_map
   offset_frame_id: aruco_map
+  offset_timeout: 5.0
   local_frame: map
   child_frame: base_link
   force_init: true
@@ -71,11 +74,11 @@ vpe_publisher:
 
 camera_ros:
   role: video
-  width: 800
-  height: 600
+  width: 960
+  height: 720
   format: BGR888
   frame_id: main_camera_optical
-  camera_info_file: fisheye_cam_800x600.yaml
+  camera_info_file: fisheye_cam_960x720.yaml
   FrameDurationLimits: [33333, 33333]
 
 # Крепление камеры по умолчанию в Clover: direction_z=down, direction_y=backward.
@@ -99,7 +102,7 @@ camera_splitter:
   output_height: 240
   output_fps: 30.0
   throttled_fps: 5.0
-  jpeg_quality: 88
+  jpeg_quality: 85
 
 rangefinder_tf:
   parent_frame: base_link

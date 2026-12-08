@@ -34,7 +34,7 @@ public:
     local_frame_id_ = declare_parameter<std::string>("local_frame", "map");
     child_frame_id_ = declare_parameter<std::string>("child_frame", "base_link");
     offset_timeout_ = rclcpp::Duration::from_seconds(
-      declare_parameter<double>("offset_timeout", 3.0));
+      declare_parameter<double>("offset_timeout", 5.0));
     const auto force_init = declare_parameter<bool>(
       "force_init", declare_parameter<bool>("publish_zero", false));
     force_init_timeout_ = rclcpp::Duration::from_seconds(
@@ -92,66 +92,71 @@ private:
   void publish_pose(
     const std_msgs::msg::Header & header, const geometry_msgs::msg::Pose & input_pose)
   {
-    geometry_msgs::msg::PoseStamped output;
-    output.header = header;
+    const rclcpp::Time stamp(header.stamp, get_clock()->get_clock_type());
     try {
-      if (!frame_id_.empty()) {
-        const rclcpp::Time stamp(header.stamp, get_clock()->get_clock_type());
+      tf2::Transform vpe_transform;
+      if (frame_id_.empty()) {
+        tf2::fromMsg(input_pose, vpe_transform);
+      } else if (!header.frame_id.empty() && header.frame_id != frame_id_) {
+        // Use the board pose from this image even if its dynamic TF has not arrived yet.
+        const auto camera_tf = tf_buffer_.lookupTransform(
+          child_frame_id_, header.frame_id, tf2::TimePointZero);
+        tf2::Transform base_to_camera, camera_to_map_detected;
+        tf2::fromMsg(camera_tf.transform, base_to_camera);
+        tf2::fromMsg(input_pose, camera_to_map_detected);
+        vpe_transform = (base_to_camera * camera_to_map_detected).inverse();
+      } else {
         const rclcpp::Time latest(0, 0, get_clock()->get_clock_type());
         const auto transform = tf_buffer_.lookupTransform(
           frame_id_, child_frame_id_,
           tf_buffer_.canTransform(frame_id_, child_frame_id_, stamp) ? stamp : latest);
-        output.pose.position.x = transform.transform.translation.x;
-        output.pose.position.y = transform.transform.translation.y;
-        output.pose.position.z = transform.transform.translation.z;
-        output.pose.orientation = transform.transform.rotation;
-      } else {
-        output.pose = input_pose;
+        tf2::fromMsg(transform.transform, vpe_transform);
       }
 
       std::lock_guard<std::mutex> lock(mutex_);
       if (!offset_frame_id_.empty()) {
-        const auto stamp = rclcpp::Time(header.stamp, get_clock()->get_clock_type());
         if (reset_offset_ || !offset_initialized_ ||
           (stamp - last_vpe_stamp_) > offset_timeout_)
         {
+          const auto local = frame_id_.empty() ?
+            tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, stamp, 20ms) :
+            tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, tf2::TimePointZero);
+          tf2::Transform local_transform;
+          tf2::fromMsg(local.transform, local_transform);
+          tf2::Quaternion yaw_only;
           if (!frame_id_.empty()) {
-            offset_ = tf_buffer_.lookupTransform(
-              local_frame_id_, frame_id_, tf2::TimePointZero);
-            tf2::Quaternion yaw_only;
-            yaw_only.setRPY(0.0, 0.0, tf2::getYaw(offset_.transform.rotation));
-            offset_.transform.rotation = tf2::toMsg(yaw_only);
+            const auto relative_rotation =
+              local_transform.getRotation() * vpe_transform.getRotation().inverse();
+            yaw_only.setRPY(0.0, 0.0, tf2::getYaw(relative_rotation));
+            // Anchor the leveled map to the current vehicle position.
+            offset_ = tf2::Transform(yaw_only, local_transform.getOrigin() -
+                tf2::quatRotate(yaw_only, vpe_transform.getOrigin()));
           } else {
-            auto local = tf_buffer_.lookupTransform(
-              local_frame_id_, child_frame_id_, stamp, 20ms);
-            tf2::Quaternion local_q;
-            tf2::fromMsg(local.transform.rotation, local_q);
-            tf2::Quaternion yaw_only;
-            yaw_only.setRPY(0.0, 0.0, tf2::getYaw(local_q));
-            local.transform.rotation = tf2::toMsg(yaw_only);
-            tf2::Transform vpe_transform, local_transform;
-            tf2::fromMsg(output.pose, vpe_transform);
-            tf2::fromMsg(local.transform, local_transform);
-            const auto offset_transform = vpe_transform.inverseTimes(local_transform);
-            offset_.header.frame_id = local_frame_id_;
-            offset_.transform = tf2::toMsg(offset_transform);
+            yaw_only.setRPY(0.0, 0.0, tf2::getYaw(local_transform.getRotation()));
+            local_transform.setRotation(yaw_only);
+            offset_ = local_transform * vpe_transform.inverse();
           }
-          offset_.header.frame_id = local_frame_id_;
-          offset_.header.stamp = header.stamp;
-          offset_.child_frame_id = offset_frame_id_;
-          static_transform_broadcaster_->sendTransform(offset_);
+          geometry_msgs::msg::TransformStamped offset_tf;
+          offset_tf.header.frame_id = local_frame_id_;
+          offset_tf.header.stamp = header.stamp;
+          offset_tf.child_frame_id = offset_frame_id_;
+          offset_tf.transform = tf2::toMsg(offset_);
+          static_transform_broadcaster_->sendTransform(offset_tf);
           offset_initialized_ = true;
           reset_offset_ = false;
           RCLCPP_INFO(get_logger(), "VPE offset reset");
         }
-        tf2::doTransform(output, output, offset_);
-      } else {
-        output.header.frame_id = local_frame_id_;
+        vpe_transform = offset_ * vpe_transform;
       }
+      geometry_msgs::msg::PoseStamped output;
       output.header.frame_id = local_frame_id_;
       output.header.stamp = header.stamp;
+      output.pose.position.x = vpe_transform.getOrigin().x();
+      output.pose.position.y = vpe_transform.getOrigin().y();
+      output.pose.position.z = vpe_transform.getOrigin().z();
+      output.pose.orientation = tf2::toMsg(vpe_transform.getRotation());
       publisher_->publish(output);
-      last_vpe_stamp_ = rclcpp::Time(header.stamp, get_clock()->get_clock_type());
+      last_vpe_stamp_ = stamp;
       have_vpe_ = true;
     } catch (const tf2::TransformException & error) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", error.what());
@@ -195,7 +200,7 @@ private:
   rclcpp::Time last_vpe_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time force_init_started_{0, 0, RCL_ROS_TIME};
   rclcpp::Time local_pose_received_{0, 0, RCL_ROS_TIME};
-  geometry_msgs::msg::TransformStamped offset_;
+  tf2::Transform offset_{tf2::Transform::getIdentity()};
   geometry_msgs::msg::PoseStamped local_pose_;
   std::mutex mutex_;
   tf2_ros::Buffer tf_buffer_;

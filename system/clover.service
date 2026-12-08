@@ -11,6 +11,8 @@ User=clover
 WorkingDirectory=/home/clover/clover_ws
 Environment=ROS_DOMAIN_ID=0
 Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+Environment=OPENCV_FOR_THREADS_NUM=1
+Environment=OMP_NUM_THREADS=1
 Environment=CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml
 ExecStart=/usr/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec ros2 launch clover_bringup clover.launch.py led_mode:=external'
 Restart=on-failure

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <cv_bridge/cv_bridge.hpp>
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -29,6 +30,7 @@ public:
   explicit CameraSplitterNode(const rclcpp::NodeOptions & options)
   : Node("camera_splitter_node", options)
   {
+    cv::setNumThreads(1);
     const auto input_image_topic = declare_parameter<std::string>(
       "input_image_topic", "/main_camera/image_raw_original");
     const auto input_camera_info_topic = declare_parameter<std::string>(
@@ -180,8 +182,10 @@ private:
         // The callback owns the image for the lifetime of this view.
         const auto cv_image = cv_bridge::toCvShare(*message, {}, message->encoding);
         cv::Mat resized;
-        const auto interpolation = output_width_ <= static_cast<int>(message->width) &&
-          output_height_ <= static_cast<int>(message->height) ? cv::INTER_AREA : cv::INTER_LINEAR;
+        // INTER_AREA has a SIMD fast path for exact 2x downscales.
+        const bool half_size = message->width == 2U * static_cast<std::uint32_t>(output_width_) &&
+          message->height == 2U * static_cast<std::uint32_t>(output_height_);
+        const auto interpolation = half_size ? cv::INTER_AREA : cv::INTER_LINEAR;
         cv::resize(
           cv_image->image, resized, cv::Size(output_width_, output_height_), 0.0, 0.0,
           interpolation);

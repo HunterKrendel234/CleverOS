@@ -15,6 +15,7 @@
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <opencv2/aruco.hpp>
 #include <opencv2/calib3d.hpp>
+#include <opencv2/core/utility.hpp>
 #include <opencv2/core/version.hpp>
 #include <opencv2/imgproc.hpp>
 #if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 7)
@@ -128,11 +129,24 @@ public:
   explicit ArucoDetectNode(const rclcpp::NodeOptions & options)
   : Node("aruco_detect", options), tf_buffer_(get_clock())
   {
+    cv::setNumThreads(1);
     enabled_ = declare_parameter<bool>("enabled", true);
     estimate_poses_ = declare_parameter<bool>("estimate_poses", true);
     send_tf_ = declare_parameter<bool>("send_tf", true);
     use_map_markers_ = declare_parameter<bool>("use_map_markers", false);
+    estimate_map_marker_poses_ = declare_parameter<bool>("estimate_map_marker_poses", false);
     waiting_for_map_ = use_map_markers_;
+    const double max_fps = declare_parameter<double>("max_fps", 20.0);
+    const double debug_fps = declare_parameter<double>("debug_fps", 10.0);
+    if (!std::isfinite(max_fps) || max_fps < 0.0 ||
+      !std::isfinite(debug_fps) || debug_fps <= 0.0)
+    {
+      throw std::invalid_argument("max_fps must be nonnegative and debug_fps must be positive");
+    }
+    if (max_fps > 0.0) {
+      detection_period_ = std::chrono::duration<double>(1.0 / max_fps);
+    }
+    debug_period_ = std::chrono::duration<double>(1.0 / debug_fps);
     length_ = declare_parameter<double>("length", 0.22);
     dictionary_id_ = declare_parameter<int>("dictionary", 2);
     frame_prefix_ = declare_parameter<std::string>("frame_id_prefix", "aruco_");
@@ -149,15 +163,27 @@ public:
     if (estimate_poses_ && (!std::isfinite(length_) || length_ <= 0.0)) {
       throw std::invalid_argument("length must be positive when pose estimation is enabled");
     }
+    cv::aruco::DetectorParameters parameters;
+    parameters.adaptiveThreshWinSizeMin = declare_parameter<int>("adaptive_thresh_win_size_min", 7);
+    parameters.adaptiveThreshWinSizeMax = declare_parameter<int>("adaptive_thresh_win_size_max", 21);
+    parameters.adaptiveThreshWinSizeStep =
+      declare_parameter<int>("adaptive_thresh_win_size_step", 14);
+    parameters.minMarkerPerimeterRate = declare_parameter<double>("min_marker_perimeter_rate", 0.06);
+    if (parameters.adaptiveThreshWinSizeMin < 3 ||
+      parameters.adaptiveThreshWinSizeMax < parameters.adaptiveThreshWinSizeMin ||
+      parameters.adaptiveThreshWinSizeStep < 1 ||
+      !std::isfinite(parameters.minMarkerPerimeterRate) || parameters.minMarkerPerimeterRate < 0.0)
+    {
+      throw std::invalid_argument("Invalid ArUco threshold window sizes or minimum perimeter rate");
+    }
 #if CLOVER_HAS_MODERN_ARUCO
     dictionary_ = cv::aruco::getPredefinedDictionary(
       static_cast<cv::aruco::PREDEFINED_DICTIONARY_NAME>(dictionary_id_));
-    detector_ = std::make_unique<cv::aruco::ArucoDetector>(
-      dictionary_, cv::aruco::DetectorParameters());
+    detector_ = std::make_unique<cv::aruco::ArucoDetector>(dictionary_, parameters);
 #else
     dictionary_ = cv::aruco::getPredefinedDictionary(
       static_cast<cv::aruco::PREDEFINED_DICTIONARY_NAME>(dictionary_id_));
-    detector_parameters_ = cv::aruco::DetectorParameters::create();
+    detector_parameters_ = cv::makePtr<cv::aruco::DetectorParameters>(parameters);
 #endif
 
     const auto qos = rclcpp::SensorDataQoS();
@@ -169,7 +195,14 @@ public:
       [this](MarkerArray::ConstSharedPtr message) { receive_map(*message); });
     info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       camera_info_topic_, qos,
-      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) { camera_info_ = message; });
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
+        // The splitter republishes CameraInfo with every frame.
+        if (!camera_info_ || camera_info_->k != message->k || camera_info_->d != message->d) {
+          camera_matrix_ = camera_matrix(*message);
+          distortion_ = distortion_coefficients(*message);
+        }
+        camera_info_ = std::move(message);
+      });
     image_sub_ = create_subscription<sensor_msgs::msg::Image>(
       image_topic_, qos,
       [this](sensor_msgs::msg::Image::ConstSharedPtr message) { detect(message); });
@@ -218,6 +251,9 @@ public:
   }
 
 private:
+  using SteadyClock = std::chrono::steady_clock;
+  using FrameTime = std::chrono::time_point<SteadyClock, std::chrono::duration<double>>;
+
   void receive_map(const MarkerArray & map)
   {
     map_ids_.clear();
@@ -253,20 +289,43 @@ private:
     if (!enabled_ || waiting_for_map_ || !message || !camera_info_) {
       return;
     }
+    const auto now = SteadyClock::now();
+    if (now < next_detection_) {
+      return;
+    }
+    // Keep a 20 Hz cadence on the 30 Hz source without catching up after a long gap.
+    next_detection_ = std::max(next_detection_, FrameTime(now) - detection_period_ / 2) +
+      detection_period_;
+    const bool debug_subscribed = debug_pub_->get_subscription_count() > 0 ||
+      debug_pub_->get_intra_process_subscription_count() > 0;
+    const bool publish_debug = debug_subscribed && now >= next_debug_;
+    const bool skip_map_poses = use_map_markers_ && !estimate_map_marker_poses_ && !debug_subscribed;
+    const auto needs_pose = [this, skip_map_poses](int id) {
+        return estimate_poses_ && (!skip_map_poses || !map_ids_.contains(id));
+      };
     try {
-      const auto grayscale = cv_bridge::toCvShare(message, sensor_msgs::image_encodings::MONO8);
+      const auto shared_image = cv_bridge::toCvShare(message);
+      cv::Mat grayscale = shared_image->image;
+      if (shared_image->encoding == sensor_msgs::image_encodings::BGR8) {
+        cv::cvtColor(grayscale, gray_, cv::COLOR_BGR2GRAY);
+        grayscale = gray_;
+      } else if (shared_image->encoding == sensor_msgs::image_encodings::RGB8) {
+        cv::cvtColor(grayscale, gray_, cv::COLOR_RGB2GRAY);
+        grayscale = gray_;
+      } else if (shared_image->encoding != sensor_msgs::image_encodings::MONO8) {
+        grayscale = cv_bridge::toCvShare(message, sensor_msgs::image_encodings::MONO8)->image;
+      }
       std::vector<int> ids;
       std::vector<std::vector<cv::Point2f>> corners;
 #if CLOVER_HAS_MODERN_ARUCO
-      detector_->detectMarkers(grayscale->image, corners, ids);
+      detector_->detectMarkers(grayscale, corners, ids);
 #else
-      cv::aruco::detectMarkers(grayscale->image, dictionary_, corners, ids, detector_parameters_);
+      cv::aruco::detectMarkers(grayscale, dictionary_, corners, ids, detector_parameters_);
 #endif
       MarkerArray output;
       output.header = message->header;
-      std::vector<cv::Vec3d> rotations, translations;
       geometry_msgs::msg::TransformStamped vertical;
-      if (estimate_poses_ && !ids.empty() && !known_vertical_.empty()) {
+      if (!known_vertical_.empty() && std::any_of(ids.begin(), ids.end(), needs_pose)) {
         const auto stamp = rclcpp::Time(message->header.stamp, get_clock()->get_clock_type());
         try {
           if (tf_buffer_.canTransform(message->header.frame_id, known_vertical_, stamp)) {
@@ -283,25 +342,8 @@ private:
             "Known vertical transform unavailable: %s", error.what());
         }
       }
-      cv::Mat matrix, distortion;
-      if (estimate_poses_ && !ids.empty()) {
-        matrix = camera_matrix(*camera_info_);
-        distortion = distortion_coefficients(*camera_info_);
-        rotations.resize(ids.size());
-        translations.resize(ids.size());
-        for (size_t index = 0; index < ids.size(); ++index) {
-          const auto override = length_overrides_.find(ids[index]);
-          const double marker_length = override == length_overrides_.end() ? length_ : override->second;
-          std::vector<cv::Vec3d> one_rotation, one_translation;
-          cv::aruco::estimatePoseSingleMarkers(
-            std::vector<std::vector<cv::Point2f>>{corners[index]},
-            static_cast<float>(marker_length), matrix, distortion, one_rotation, one_translation);
-          rotations[index] = one_rotation.front();
-          translations[index] = one_translation.front();
-        }
-      }
-
       std::vector<geometry_msgs::msg::TransformStamped> transforms;
+      std::vector<std::pair<cv::Vec3d, cv::Vec3d>> debug_poses;
       for (size_t index = 0; index < ids.size(); ++index) {
         Marker marker;
         marker.id = static_cast<uint32_t>(ids[index]);
@@ -309,11 +351,17 @@ private:
         marker.length = static_cast<float>(
           override == length_overrides_.end() ? length_ : override->second);
         set_marker_corners(marker, corners[index]);
-        if (estimate_poses_) {
-          marker.pose.position.x = translations[index][0];
-          marker.pose.position.y = translations[index][1];
-          marker.pose.position.z = translations[index][2];
-          marker.pose.orientation = quaternion_from_rvec(rotations[index]);
+        if (needs_pose(ids[index])) {
+          std::vector<cv::Vec3d> rotations, translations;
+          cv::aruco::estimatePoseSingleMarkers(
+            std::vector<std::vector<cv::Point2f>>{corners[index]}, marker.length,
+            camera_matrix_, distortion_, rotations, translations);
+          const auto & rotation = rotations.front();
+          const auto & translation = translations.front();
+          marker.pose.position.x = translation[0];
+          marker.pose.position.y = translation[1];
+          marker.pose.position.z = translation[2];
+          marker.pose.orientation = quaternion_from_rvec(rotation);
           if (!vertical.header.frame_id.empty()) {
             marker.pose.orientation = align_to_vertical(
               marker.pose.orientation, vertical.transform.rotation, flip_vertical_, auto_flip_);
@@ -322,11 +370,14 @@ private:
             geometry_msgs::msg::TransformStamped transform;
             transform.header = message->header;
             transform.child_frame_id = frame_prefix_ + std::to_string(ids[index]);
-            transform.transform.translation.x = translations[index][0];
-            transform.transform.translation.y = translations[index][1];
-            transform.transform.translation.z = translations[index][2];
+            transform.transform.translation.x = translation[0];
+            transform.transform.translation.y = translation[1];
+            transform.transform.translation.z = translation[2];
             transform.transform.rotation = marker.pose.orientation;
             transforms.push_back(std::move(transform));
+          }
+          if (publish_debug) {
+            debug_poses.emplace_back(rotation, translation);
           }
         }
         output.markers.push_back(std::move(marker));
@@ -335,18 +386,17 @@ private:
         transform_broadcaster_->sendTransform(transforms);
       }
       marker_pub_->publish(output);
-      if (debug_pub_->get_subscription_count() > 0 ||
-        debug_pub_->get_intra_process_subscription_count() > 0)
-      {
+      if (publish_debug) {
         const auto debug = cv_bridge::toCvCopy(message, sensor_msgs::image_encodings::BGR8);
         cv::aruco::drawDetectedMarkers(debug->image, corners, ids);
-        for (size_t index = 0; index < rotations.size(); ++index) {
-          cv::drawFrameAxes(debug->image, matrix, distortion, rotations[index], translations[index],
+        for (const auto & [rotation, translation] : debug_poses) {
+          cv::drawFrameAxes(debug->image, camera_matrix_, distortion_, rotation, translation,
             static_cast<float>(std::max(length_, 0.01) * 0.5));
         }
         auto debug_message = std::make_unique<sensor_msgs::msg::Image>();
         debug->toImageMsg(*debug_message);
         debug_pub_->publish(std::move(debug_message));
+        next_debug_ = SteadyClock::now() + debug_period_;
       }
     } catch (const cv_bridge::Exception & error) {
       RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Image conversion failed: %s", error.what());
@@ -358,6 +408,9 @@ private:
   bool enabled_{true}, estimate_poses_{true}, send_tf_{true}, use_map_markers_{false};
   bool flip_vertical_{false}, auto_flip_{false};
   bool waiting_for_map_{false};
+  bool estimate_map_marker_poses_{false};
+  std::chrono::duration<double> detection_period_{}, debug_period_{};
+  FrameTime next_detection_{}, next_debug_{};
   double length_{0.22};
   int dictionary_id_{2};
   std::string frame_prefix_, image_topic_, camera_info_topic_, camera_frame_, fcu_frame_;
@@ -376,6 +429,7 @@ private:
   cv::Ptr<cv::aruco::DetectorParameters> detector_parameters_;
 #endif
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
+  cv::Mat gray_, camera_matrix_, distortion_;
   tf2_ros::Buffer tf_buffer_;
   rclcpp::CallbackGroup::SharedPtr tf_callback_group_;
   std::shared_ptr<tf2_ros::TransformListener> transform_listener_;
@@ -404,6 +458,10 @@ public:
     auto_flip_ = declare_parameter<bool>("auto_flip", false);
     put_markers_count_to_covariance_ = declare_parameter<bool>(
       "put_markers_count_to_covariance", false);
+    max_reprojection_error_px_ = declare_parameter<double>("max_reprojection_error_px", 6.0);
+    if (!std::isfinite(max_reprojection_error_px_) || max_reprojection_error_px_ < 0.0) {
+      throw std::invalid_argument("max_reprojection_error_px must be finite and nonnegative");
+    }
     dictionary_id_ = declare_parameter<int>("dictionary", 2);
     camera_info_topic_ = declare_parameter<std::string>(
       "camera_info_topic", "/main_camera/camera_info");
@@ -432,7 +490,13 @@ public:
       [this](MarkerArray::ConstSharedPtr message) { process(*message); });
     info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       camera_info_topic_, qos,
-      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) { camera_info_ = message; });
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
+        if (!camera_info_ || camera_info_->k != message->k || camera_info_->d != message->d) {
+          camera_matrix_ = camera_matrix(*message);
+          distortion_ = distortion_coefficients(*message);
+        }
+        camera_info_ = std::move(message);
+      });
     transform_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
     static_transform_broadcaster_ =
       std::make_shared<tf2_ros::StaticTransformBroadcaster>(this);
@@ -663,24 +727,14 @@ private:
           {marker.c1.x, marker.c1.y}, {marker.c2.x, marker.c2.y},
           {marker.c3.x, marker.c3.y}, {marker.c4.x, marker.c4.y}});
       }
-      if (ids.empty()) {
+      cv::Mat object_points, image_points;
+      cv::aruco::getBoardObjectAndImagePoints(
+        board_, corners, ids, object_points, image_points);
+      if (object_points.empty()) {
         return;
       }
-      const auto matrix = camera_matrix(*camera_info_);
-      const auto distortion = distortion_coefficients(*camera_info_);
-      cv::Vec3d rotation, translation;
-      int valid = 0;
       double center_x = 0.0, center_y = 0.0, center_z = 0.0;
-      if (known_vertical_.empty()) {
-        valid = cv::aruco::estimatePoseBoard(
-          corners, ids, board_, matrix, distortion, rotation, translation, false);
-      } else {
-        cv::Mat object_points, image_points;
-        cv::aruco::getBoardObjectAndImagePoints(
-          board_, corners, ids, object_points, image_points);
-        if (object_points.empty()) {
-          return;
-        }
+      if (!known_vertical_.empty()) {
         for (int row = 0; row < object_points.rows; ++row) {
           center_x += object_points.at<cv::Vec3f>(row)[0];
           center_y += object_points.at<cv::Vec3f>(row)[1];
@@ -695,11 +749,25 @@ private:
           object_points.at<cv::Vec3f>(row)[1] -= static_cast<float>(center_y);
           object_points.at<cv::Vec3f>(row)[2] -= static_cast<float>(center_z);
         }
-        valid = cv::solvePnP(
-          object_points, image_points, matrix, distortion, rotation, translation, false) ? 1 : 0;
       }
-      if (valid <= 0) {
+      cv::Vec3d rotation, translation;
+      if (!cv::solvePnP(
+          object_points, image_points, camera_matrix_, distortion_, rotation, translation) ||
+        !std::isfinite(cv::norm(rotation)) || !std::isfinite(cv::norm(translation)) ||
+        translation[2] <= 0.05 || translation[2] > 15.0)
+      {
         return;
+      }
+      if (max_reprojection_error_px_ > 0.0) {
+        // Check the raw solve against the same points before aligning the map to vertical.
+        cv::Mat projected;
+        cv::projectPoints(
+          object_points, rotation, translation, camera_matrix_, distortion_, projected);
+        const double rms_error = cv::norm(image_points, projected, cv::NORM_L2) /
+          std::sqrt(static_cast<double>(object_points.total()));
+        if (!std::isfinite(rms_error) || rms_error > max_reprojection_error_px_) {
+          return;
+        }
       }
       geometry_msgs::msg::TransformStamped transform;
       transform.header = detected.header;
@@ -744,13 +812,7 @@ private:
       pose.pose.pose.position.z = transform.transform.translation.z;
       pose.pose.pose.orientation = transform.transform.rotation;
       if (put_markers_count_to_covariance_) {
-        size_t matching_markers = 0;
-        for (const int id : ids) {
-          if (std::find(ids_.begin(), ids_.end(), id) != ids_.end()) {
-            ++matching_markers;
-          }
-        }
-        pose.pose.covariance[0] = static_cast<double>(matching_markers);
+        pose.pose.covariance[0] = static_cast<double>(object_points.total() / 4);
       }
       pose_pub_->publish(pose);
 
@@ -763,6 +825,7 @@ private:
   std::string known_vertical_;
   std::string camera_info_topic_, markers_topic_;
   int dictionary_id_{2};
+  double max_reprojection_error_px_{6.0};
   bool flip_vertical_{false}, auto_flip_{false}, put_markers_count_to_covariance_{false};
   std::vector<int> ids_;
   std::vector<std::vector<cv::Point3f>> object_points_;
@@ -774,6 +837,7 @@ private:
 #endif
   cv::Ptr<cv::aruco::Board> board_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
+  cv::Mat camera_matrix_, distortion_;
   tf2_ros::Buffer tf_buffer_;
   rclcpp::CallbackGroup::SharedPtr tf_callback_group_;
   std::shared_ptr<tf2_ros::TransformListener> transform_listener_;

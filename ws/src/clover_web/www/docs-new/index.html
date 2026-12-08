@@ -83,7 +83,7 @@
       <tr><td>Воркспейс</td><td><code>~/catkin_ws</code></td><td><code>~/clover_ws</code></td></tr>
       <tr><td>Конфигурация запуска</td><td>Набор <code>*.launch</code> (XML)</td><td>Единый файл <code>~/clover.yaml</code></td></tr>
       <tr><td>Карты ArUco</td><td><code>~/catkin_ws/src/clover/aruco_pose/map/</code></td><td><code>~/maps/</code> (плюс симлинк по старому пути)</td></tr>
-      <tr><td>Камера CSI</td><td><code>320×240</code></td><td>Захват <code>800×600</code> → <code>320×240@30 FPS</code> (CV) + <code>800×600@5 FPS</code> (HD)</td></tr>
+      <tr><td>Камера CSI</td><td><code>320×240</code></td><td>Захват <code>960×720</code> → <code>320×240@30 FPS</code> (CV) + <code>960×720@5 FPS</code> (HD)</td></tr>
       <tr><td>GPIO и ШИМ</td><td><code>pigpiod</code> / <code>pigpio</code></td><td><code>lgpio</code> / <code>gpiozero</code> (современный стек Ubuntu 24.04)</td></tr>
       <tr><td>Программирование</td><td><code>rospy</code> + <code>clover.srv</code></td><td>Нативный <code>rclpy</code> / <code>CloverClient</code> (старый <code>rospy</code> также работает через прослойку)</td></tr>
     </tbody>

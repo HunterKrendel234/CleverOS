@@ -1,12 +1,15 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <cv_bridge/cv_bridge.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
@@ -28,6 +31,8 @@
 
 namespace clover_core
 {
+
+using SteadyClock = std::chrono::steady_clock;
 
 class OpticalFlowNode final : public rclcpp::Node
 {
@@ -81,7 +86,16 @@ public:
       vpe_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
         "/mavros/vision_pose/pose", qos,
         [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {
-          last_vpe_stamp_ = rclcpp::Time(message->header.stamp, get_clock()->get_clock_type());
+          const auto & position = message->pose.position;
+          const auto & orientation = message->pose.orientation;
+          // Force-init messages contain a zero position and identity orientation.
+          if (position.x == 0.0 && position.y == 0.0 && position.z == 0.0 &&
+            orientation.x == 0.0 && orientation.y == 0.0 && orientation.z == 0.0 &&
+            orientation.w == 1.0)
+          {
+            return;
+          }
+          last_vpe_received_ = SteadyClock::now();
         });
     }
     tf_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
@@ -186,13 +200,12 @@ private:
     if (!enabled_ || !message) {
       return;
     }
-    const rclcpp::Time stamp(message->header.stamp, get_clock()->get_clock_type());
-    if (disable_on_vpe_ && last_vpe_stamp_.nanoseconds() != 0 &&
-      (stamp - last_vpe_stamp_).nanoseconds() >= 0 &&
-      (stamp - last_vpe_stamp_).seconds() < 0.1)
+    if (disable_on_vpe_ && last_vpe_received_ &&
+      SteadyClock::now() - *last_vpe_received_ < std::chrono::milliseconds(300))
     {
       return;
     }
+    const rclcpp::Time stamp(message->header.stamp, get_clock()->get_clock_type());
     const auto & info = camera_info_;
     if (!info) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Waiting for camera info");
@@ -344,7 +357,7 @@ private:
   cv::Rect roi_;
   cv::Mat previous_, hann_, gray_, camera_matrix_, distortion_;
   rclcpp::Time previous_stamp_{0, 0, RCL_ROS_TIME};
-  rclcpp::Time last_vpe_stamp_{0, 0, RCL_ROS_TIME};
+  std::optional<SteadyClock::time_point> last_vpe_received_;
   mavros_msgs::msg::OpticalFlowRad flow_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
   tf2_ros::Buffer tf_buffer_;

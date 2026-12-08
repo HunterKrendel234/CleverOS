@@ -19,7 +19,7 @@
       <DeliveryQueueMaxSamples>64</DeliveryQueueMaxSamples>
       <Watermarks>
         <WhcAdaptive>true</WhcAdaptive>
-        <!-- A raw 800x600 BGR frame is 1440000 bytes before serialization. -->
+        <!-- A raw 960x720 BGR888 frame is 2073600 bytes (~2.07 MB), within the 4 MB watermark. -->
         <WhcHigh>4MB</WhcHigh>
         <WhcHighInit>32kB</WhcHighInit>
         <WhcLow>16kB</WhcLow>

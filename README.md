@@ -9,7 +9,7 @@ CloverOS — образ для Clover 4 на Ubuntu Server 24.04 LTS и ROS 2 Ja
 - Ubuntu 24.04 LTS, ROS 2 Jazzy и Python 3.12 вместо ROS 1.
 - Для первого полётного сценария используйте `CloverClient`. Для собственных узлов доступен нативный `rclpy`, а слой совместимости позволяет запускать поддерживаемые скрипты Clover v0.25 на `rospy` и `clover.srv`.
 - Настройка под Raspberry Pi 4B с 2 GB RAM: CycloneDDS, zram с zstd и облегчённые сервисы.
-- Камера CSI снимает в 800×600 (4:3) с калибровкой `fisheye_cam_800x600.yaml`. Поток `/main_camera/image_raw` (320×240, 30 кадров/с) используется для компьютерного зрения, ArUco и Optical Flow. Поток `/main_camera/image_raw_throttled` (800×600, 5 кадров/с) подходит для распознавания QR-кодов, а его JPEG-вариант `/main_camera/image_raw_throttled/compressed` — для HD в панели и просмотра с ПК.
+- Камера CSI снимает в 960×720 (4:3) с калибровкой `fisheye_cam_960x720.yaml`. Поток `/main_camera/image_raw` (320×240, 30 кадров/с) используется для компьютерного зрения, ArUco и Optical Flow. Поток `/main_camera/image_raw_throttled` (960×720, 5 кадров/с) подходит для распознавания QR-кодов, а его JPEG-вариант `/main_camera/image_raw_throttled/compressed` — для HD в панели и просмотра с ПК.
 - Локальная офлайн-панель с 3D-визуализацией (включая карту ArUco на полу), картой маркеров с осями X/Y/Z, вкладкой «Калибровка», журналами, веб-терминалом и офлайн-документацией GitBook.
 - Настройки модулей собраны в `~/clover.yaml`, карты доступны в `~/maps`, примеры программ — в `~/examples`.
 - Wi-Fi настраивается через один файл `clover-wifi.ini`; без учётных данных включается точка доступа.
