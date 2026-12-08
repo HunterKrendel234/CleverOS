@@ -182,7 +182,7 @@ clover_web:
   host: 127.0.0.1
   port: 8000
   status_rate_hz: 2.0
-  telemetry_rate_hz: 10.0
+  telemetry_rate_hz: 30.0
   stale_timeout_sec: 3.0
 
 simple_offboard:

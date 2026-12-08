@@ -33,6 +33,8 @@
     mapTextureRequest: null,
     logs: { socket: null, paused: false, records: [], reconnectTimer: null },
   };
+  const poseStream = { socket: null, pending: null, staticTf: [], reconnect: 0, animation: 0, page: null };
+  const calibrationReadout = window.THREE ? new THREE.Euler(0, 0, 0, "ZYX") : null;
 
   const themeKey = "clover-docs-theme";
   const themeRoot = document.documentElement;
@@ -123,6 +125,7 @@
     else if (page !== "terminal" && terminal.hasAttribute("src")) terminal.removeAttribute("src");
     if (page === "visualization") requestAnimationFrame(resizeScene);
     if (page === "calibration") requestAnimationFrame(resizeCalibrationScene);
+    syncPoseView();
     if (page === "logs") startLogsStream();
     else stopLogsStream();
   }
@@ -488,7 +491,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     if (performance.now() - lastStatusAt > 8000) setConnection(false);
   }, 1000);
   connectSocket("/api/ws/status", renderStatus);
-  connectSocket("/api/ws/3d", updateScene);
   window.setInterval(() => { byId("clock").textContent = new Date().toLocaleTimeString("ru-RU", { hour12: false }); }, 1000);
 
   /* Logs */
@@ -690,6 +692,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   }
 
   function updateCleanText(sprite, text, color) {
+    if (sprite.userData.text === text && sprite.userData.color === color) return;
+    Object.assign(sprite.userData, { text, color });
     const { context, width, height, fontSize } = sprite.userData;
     drawCleanText(context, width, height, text, color, fontSize);
     sprite.material.map.needsUpdate = true;
@@ -963,20 +967,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       resizeCalibrationScene();
     });
 
-    const draw = () => {
-      requestAnimationFrame(draw);
-      if (!document.hidden && byId("page-visualization").classList.contains("active")) {
-        controls.update();
-        renderer.render(scene, camera);
-      }
-      const calibrationScene = state.calibrationThree;
-      if (!document.hidden && calibrationScene && byId("page-calibration").classList.contains("active")) {
-        calibrationScene.drone.quaternion.slerp(calibrationScene.targetQuaternion, 0.16);
-        calibrationScene.renderer.render(calibrationScene.scene, calibrationScene.camera);
-      }
-    };
     resizeScene();
-    draw();
   }
 
   function resizeScene() {
@@ -1027,7 +1018,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       camera,
       renderer,
       drone,
-      targetQuaternion: new THREE.Quaternion(),
     };
     byId("calibration-scene-message").classList.add("hidden");
     resizeCalibrationScene();
@@ -1105,6 +1095,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       const square = line(corners, 0x71717a, false, 0.72);
       group.add(square);
       group.userData.markerId = marker.id;
+      group.userData.marker = marker;
 
       const label = makeMarkerLabel(String(marker.id), "#e4e4e7");
       label.position.set(half * 0.78, -half * 0.78, 0.018);
@@ -1124,89 +1115,264 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     byId("scene-message").classList.add("hidden");
   }
 
-  function updateScene(data) {
-    state.telemetry = data;
-    const roll = Number(data.roll || 0);
-    const pitch = Number(data.pitch || 0);
-    const yaw = Number(data.yaw || 0);
-    byId("calibration-roll").textContent = `${(roll * 180 / Math.PI).toFixed(1)}°`;
-    byId("calibration-pitch").textContent = `${(pitch * 180 / Math.PI).toFixed(1)}°`;
-    byId("calibration-yaw").textContent = `${(yaw * 180 / Math.PI).toFixed(1)}°`;
-    if (state.calibrationThree) {
-      state.calibrationThree.targetQuaternion.setFromEuler(new THREE.Euler(roll, pitch, yaw, "ZYX"));
+  function activePosePage() {
+    if (document.hidden || !window.THREE) return null;
+    if (byId("page-visualization").classList.contains("active")) return "visualization";
+    if (byId("page-calibration").classList.contains("active")) return "calibration";
+    return null;
+  }
+
+  function syncPoseView() {
+    if (!activePosePage()) {
+      clearTimeout(poseStream.reconnect);
+      cancelAnimationFrame(poseStream.animation);
+      poseStream.animation = poseStream.reconnect = 0;
+      const socket = poseStream.socket;
+      poseStream.socket = poseStream.pending = poseStream.page = state.telemetry = null;
+      socket?.close();
+      return;
     }
-    byId("scene-altitude").textContent = `${Number(data.position?.z || 0).toFixed(2)} м`;
-    byId("scene-speed").textContent = `${Number(data.speed_m_s || 0).toFixed(2)} м/с`;
-    byId("scene-frame").textContent = data.frame_id || "ожидание";
+    if (!poseStream.animation) poseStream.animation = requestAnimationFrame(drawPoseView);
+    if (!poseStream.socket && !poseStream.reconnect) connectPoseSocket();
+  }
+
+  function connectPoseSocket() {
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    const socket = new WebSocket(`${scheme}://${location.host}/api/ws/3d`);
+    poseStream.socket = socket;
+    poseStream.staticTf = [];
+    state.telemetry = null;
+    let lastSequence = 0;
+    let requestedAt = performance.now();
+    const acknowledge = (sequence) => {
+      if (poseStream.socket === socket && socket.readyState === WebSocket.OPEN) {
+        requestedAt = performance.now();
+        socket.send(String(sequence));
+      }
+    };
+    socket.addEventListener("open", () => { requestedAt = performance.now(); });
+    socket.addEventListener("message", (event) => {
+      if (poseStream.socket !== socket) return;
+      let data;
+      try { data = JSON.parse(event.data); } catch (_error) { socket.close(); return; }
+      if (!Number.isSafeInteger(data.sequence) || data.sequence <= lastSequence) {
+        socket.close();
+        return;
+      }
+      lastSequence = data.sequence;
+      if (data.static_tf) poseStream.staticTf = data.static_tf;
+      const receivedAt = performance.now();
+      if (receivedAt - requestedAt > data.interval_ms + 250) {
+        acknowledge(data.sequence);
+        return;
+      }
+      poseStream.pending = { data, receivedAt, acknowledge };
+    });
+    socket.addEventListener("close", () => {
+      if (poseStream.socket !== socket) return;
+      poseStream.socket = poseStream.pending = null;
+      if (activePosePage()) {
+        poseStream.reconnect = setTimeout(() => {
+          poseStream.reconnect = 0;
+          syncPoseView();
+        }, 500);
+      }
+    });
+    socket.addEventListener("error", () => socket.close());
+  }
+
+  function drawPoseView() {
+    poseStream.animation = 0;
+    const page = activePosePage();
+    if (!page) return;
+
+    const pending = poseStream.pending;
+    poseStream.pending = null;
+    const fresh = pending && performance.now() - pending.receivedAt <= 250;
+    if (fresh) state.telemetry = pending.data;
+    const viewChanged = page !== poseStream.page;
+    poseStream.page = page;
+    if (state.telemetry && (fresh || viewChanged)) updateScene(state.telemetry, page);
+
+    if (page === "visualization" && state.three) {
+      const { controls, renderer, scene, camera } = state.three;
+      controls.update();
+      renderer.render(scene, camera);
+    } else if (page === "calibration" && state.calibrationThree) {
+      const { renderer, scene, camera } = state.calibrationThree;
+      renderer.render(scene, camera);
+    }
+    if (pending) pending.acknowledge(pending.data.sequence);
+    poseStream.animation = requestAnimationFrame(drawPoseView);
+  }
+
+  function recent(receivedAt, sampleTime) {
+    return Number.isFinite(receivedAt) && sampleTime - receivedAt <= 0.5;
+  }
+
+  function sceneQuaternion(value) {
+    // The scene is Z-up and the model has +X forward and +Y left. ROS ENU/FLU
+    // and this Three.js scene share a right-handed basis.
+    return new THREE.Quaternion(...value).normalize();
+  }
+
+  function scenePosition(point) {
+    return new THREE.Vector3(point.x, point.y, point.z);
+  }
+
+  function poseTransforms(staticTf, dynamicTf, sampleTime) {
+    const edges = new Map(staticTf.map((edge) => [edge[1], edge]));
+    for (const edge of dynamicTf) {
+      if (recent(edge[5], sampleTime)) edges.set(edge[1], edge);
+    }
+    const graph = new Map();
+    function add(from, to, position, rotation) {
+      if (!graph.has(from)) graph.set(from, []);
+      graph.get(from).push({ to, position, rotation });
+    }
+    for (const [parent, child, translation, quaternion] of edges.values()) {
+      // TF gives the child's pose in its parent frame.
+      const position = new THREE.Vector3(...translation);
+      const rotation = sceneQuaternion(quaternion);
+      add(child, parent, position, rotation);
+      const inverse = rotation.clone().invert();
+      add(parent, child, position.clone().negate().applyQuaternion(inverse), inverse);
+    }
+    return (source, target) => {
+      const pending = [{ to: source, position: new THREE.Vector3(), rotation: new THREE.Quaternion() }];
+      const seen = new Set([source]);
+      for (const transform of pending) {
+        if (transform.to === target) return transform;
+        for (const edge of graph.get(transform.to) || []) {
+          if (seen.has(edge.to)) continue;
+          seen.add(edge.to);
+          pending.push({
+            to: edge.to,
+            position: transform.position.clone().applyQuaternion(edge.rotation).add(edge.position),
+            rotation: edge.rotation.clone().multiply(transform.rotation),
+          });
+        }
+      }
+      return null;
+    };
+  }
+
+  function liveAttitude(data) {
+    // Use the higher-rate FCU attitude for both views. The local pose supplies
+    // translation and can also supply attitude when the IMU stream is absent.
+    if (recent(data.imu?.received_at, data.sample_time)) {
+      return { frame: "map", rotation: sceneQuaternion(data.imu.quaternion) };
+    }
+    if (recent(data.pose?.received_at, data.sample_time)) {
+      return { frame: data.pose.frame_id, rotation: sceneQuaternion(data.pose.quaternion) };
+    }
+    return null;
+  }
+
+  function resolveScenePose(data, staticTf) {
+    const transform = poseTransforms(staticTf, data.tf, data.sample_time);
+    const localFrame = data.pose?.frame_id || "map";
+    const mapTransform = data.pose && transform(localFrame, "aruco_map");
+    const localFresh = recent(data.pose?.received_at, data.sample_time);
+    const observed = (!mapTransform || !localFresh) &&
+      (transform("base_link", "aruco_map") || transform("base_link", "aruco_map_detected"));
+    const frame = observed ? observed.to : (mapTransform ? "aruco_map" : localFrame);
+    const position = observed ? observed.position : (data.pose ? scenePosition(data.pose) : new THREE.Vector3());
+    if (!observed && mapTransform) position.applyQuaternion(mapTransform.rotation).add(mapTransform.position);
+    const [range, rangeTime] = data.range;
+    if (Number.isFinite(range) && recent(rangeTime, data.sample_time)) position.z = range;
+
+    const attitude = liveAttitude(data);
+    const orientationTf = attitude && transform(attitude.frame, frame);
+    let rotation = observed?.rotation;
+    if (orientationTf) rotation = attitude.rotation.premultiply(orientationTf.rotation).normalize();
+    else if (localFresh && localFrame === frame) rotation = sceneQuaternion(data.pose.quaternion);
+
+    const velocity = new THREE.Vector3();
+    if (recent(data.velocity?.received_at, data.sample_time)) {
+      const { vx, vy, vz, frame_id } = data.velocity;
+      velocity.set(vx, vy, vz);
+      const velocityTf = transform(frame_id, frame);
+      if (velocityTf) velocity.applyQuaternion(velocityTf.rotation);
+    }
+
+    const target = data.target;
+    let point = null;
+    if (target?.active && target.position_in_map) {
+      point = scenePosition(target.position_in_map);
+      const targetTf = transform("map", frame);
+      if (targetTf) point.applyQuaternion(targetTf.rotation).add(targetTf.position);
+    } else if (!target && data.armed) {
+      point = transform("navigate_target", frame)?.position || null;
+    }
+    return { position, rotation, frame, velocity, point, target };
+  }
+
+  function setVerticalLine(line, point) {
+    line.position.set(point.x, point.y, 0.015);
+    line.scale.z = point.z - 0.015;
+    const distance = line.geometry.getAttribute("lineDistance");
+    distance.setX(1, Math.abs(line.scale.z));
+    distance.needsUpdate = true;
+  }
+
+  function updateScene(data, page) {
+    if (page === "calibration") {
+      const attitude = liveAttitude(data);
+      if (!attitude) return;
+      state.calibrationThree?.drone.quaternion.copy(attitude.rotation);
+      const readout = calibrationReadout.setFromQuaternion(attitude.rotation);
+      byId("calibration-roll").textContent = `${THREE.MathUtils.radToDeg(readout.x).toFixed(1)}°`;
+      byId("calibration-pitch").textContent = `${THREE.MathUtils.radToDeg(readout.y).toFixed(1)}°`;
+      byId("calibration-yaw").textContent = `${THREE.MathUtils.radToDeg(readout.z).toFixed(1)}°`;
+      return;
+    }
+
+    const { position, rotation, frame, velocity, point, target } = resolveScenePose(data, poseStream.staticTf);
+    const speed = Math.hypot(velocity.x, velocity.y);
+    byId("scene-altitude").textContent = `${position.z.toFixed(2)} м`;
+    byId("scene-speed").textContent = `${speed.toFixed(2)} м/с`;
+    byId("scene-frame").textContent = data.pose || rotation ? frame : "ожидание";
     if (!state.three) return;
-
     const { drone, halo, groundDot, altitudeLine, velocityArrow, speedLabel, targetDot, targetDrop, markerGroup } = state.three;
-    const position = data.position || { x: 0, y: 0, z: 0 };
-    drone.position.set(position.x || 0, position.y || 0, position.z || 0);
-    drone.rotation.order = "ZYX";
-    drone.rotation.set(roll, pitch, yaw);
+    drone.position.copy(position);
+    if (rotation) drone.quaternion.copy(rotation);
+    groundDot.position.set(position.x, position.y, 0.012);
+    setVerticalLine(altitudeLine, position);
 
-    const led = data.led || {};
-    if (led.active) halo.material.color.setRGB(Number(led.r) / 255, Number(led.g) / 255, Number(led.b) / 255);
+    const led = data.led;
+    if (led.active) halo.material.color.setRGB(led.r / 255, led.g / 255, led.b / 255);
     else halo.material.color.set(0x52525b);
     halo.material.opacity = led.active ? 0.95 : 0.4;
 
-    groundDot.position.set(position.x || 0, position.y || 0, 0.012);
-    altitudeLine.geometry.dispose();
-    altitudeLine.geometry = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(position.x || 0, position.y || 0, 0.015),
-      new THREE.Vector3(position.x || 0, position.y || 0, position.z || 0),
-    ]);
-    altitudeLine.computeLineDistances();
-
-    const vx = Number(data.velocity?.vx || 0);
-    const vy = Number(data.velocity?.vy || 0);
-    const speed = Number(data.speed_m_s || 0);
-    if (speed > 0.05) {
+    velocityArrow.visible = speed > 0.05;
+    speedLabel.visible = velocityArrow.visible;
+    if (velocityArrow.visible) {
       const length = Math.max(0.25, Math.min(2.6, speed * 1.4));
-      velocityArrow.visible = true;
-      velocityArrow.position.set(position.x || 0, position.y || 0, 0.04);
-      velocityArrow.setDirection(new THREE.Vector3(vx, vy, 0).normalize());
+      velocityArrow.position.set(position.x, position.y, 0.04);
+      velocity.set(velocity.x / speed, velocity.y / speed, 0);
+      velocityArrow.setDirection(velocity);
       velocityArrow.setLength(length, Math.min(0.18, length * 0.22), Math.min(0.11, length * 0.14));
-      speedLabel.visible = true;
-      speedLabel.position.set((position.x || 0) + vx / speed * length, (position.y || 0) + vy / speed * length, 0.22);
+      speedLabel.position.set(position.x + velocity.x * length, position.y + velocity.y * length, 0.22);
       updateCleanText(speedLabel, `${speed.toFixed(2)} м/с`, "#fde68a");
-    } else {
-      velocityArrow.visible = false;
-      speedLabel.visible = false;
     }
 
-    const target = data.target || {};
-    const point = target.position_in_map;
-    targetDot.visible = Boolean(target.active && point);
-    targetDrop.visible = Boolean(target.active && point);
-    if (target.active && point) {
-      targetDot.position.set(point.x, point.y, point.z);
-      targetDrop.geometry.dispose();
-      targetDrop.geometry = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(point.x, point.y, 0.015),
-        new THREE.Vector3(point.x, point.y, point.z),
-      ]);
-      targetDrop.computeLineDistances();
+    targetDot.visible = targetDrop.visible = Boolean(point);
+    if (point) {
+      targetDot.position.copy(point);
+      setVerticalLine(targetDrop, point);
     }
-
-    const targetMarker = Number(target.marker_id ?? -1);
+    const markerId = target?.active ? target.marker_id : -1;
     for (const markerObject of markerGroup.children) {
-      const marker = (state.mapMarkers || []).find((item) => Number(item.id) === markerObject.userData.markerId);
-      const matchesId = target.active && targetMarker >= 0 && markerObject.userData.markerId === targetMarker;
-      const coincides = target.active && point && marker && Math.hypot(marker.x - point.x, marker.y - point.y, marker.z - point.z) < 0.12;
-      const isActive = Boolean(matchesId || coincides);
-      const outlineMat = markerObject.children[0]?.material;
-      if (outlineMat) {
-        outlineMat.color.set(isActive ? 0xef4444 : 0x71717a);
-        outlineMat.opacity = isActive ? 0.95 : 0.72;
-      }
-      if (markerObject.children[1]?.userData?.context) {
-        if (markerObject.userData.highlighted !== isActive) {
-          updateCleanText(markerObject.children[1], String(markerObject.userData.markerId), isActive ? "#fca5a5" : "#e4e4e7");
-          markerObject.userData.highlighted = isActive;
-        }
-      }
+      const marker = markerObject.userData.marker;
+      const isActive = marker.id === markerId || Boolean(point &&
+        Math.hypot(marker.x - point.x, marker.y - point.y, marker.z - point.z) < 0.12);
+      if (markerObject.userData.highlighted === isActive) continue;
+      markerObject.userData.highlighted = isActive;
+      const [outline, label] = markerObject.children;
+      outline.material.color.set(isActive ? 0xef4444 : 0x71717a);
+      outline.material.opacity = isActive ? 0.95 : 0.72;
+      updateCleanText(label, String(marker.id), isActive ? "#fca5a5" : "#e4e4e7");
     }
   }
 
@@ -1218,4 +1384,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     byId("scene-message").textContent = "Не удалось запустить 3D визуализацию";
   }
   applyTheme(themeRoot.dataset.theme);
+  document.addEventListener("visibilitychange", syncPoseView);
+  syncPoseView();
 })();

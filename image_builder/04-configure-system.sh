@@ -96,8 +96,10 @@ EOF
 printf 'clover\n' > "$ROOTFS/etc/hostname"
 sed -i '/^127\.0\.1\.1[[:space:]]/d' "$ROOTFS/etc/hosts"
 printf '127.0.1.1 clover\n' >> "$ROOTFS/etc/hosts"
-install -d "$ROOTFS/etc/cloud/cloud.cfg.d" "$ROOTFS/etc/netplan"
-printf 'preserve_hostname: true\nmanage_etc_hosts: false\nnetwork: {config: disabled}\ngrowpart: {mode: off}\nresize_rootfs: false\n' > "$ROOTFS/etc/cloud/cloud.cfg.d/99-clover.cfg"
+install -d "$ROOTFS/etc/cloud/cloud.cfg.d" "$ROOTFS/etc/netplan" "$ROOTFS/etc/ssh/sshd_config.d"
+printf 'preserve_hostname: true\nmanage_etc_hosts: false\nssh_pwauth: true\nnetwork: {config: disabled}\ngrowpart: {mode: off}\nresize_rootfs: false\n' > "$ROOTFS/etc/cloud/cloud.cfg.d/99-clover.cfg"
+printf 'PasswordAuthentication yes\nKbdInteractiveAuthentication yes\n' > "$ROOTFS/etc/ssh/sshd_config.d/00-clover-ssh.conf"
+rm -f "$ROOTFS/etc/ssh/sshd_config.d/50-cloud-init.conf" "$ROOTFS/etc/ssh/sshd_config.d/60-cloudimg-settings.conf"
 printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > "$ROOTFS/etc/netplan/99-clover.yaml"
 chmod 600 "$ROOTFS/etc/netplan/99-clover.yaml"
 printf 'clover:clover\n' | chroot "$ROOTFS" /usr/sbin/chpasswd

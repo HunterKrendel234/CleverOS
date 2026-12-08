@@ -36,7 +36,6 @@ from .telemetry import (
     battery_is_critical,
     is_finite_number,
     status_payload,
-    telemetry_3d_payload,
 )
 
 
@@ -235,6 +234,32 @@ async def stream_periodic(request, payload, period):
     return socket
 
 
+async def stream_latest_pose(request, snapshot, period):
+    """Grant one frame at a time, including through TCP and nginx buffers."""
+    socket = web.WebSocketResponse(heartbeat=10.0, timeout=1.0, max_msg_size=64)
+    await socket.prepare(request)
+    clock = asyncio.get_running_loop().time
+    revision = None
+    sequence = 0
+    try:
+        while not socket.closed:
+            sequence += 1
+            payload, revision = snapshot(revision)
+            payload["sequence"] = sequence
+            payload["interval_ms"] = period * 1000
+            deadline = clock() + period
+            await asyncio.wait_for(socket.send_json(payload), timeout=1.0)
+            message = await socket.receive(timeout=5.0)
+            if message.type != WSMsgType.TEXT or message.data != str(sequence):
+                break
+            await asyncio.sleep(max(0.0, deadline - clock()))
+    except (ConnectionError, asyncio.TimeoutError):
+        pass
+    finally:
+        await socket.close(drain=False)
+    return socket
+
+
 def encode_map_png(image) -> bytes:
     encoding = str(image.encoding)
     if encoding == "mono8":
@@ -326,12 +351,15 @@ def create_app(
         marker_revision = str(hash((revision, tuple(live_markers or ()), live_markers is None)))
         return {**info, "marker_revision": marker_revision}, features
 
+    def read_status(**kwargs):
+        return getattr(node, "status_snapshot", node.snapshot)(**kwargs)
+
     def current_map_info() -> dict[str, Any]:
-        info, _features = current_map_state(node.snapshot())
+        info, _features = current_map_state(read_status())
         return info
 
     def status_snapshot():
-        snapshot = node.snapshot()
+        snapshot = read_status()
         info, features = current_map_state(snapshot)
         return build_status_payload(
             snapshot,
@@ -554,7 +582,7 @@ def create_app(
             return web.json_response({"success": False, "message": "Не удалось вызвать сервис калибровки"})
 
     async def paused_state() -> bool:
-        snapshot = await asyncio.to_thread(node.snapshot, include_topics=False)
+        snapshot = await asyncio.to_thread(read_status, include_topics=False)
         return bool(snapshot.get("calibration", {}).get("paused", False))
 
     async def calibration_pause(request: web.Request) -> web.Response:
@@ -591,10 +619,7 @@ def create_app(
         return await stream_periodic(request, payload, status_period)
 
     async def telemetry_ws(request: web.Request) -> web.WebSocketResponse:
-        async def payload():
-            snapshot = await asyncio.to_thread(node.snapshot, include_topics=False)
-            return telemetry_3d_payload(snapshot)
-        return await stream_periodic(request, payload, telemetry_period)
+        return await stream_latest_pose(request, node.pose_snapshot, telemetry_period)
 
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/status", status)
