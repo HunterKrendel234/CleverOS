@@ -22,7 +22,7 @@ from rclpy.parameter import parameter_value_to_python
 from rclpy.qos import (DurabilityPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy,
                        qos_check_compatible, qos_profile_sensor_data)
 from rcl_interfaces.srv import GetParameters
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, Range
 
 
 def stop_component(child):
@@ -123,10 +123,19 @@ def main():
                     assert all(child.poll() is None for child in children), "ROS graph process exited"
                     rclpy.spin_once(node, timeout_sec=0.1)
                 check_mavros_parameters(node)
-                for sub_info in node.get_subscriptions_info_by_topic("/rangefinder/valid"):
-                    compatibility, reason = qos_check_compatible(qos_profile_sensor_data,
-                                                                 sub_info.qos_profile)
-                    assert compatibility.name != "ERROR", reason
+                range_pub = node.create_publisher(Range, "/rangefinder/valid", qos_profile_sensor_data)
+                try:
+                    while (not range_pub.get_subscription_count() or
+                           not node.get_publishers_info_by_topic("/rangefinder/valid")):
+                        assert time.monotonic() < deadline, "Rangefinder endpoint did not match MAVROS"
+                        rclpy.spin_once(node, timeout_sec=0.1)
+                    range_offer = node.get_publishers_info_by_topic("/rangefinder/valid")[0]
+                    for sub_info in node.get_subscriptions_info_by_topic("/rangefinder/valid"):
+                        compatibility, reason = qos_check_compatible(range_offer.qos_profile,
+                                                                     sub_info.qos_profile)
+                        assert compatibility.name != "ERROR", reason
+                finally:
+                    node.destroy_publisher(range_pub)
                 with urlopen("http://127.0.0.1:8080/", timeout=5) as response:
                     assert response.status == 200
                 for topic in topics[1:]:
