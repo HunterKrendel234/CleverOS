@@ -1,3 +1,5 @@
+# 4:3 full-field calibration for the OV5647 fisheye lens at 960x720 output.
+# A cropped sensor mode or a different lens requires its own calibration.
 image_width: 960
 image_height: 720
 camera_name: main_camera_optical

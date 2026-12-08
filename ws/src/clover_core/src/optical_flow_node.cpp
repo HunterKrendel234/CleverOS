@@ -2,6 +2,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,6 +25,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/header.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
@@ -44,7 +47,7 @@ public:
     enabled_ = declare_parameter<bool>("enabled", true);
     roi_px_ = declare_parameter<int>("roi", 128);
     roi_rad_ = declare_parameter<double>("roi_rad", 0.0);
-    calc_flow_gyro_ = declare_parameter<bool>("calc_flow_gyro", false);
+    calc_flow_gyro_ = declare_parameter<bool>("calc_flow_gyro", true);
     flow_gyro_default_ = declare_parameter<double>("flow_gyro_default", NAN);
     disable_on_vpe_ = declare_parameter<bool>("disable_on_vpe", false);
     local_frame_id_ = declare_parameter<std::string>("local_frame", "map");
@@ -54,7 +57,7 @@ public:
       "camera_info_topic", "/main_camera/camera_info");
     const auto flow_topic = declare_parameter<std::string>(
       "flow_topic", "/mavros/px4flow/raw/send");
-    const auto qos = rclcpp::SensorDataQoS();
+    const auto qos = rclcpp::SensorDataQoS().keep_last(1);
     flow_pub_ = create_publisher<mavros_msgs::msg::OpticalFlowRad>(flow_topic, rclcpp::QoS(1).reliable());
     velocity_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
       "/optical_flow/angular_velocity", qos);
@@ -83,6 +86,11 @@ public:
     image_sub_ = create_subscription<sensor_msgs::msg::Image>(
       image_topic_, qos,
       [this](sensor_msgs::msg::Image::ConstSharedPtr message) { process_image(message); });
+    if (calc_flow_gyro_) {
+      imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
+        "/mavros/imu/data", rclcpp::SensorDataQoS(),
+        [this](sensor_msgs::msg::Imu::ConstSharedPtr message) { receive_imu(*message); });
+    }
     if (disable_on_vpe_) {
       vpe_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
         "/mavros/vision_pose/pose", qos,
@@ -109,6 +117,9 @@ public:
         for (const auto & param : params) {
           if (param.get_name() == "enabled" && param.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
             enabled_ = param.as_bool();
+            if (!enabled_) {
+              previous_.release();
+            }
           }
         }
         return result;
@@ -117,6 +128,96 @@ public:
   }
 
 private:
+  struct AngularRate
+  {
+    rclcpp::Time stamp;
+    tf2::Vector3 rate;
+  };
+
+  void receive_imu(const sensor_msgs::msg::Imu & message)
+  {
+    if (message.header.frame_id != fcu_frame_id_ || message.angular_velocity_covariance[0] < 0.0) {
+      return;
+    }
+    const auto & rate = message.angular_velocity;
+    const tf2::Vector3 vector(rate.x, rate.y, rate.z);
+    const rclcpp::Time stamp(message.header.stamp, get_clock()->get_clock_type());
+    if (!std::isfinite(vector.length2()) || stamp.nanoseconds() <= 0 ||
+      (!rates_.empty() && stamp <= rates_.back().stamp))
+    {
+      return;
+    }
+    rates_.push_back({stamp, vector});
+    if (rates_.size() > 32) {
+      rates_.pop_front();
+    }
+  }
+
+  std::optional<tf2::Vector3> imu_rotation(const rclcpp::Time & start, const rclcpp::Time & end) const
+  {
+    constexpr double max_gap_sec = 0.05;
+    const auto rate_at = [&](const rclcpp::Time & stamp) -> std::optional<tf2::Vector3> {
+        const auto next = std::lower_bound(rates_.begin(), rates_.end(), stamp,
+          [](const AngularRate & sample, const rclcpp::Time & time) {return sample.stamp < time;});
+        if (next == rates_.begin()) {
+          if (next == rates_.end() || (next->stamp - stamp).seconds() > max_gap_sec) {
+            return std::nullopt;
+          }
+          return next->rate;
+        }
+        const auto & previous = *std::prev(next);
+        const auto elapsed = (stamp - previous.stamp).seconds();
+        if (next == rates_.end()) {
+          if (elapsed > max_gap_sec) {
+            return std::nullopt;
+          }
+          return previous.rate;
+        }
+        const auto gap = (next->stamp - previous.stamp).seconds();
+        if (gap > 2.0 * max_gap_sec) {
+          return std::nullopt;
+        }
+        return previous.rate.lerp(next->rate, elapsed / gap);
+      };
+    auto previous = rate_at(start);
+    const auto last = rate_at(end);
+    if (!previous || !last) {
+      return std::nullopt;
+    }
+    auto previous_stamp = start;
+    tf2::Vector3 rotation(0.0, 0.0, 0.0);
+    for (const auto & sample : rates_) {
+      if (sample.stamp > start && sample.stamp < end) {
+        rotation += (*previous + sample.rate) * (0.5 * (sample.stamp - previous_stamp).seconds());
+        previous = sample.rate;
+        previous_stamp = sample.stamp;
+      }
+    }
+    return rotation + (*previous + *last) * (0.5 * (end - previous_stamp).seconds());
+  }
+
+  std::optional<tf2::Vector3> flow_rotation(
+    const std::string & camera_frame, const rclcpp::Time & stamp,
+    const geometry_msgs::msg::TransformStamped & camera_to_fcu) const
+  {
+    try {
+      const auto previous = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, previous_stamp_);
+      const auto current = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, stamp);
+      tf2::Quaternion previous_rotation, current_rotation, fcu_rotation;
+      tf2::fromMsg(previous.transform.rotation, previous_rotation);
+      tf2::fromMsg(current.transform.rotation, current_rotation);
+      tf2::fromMsg(camera_to_fcu.transform.rotation, fcu_rotation);
+      const auto delta = current_rotation * previous_rotation.inverse();
+      // Clover v0.25 uses -2 times the vector part of the world-to-camera delta.
+      // Select the shorter arc so quaternion sign changes leave the result invariant.
+      const double scale = delta.w() < 0.0 ? 2.0 : -2.0;
+      return tf2::quatRotate(fcu_rotation, tf2::Vector3(delta.x(), delta.y(), delta.z()) * scale);
+    } catch (const tf2::TransformException &) {
+      // MAVROS can deliver angular rates before it has a local position transform.
+      return imu_rotation(previous_stamp_, stamp);
+    }
+  }
+
   void receive_vpe(const std_msgs::msg::Header & header, const geometry_msgs::msg::Pose & pose)
   {
     const auto age = (now() - rclcpp::Time(header.stamp, get_clock()->get_clock_type())).seconds();
@@ -223,7 +324,7 @@ private:
     }
     const rclcpp::Time stamp(message->header.stamp, get_clock()->get_clock_type());
     const auto & info = camera_info_;
-    if (!info) {
+    if (!info || info->header.frame_id != message->header.frame_id) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Waiting for camera info");
       return;
     }
@@ -269,7 +370,15 @@ private:
 
       double response = 0.0;
       // OpenCV 4.6 can apply the window in place when the ROI needs no DFT padding.
-      const cv::Point2d shift = cv::phaseCorrelate(previous_.clone(), current.clone(), hann_, &response);
+      auto shift = cv::phaseCorrelate(previous_.clone(), current.clone(), hann_, &response);
+      // The FFT peak is shifted by floor(size / 2), but OpenCV subtracts it from
+      // size / 2.0. Odd padded dimensions introduce a half-pixel DC bias.
+      shift.x -= 0.5 * (cv::getOptimalDFTSize(current.cols) % 2);
+      shift.y -= 0.5 * (cv::getOptimalDFTSize(current.rows) % 2);
+      if (!std::isfinite(shift.x) || !std::isfinite(shift.y) || !std::isfinite(response)) {
+        previous_.release();
+        return;
+      }
       geometry_msgs::msg::Vector3Stamped shift_message;
       shift_message.header = message->header;
       shift_message.vector.x = shift.x;
@@ -316,6 +425,7 @@ private:
         return;
       }
       flow_.header = message->header;
+      flow_.header.frame_id = fcu_frame_id_;
       flow_.integration_time_us = static_cast<uint32_t>(integration.nanoseconds() / 1000);
       flow_.integrated_x = static_cast<float>(flow_fcu.vector.x);
       flow_.integrated_y = static_cast<float>(flow_fcu.vector.y);
@@ -323,36 +433,22 @@ private:
       flow_.integrated_ygyro = static_cast<float>(flow_gyro_default_);
       flow_.integrated_zgyro = static_cast<float>(flow_gyro_default_);
       flow_.quality = static_cast<uint8_t>(std::clamp(response * 255.0, 0.0, 255.0));
-      if (calc_flow_gyro_ &&
-        tf_buffer_.canTransform(message->header.frame_id, local_frame_id_, stamp) &&
-        tf_buffer_.canTransform(message->header.frame_id, local_frame_id_, previous_stamp_))
-      {
-        try {
-          const auto previous_transform = tf_buffer_.lookupTransform(
-            message->header.frame_id, local_frame_id_, previous_stamp_);
-          const auto current_transform = tf_buffer_.lookupTransform(
-            message->header.frame_id, local_frame_id_, stamp);
-          tf2::Quaternion previous_rotation, current_rotation;
-          tf2::fromMsg(previous_transform.transform.rotation, previous_rotation);
-          tf2::fromMsg(current_transform.transform.rotation, current_rotation);
-          const auto delta = current_rotation * previous_rotation.inverse();
-          // Equivalent quaternion signs must produce the same integrated rotation.
-          const double scale = delta.w() < 0.0 ? 2.0 : -2.0;
-          geometry_msgs::msg::Vector3Stamped gyro;
-          gyro.header = message->header;
-          gyro.vector.x = scale * delta.x();
-          gyro.vector.y = scale * delta.y();
-          gyro.vector.z = scale * delta.z();
-          geometry_msgs::msg::Vector3Stamped gyro_fcu;
-          tf2::doTransform(gyro, gyro_fcu, camera_to_fcu);
-          flow_.integrated_xgyro = static_cast<float>(gyro_fcu.vector.x);
-          flow_.integrated_ygyro = static_cast<float>(gyro_fcu.vector.y);
-          flow_.integrated_zgyro = static_cast<float>(gyro_fcu.vector.z);
-        } catch (const tf2::TransformException &) {
-          // Keep the configured fallback when camera orientation TF is unavailable.
+      if (calc_flow_gyro_) {
+        const auto gyro = flow_rotation(message->header.frame_id, stamp, camera_to_fcu);
+        if (gyro && std::isfinite(gyro->length2())) {
+          flow_.integrated_xgyro = static_cast<float>(gyro->x());
+          flow_.integrated_ygyro = static_cast<float>(gyro->y());
+          flow_.integrated_zgyro = static_cast<float>(gyro->z());
         }
       }
-      flow_pub_->publish(flow_);
+      if (!calc_flow_gyro_ || (std::isfinite(flow_.integrated_xgyro) &&
+        std::isfinite(flow_.integrated_ygyro) && std::isfinite(flow_.integrated_zgyro)))
+      {
+        flow_pub_->publish(flow_);
+      } else {
+        RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 5000,
+          "Waiting for a finite flow gyro sample for PX4 v1.13 LPE");
+      }
 
       geometry_msgs::msg::TwistStamped velocity;
       velocity.header.stamp = message->header.stamp;
@@ -372,7 +468,7 @@ private:
   }
 
   bool enabled_{true};
-  bool calc_flow_gyro_{false};
+  bool calc_flow_gyro_{true};
   bool disable_on_vpe_{false};
   bool roi_initialized_{false};
   int roi_px_{128};
@@ -383,6 +479,7 @@ private:
   cv::Mat previous_, hann_, gray_, camera_matrix_, distortion_;
   rclcpp::Time previous_stamp_{0, 0, RCL_ROS_TIME};
   std::optional<SteadyClock::time_point> last_vpe_received_;
+  std::deque<AngularRate> rates_;
   mavros_msgs::msg::OpticalFlowRad flow_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
   tf2_ros::Buffer tf_buffer_;
@@ -390,6 +487,7 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> transform_listener_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr vpe_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr vpe_cov_sub_;
   rclcpp::Publisher<mavros_msgs::msg::OpticalFlowRad>::SharedPtr flow_pub_;

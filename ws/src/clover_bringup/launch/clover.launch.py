@@ -127,6 +127,10 @@ def _launch_camera(context, *args, **kwargs):
 
     if camera_enabled:
         camera_tf = config.get("camera_tf", {}) or {}
+        camera_ros_params = dict(config.get("camera_ros", {}) or {})
+        camera_frame = camera_ros_params.setdefault(
+            "frame_id", camera_tf.get("child_frame", "main_camera_optical")
+        )
         actions.append(
             Node(
                 package="tf2_ros",
@@ -140,13 +144,12 @@ def _launch_camera(context, *args, **kwargs):
                     "--pitch", str(camera_tf.get("pitch", 0.0)),
                     "--yaw", str(camera_tf.get("yaw", -1.5707963)),
                     "--frame-id", camera_tf.get("parent_frame", "base_link"),
-                    "--child-frame-id", camera_tf.get("child_frame", "main_camera_optical"),
+                    "--child-frame-id", camera_frame,
                 ],
                 output="screen",
             )
         )
         bringup_share = Path(get_package_share_directory("clover_bringup"))
-        camera_ros_params = dict(config.get("camera_ros", {}) or {})
         camera_ros_params.setdefault("width", 960)
         camera_ros_params.setdefault("height", 720)
         camera_info_url = _resolve_camera_info_url(camera_ros_params, bringup_share)

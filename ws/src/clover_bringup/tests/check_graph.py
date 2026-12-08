@@ -18,7 +18,10 @@ from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 import numpy as np
 import rclpy
 from rclpy.duration import Duration
-from rclpy.qos import DurabilityPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy, qos_check_compatible
+from rclpy.parameter import parameter_value_to_python
+from rclpy.qos import (DurabilityPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy,
+                       qos_check_compatible, qos_profile_sensor_data)
+from rcl_interfaces.srv import GetParameters
 from sensor_msgs.msg import Image
 
 
@@ -30,6 +33,29 @@ def stop_component(child):
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+
+
+def check_mavros_parameters(node):
+    expected = {
+        "time": {"timesync_mode": "MAVLINK", "timesync_rate": 10.0, "system_time_rate": 1.0},
+        "imu": {"frame_id": "base_link"},
+        "local_position": {"frame_id": "map", "tf.send": True, "tf.child_frame_id": "base_link"},
+        "vision_pose": {"tf/listen": False},
+        "px4flow": {"frame_id": "px4flow", "ranger_min_range": 0.3, "ranger_max_range": 5.0},
+        "setpoint_raw": {"thrust_scaling": 1.0},
+    }
+    for plugin, params in expected.items():
+        client = node.create_client(GetParameters, f"/mavros/{plugin}/get_parameters")
+        try:
+            assert client.wait_for_service(timeout_sec=5.0), plugin
+            future = client.call_async(GetParameters.Request(names=list(params)))
+            rclpy.spin_until_future_complete(node, future, timeout_sec=5.0)
+            assert future.done(), plugin
+            actual = {name: parameter_value_to_python(value)
+                      for name, value in zip(params, future.result().values)}
+            assert actual == params, (plugin, actual, params)
+        finally:
+            node.destroy_client(client)
 
 
 def main():
@@ -96,6 +122,11 @@ def main():
                     assert time.monotonic() < deadline, node.get_topic_names_and_types()
                     assert all(child.poll() is None for child in children), "ROS graph process exited"
                     rclpy.spin_once(node, timeout_sec=0.1)
+                check_mavros_parameters(node)
+                for sub_info in node.get_subscriptions_info_by_topic("/rangefinder/valid"):
+                    compatibility, reason = qos_check_compatible(qos_profile_sensor_data,
+                                                                 sub_info.qos_profile)
+                    assert compatibility.name != "ERROR", reason
                 with urlopen("http://127.0.0.1:8080/", timeout=5) as response:
                     assert response.status == 200
                 for topic in topics[1:]:
@@ -149,6 +180,28 @@ def main():
             if args.pose_cov:
                 covariance = np.asarray(output.pose.covariance).reshape(6, 6)
                 np.testing.assert_array_equal(covariance, np.diag([0.005, 0.005, 0.01, 0.01, 0.01, 0.01]))
+
+            # A repeated short position jump and a pure 180-degree yaw outlier must
+            # leave the last accepted pose unchanged.
+            for x, z, w in [(5.0, 0.0, 1.0)] * 4 + [(0.5, 1.0, 0.0)] * 4:
+                sample.pose.position.x = x
+                sample.pose.orientation.z = z
+                sample.pose.orientation.w = w
+                sample.header.stamp = node.get_clock().now().to_msg()
+                estimate_input.publish(sample)
+                quiet_until = time.monotonic() + 0.04
+                while time.monotonic() < quiet_until:
+                    rclpy.spin_once(node, timeout_sec=0.01)
+                    assert len(estimates) == 1, "VPE accepted a jump without local confirmation"
+            sample.pose.orientation.z = 0.0
+            sample.pose.orientation.w = 1.0
+            sample.header.stamp = node.get_clock().now().to_msg()
+            estimate_input.publish(sample)
+            deadline = time.monotonic() + 2.0
+            while len(estimates) < 2:
+                assert time.monotonic() < deadline, "VPE did not recover after the outliers"
+                rclpy.spin_once(node, timeout_sec=0.1)
+            assert estimates[-1].header.stamp == sample.header.stamp
     finally:
         node.destroy_node()
         rclpy.shutdown()

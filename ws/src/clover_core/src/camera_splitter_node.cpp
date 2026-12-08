@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -59,7 +60,7 @@ public:
       throw std::invalid_argument("output_fps and throttled_fps must be finite and positive");
     }
 
-    const auto qos = rclcpp::SensorDataQoS();
+    const auto qos = rclcpp::SensorDataQoS().keep_last(1);
     image_publisher_ = create_publisher<sensor_msgs::msg::Image>(output_image_topic, qos);
     camera_info_publisher_ = create_publisher<sensor_msgs::msg::CameraInfo>(
       output_camera_info_topic, qos);
@@ -71,7 +72,6 @@ public:
     camera_info_subscription_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       input_camera_info_topic, qos,
       [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
-        std::lock_guard<std::mutex> lock(camera_info_mutex_);
         latest_camera_info_ = std::move(message);
       });
     image_subscription_ = create_subscription<sensor_msgs::msg::Image>(
@@ -79,6 +79,9 @@ public:
       [this](sensor_msgs::msg::Image::UniquePtr message) {
         handle_image(std::move(message));
       });
+    hd_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    hd_timer_ = create_wall_timer(
+      std::chrono::milliseconds(10), [this]() { publish_hd_frame(); }, hd_group_);
 
     RCLCPP_INFO(
       get_logger(), "Splitting camera stream to %dx%d at up to %.1f FPS and %.1f FPS HD",
@@ -114,26 +117,45 @@ private:
     scaled->header = header;
     scaled->width = static_cast<std::uint32_t>(output_width_);
     scaled->height = static_cast<std::uint32_t>(output_height_);
-    scaled->k[0] *= scale_x;
-    scaled->k[2] *= scale_x;
-    scaled->k[4] *= scale_y;
-    scaled->k[5] *= scale_y;
-    scaled->p[0] *= scale_x;
-    scaled->p[2] *= scale_x;
-    scaled->p[3] *= scale_x;
-    scaled->p[5] *= scale_y;
-    scaled->p[6] *= scale_y;
-    scaled->p[7] *= scale_y;
+    if (scaled->k[0] != 0.0) {
+      // OpenCV resize maps the centers of the source and destination pixels.
+      for (size_t column = 0; column < 3; ++column) {
+        scaled->k[column] = scale_x * source.k[column] + (scale_x - 1) / 2 * source.k[6 + column];
+        scaled->k[3 + column] =
+          scale_y * source.k[3 + column] + (scale_y - 1) / 2 * source.k[6 + column];
+      }
+      for (size_t column = 0; column < 4; ++column) {
+        scaled->p[column] = scale_x * source.p[column] + (scale_x - 1) / 2 * source.p[8 + column];
+        scaled->p[4 + column] =
+          scale_y * source.p[4 + column] + (scale_y - 1) / 2 * source.p[8 + column];
+      }
+    }
     scale_roi(scaled->roi, scale_x, scale_y);
     return scaled;
   }
 
-  void publish_hd_frame(
-    sensor_msgs::msg::Image::UniquePtr & message,
-    bool publish_hd,
-    SteadyClock::time_point now)
+  void queue_hd_frame(sensor_msgs::msg::Image::UniquePtr message, SteadyClock::time_point now)
   {
-    if (!publish_hd) {
+    if (now >= next_hd_publish_ &&
+      (throttled_publisher_->get_subscription_count() > 0 ||
+      throttled_publisher_->get_intra_process_subscription_count() > 0 ||
+      compressed_throttled_publisher_->get_subscription_count() > 0 ||
+      compressed_throttled_publisher_->get_intra_process_subscription_count() > 0))
+    {
+      std::lock_guard<std::mutex> lock(hd_mutex_);
+      pending_hd_ = std::move(message);
+      next_hd_publish_ = next_frame_time(next_hd_publish_, now, throttled_fps_);
+    }
+  }
+
+  void publish_hd_frame()
+  {
+    sensor_msgs::msg::Image::UniquePtr message;
+    {
+      std::lock_guard<std::mutex> lock(hd_mutex_);
+      message = std::move(pending_hd_);
+    }
+    if (!message) {
       return;
     }
     const bool raw_requested = throttled_publisher_->get_subscription_count() > 0 ||
@@ -163,7 +185,6 @@ private:
     if (raw_requested) {
       throttled_publisher_->publish(std::move(message));
     }
-    next_hd_publish_ = next_frame_time(next_hd_publish_, now, throttled_fps_);
   }
 
   void handle_image(sensor_msgs::msg::Image::UniquePtr message)
@@ -174,14 +195,22 @@ private:
     }
 
     const auto now = SteadyClock::now();
-    const bool publish_fast = now >= next_fast_publish_;
-    const bool publish_hd = now >= next_hd_publish_;
+    const bool publish_fast = now + std::chrono::microseconds(500) >= next_fast_publish_;
 
     if (publish_fast) {
       try {
         // The callback owns the image for the lifetime of this view.
         const auto cv_image = cv_bridge::toCvShare(*message, {}, message->encoding);
-        cv::Mat resized;
+        auto scaled_message = std::make_unique<sensor_msgs::msg::Image>();
+        scaled_message->header = message->header;
+        scaled_message->encoding = message->encoding;
+        scaled_message->is_bigendian = std::endian::native == std::endian::big;
+        scaled_message->width = static_cast<std::uint32_t>(output_width_);
+        scaled_message->height = static_cast<std::uint32_t>(output_height_);
+        scaled_message->step = output_width_ * cv_image->image.elemSize();
+        scaled_message->data.resize(static_cast<size_t>(scaled_message->step) * output_height_);
+        cv::Mat resized(output_height_, output_width_, cv_image->image.type(),
+          scaled_message->data.data(), scaled_message->step);
         const bool downscale = output_width_ < cv_image->image.cols &&
           output_height_ < cv_image->image.rows;
         const auto interpolation = downscale ? cv::INTER_AREA : cv::INTER_LINEAR;
@@ -189,18 +218,13 @@ private:
           cv_image->image, resized, cv::Size(output_width_, output_height_), 0.0, 0.0,
           interpolation);
 
-        auto scaled_message = cv_bridge::CvImage(
-          message->header, message->encoding, std::move(resized)).toImageMsg();
-        image_publisher_->publish(
-          std::make_unique<sensor_msgs::msg::Image>(std::move(*scaled_message)));
         next_fast_publish_ = next_frame_time(next_fast_publish_, now, output_fps_);
 
-        sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info;
+        const auto & camera_info = latest_camera_info_;
+        if (camera_info && camera_info->header.frame_id == message->header.frame_id &&
+          static_cast<std::uint64_t>(camera_info->width) * message->height ==
+          static_cast<std::uint64_t>(camera_info->height) * message->width)
         {
-          std::lock_guard<std::mutex> lock(camera_info_mutex_);
-          camera_info = latest_camera_info_;
-        }
-        if (camera_info) {
           const double source_width =
             camera_info->width > 0U ? static_cast<double>(camera_info->width) :
             static_cast<double>(message->width);
@@ -212,26 +236,27 @@ private:
           camera_info_publisher_->publish(
             scaled_camera_info(*camera_info, message->header, scale_x, scale_y));
         } else {
+          if (camera_info) {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+              "Camera calibration and capture have different frames or aspect ratios");
+          }
           auto fallback_info = std::make_unique<sensor_msgs::msg::CameraInfo>();
           fallback_info->header = message->header;
           fallback_info->width = static_cast<std::uint32_t>(output_width_);
           fallback_info->height = static_cast<std::uint32_t>(output_height_);
           camera_info_publisher_->publish(std::move(fallback_info));
         }
+        image_publisher_->publish(std::move(scaled_message));
       } catch (const cv_bridge::Exception & error) {
         RCLCPP_ERROR_THROTTLE(
           get_logger(), *get_clock(), 5000, "Could not convert camera frame: %s", error.what());
-        publish_hd_frame(message, publish_hd, now);
-        return;
       } catch (const cv::Exception & error) {
         RCLCPP_ERROR_THROTTLE(
           get_logger(), *get_clock(), 5000, "Could not resize camera frame: %s", error.what());
-        publish_hd_frame(message, publish_hd, now);
-        return;
       }
     }
 
-    publish_hd_frame(message, publish_hd, now);
+    queue_hd_frame(std::move(message), now);
   }
 
   int output_width_;
@@ -241,7 +266,10 @@ private:
   double throttled_fps_;
   FrameTime next_fast_publish_{};
   FrameTime next_hd_publish_{};
-  std::mutex camera_info_mutex_;
+  std::mutex hd_mutex_;
+  sensor_msgs::msg::Image::UniquePtr pending_hd_;
+  rclcpp::CallbackGroup::SharedPtr hd_group_;
+  rclcpp::TimerBase::SharedPtr hd_timer_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr latest_camera_info_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr image_publisher_;
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_publisher_;

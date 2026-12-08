@@ -45,7 +45,13 @@ aruco_detect:
   dictionary: 2
   max_fps: 0.0
   debug_fps: 10.0
-  adaptive_thresh_constant: 11.0
+  adaptive_thresh_constant: 7.0
+  adaptive_thresh_win_size_min: 3
+  adaptive_thresh_win_size_max: 23
+  adaptive_thresh_win_size_step: 10
+  min_marker_perimeter_rate: 0.0375
+  polygonal_approx_accuracy_rate: 0.03
+  corner_refinement_method: 2  # CONTOUR, as in Clover 5; lower corner error on OpenCV 4.6.
   estimate_poses: true
   send_tf: true
   use_map_markers: true
@@ -60,7 +66,7 @@ optical_flow:
   enabled: true
   roi: 128
   roi_rad: 0.8
-  calc_flow_gyro: false
+  calc_flow_gyro: true   # PX4 v1.13 LPE gyro compensation requires finite samples.
   disable_on_vpe: false
   local_frame: map
   fcu_frame: base_link
@@ -80,18 +86,19 @@ camera_ros:
   role: video
   width: 960
   height: 720
+  sensor_mode: "1296:972"  # OV5647 full-field 2x2 binning; matches the 4:3 calibration.
   format: RGB888  # libcamera RGB888 is ROS bgr8 on this platform.
   frame_id: main_camera_optical
   camera_info_file: fisheye_cam_960x720.yaml
-  AeExposureMode: 1  # ExposureShort, automatic gain and shutter
+  ExposureTimeMode: 1  # Manual shutter. ExposureShort only biases the auto shutter.
+  AnalogueGainMode: 0   # Automatic gain with the shutter held fixed.
+  ExposureTime: 5000   # Microseconds. Normal indoor lighting.
+  # For either preset, comment out the active ExposureTime above before uncommenting:
+  # ExposureTime: 1500  # Bright hall / Clover 5 shutter.
+  # ExposureTime: 8500  # Dim room, more light at the cost of more motion blur.
   Sharpness: 1.5
+  Contrast: 1.0
   NoiseReductionMode: 1  # Fast
-  # Optional fixed exposure for a bright hall:
-  # AeEnable: false
-  # ExposureTimeMode: 1  # Manual on current Jazzy libcamera
-  # AnalogueGainMode: 1
-  # ExposureTime: 2500
-  # AnalogueGain: 4.0
   use_node_time: false  # Preserve sensor capture time in the ROS clock domain.
   FrameDurationLimits: [33333, 33333]
 
@@ -114,7 +121,7 @@ camera_splitter:
   throttled_image_topic: /main_camera/image_raw_throttled
   output_width: 320
   output_height: 240
-  output_fps: 35.0  # Avoid periodic frame drops at 33333 us; the sensor still caps output at 30 Hz.
+  output_fps: 35.0  # Capture is 30 Hz. Leave headroom for callback arrival jitter.
   throttled_fps: 5.0
   jpeg_quality: 85
 

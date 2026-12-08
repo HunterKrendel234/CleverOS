@@ -4,6 +4,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include <cv_bridge/cv_bridge.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <opencv2/aruco.hpp>
 #include <opencv2/calib3d.hpp>
@@ -172,18 +174,22 @@ public:
     parameters.adaptiveThreshWinSizeMax = declare_parameter<int>("adaptive_thresh_win_size_max", 23);
     parameters.adaptiveThreshWinSizeStep =
       declare_parameter<int>("adaptive_thresh_win_size_step", 10);
-    parameters.adaptiveThreshConstant = declare_parameter<double>("adaptive_thresh_constant", 11.0);
+    parameters.adaptiveThreshConstant = declare_parameter<double>("adaptive_thresh_constant", 7.0);
     if (!std::isfinite(parameters.adaptiveThreshConstant)) {
       throw std::invalid_argument("adaptive_thresh_constant must be finite");
     }
     parameters.minMarkerPerimeterRate =
       declare_parameter<double>("min_marker_perimeter_rate", 0.0375);
+    parameters.polygonalApproxAccuracyRate =
+      declare_parameter<double>("polygonal_approx_accuracy_rate", 0.03);
     parameters.cornerRefinementMethod =
-      declare_parameter<int>("corner_refinement_method", cv::aruco::CORNER_REFINE_SUBPIX);
+      declare_parameter<int>("corner_refinement_method", cv::aruco::CORNER_REFINE_CONTOUR);
     if (parameters.adaptiveThreshWinSizeMin < 3 ||
       parameters.adaptiveThreshWinSizeMax < parameters.adaptiveThreshWinSizeMin ||
       parameters.adaptiveThreshWinSizeStep < 1 ||
-      !std::isfinite(parameters.minMarkerPerimeterRate) || parameters.minMarkerPerimeterRate < 0.0)
+      !std::isfinite(parameters.minMarkerPerimeterRate) || parameters.minMarkerPerimeterRate < 0.0 ||
+      !std::isfinite(parameters.polygonalApproxAccuracyRate) ||
+      parameters.polygonalApproxAccuracyRate <= 0.0)
     {
       throw std::invalid_argument("Invalid ArUco threshold window sizes or minimum perimeter rate");
     }
@@ -202,7 +208,7 @@ public:
     detector_parameters_ = cv::makePtr<cv::aruco::DetectorParameters>(parameters);
 #endif
 
-    const auto qos = rclcpp::SensorDataQoS();
+    const auto qos = rclcpp::SensorDataQoS().keep_last(1);
     const auto reliable_qos = rclcpp::QoS(1).transient_local();
     marker_pub_ = create_publisher<MarkerArray>("/aruco_detect/markers", qos);
     debug_pub_ = create_publisher<sensor_msgs::msg::Image>("/aruco_detect/debug", qos);
@@ -222,6 +228,8 @@ public:
     image_sub_ = create_subscription<sensor_msgs::msg::Image>(
       image_topic_, qos,
       [this](sensor_msgs::msg::Image::ConstSharedPtr message) { detect(message); });
+    debug_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    debug_timer_ = create_wall_timer(10ms, [this]() { draw_debug(); }, debug_group_);
     set_length_service_ = create_service<clover_msgs::srv::SetMarkers>(
       "/aruco_detect/set_length_override",
       [this](clover_msgs::srv::SetMarkers::Request::SharedPtr request,
@@ -270,6 +278,44 @@ private:
   using SteadyClock = std::chrono::steady_clock;
   using FrameTime = std::chrono::time_point<SteadyClock, std::chrono::duration<double>>;
 
+  struct DebugFrame
+  {
+    sensor_msgs::msg::Image::ConstSharedPtr image;
+    std::vector<std::vector<cv::Point2f>> corners;
+    std::vector<int> ids;
+    std::vector<std::pair<cv::Vec3d, cv::Vec3d>> poses;
+    cv::Mat matrix, distortion;
+    float axis_length;
+  };
+
+  void draw_debug()
+  {
+    std::optional<DebugFrame> frame;
+    {
+      std::lock_guard<std::mutex> lock(debug_mutex_);
+      frame.swap(pending_debug_);
+    }
+    if (!frame) {
+      return;
+    }
+    try {
+      const auto debug = cv_bridge::toCvCopy(frame->image, sensor_msgs::image_encodings::BGR8);
+      if (!frame->ids.empty()) {
+        cv::aruco::drawDetectedMarkers(debug->image, frame->corners, frame->ids);
+      }
+      for (const auto & [rotation, translation] : frame->poses) {
+        cv::drawFrameAxes(debug->image, frame->matrix, frame->distortion, rotation, translation,
+          frame->axis_length);
+      }
+      auto output = std::make_unique<sensor_msgs::msg::Image>();
+      debug->toImageMsg(*output);
+      debug_pub_->publish(std::move(output));
+    } catch (const std::exception & error) {
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Could not render ArUco debug frame: %s", error.what());
+    }
+  }
+
   void receive_map(const MarkerArray & map)
   {
     map_ids_.clear();
@@ -314,10 +360,11 @@ private:
       detection_period_;
     const bool debug_subscribed = debug_pub_->get_subscription_count() > 0 ||
       debug_pub_->get_intra_process_subscription_count() > 0;
-    const bool publish_debug = debug_subscribed && now >= next_debug_;
-    const bool skip_map_poses = use_map_markers_ && !estimate_map_marker_poses_ && !debug_subscribed;
+    const bool publish_debug = debug_subscribed && now + 500us >= next_debug_;
+    const bool skip_map_poses = use_map_markers_ && !estimate_map_marker_poses_;
     const auto needs_pose = [this, skip_map_poses](int id) {
-        return estimate_poses_ && (!skip_map_poses || !map_ids_.contains(id));
+        return estimate_poses_ && camera_info_->k[0] > 0.0 && camera_info_->k[4] > 0.0 &&
+               (!skip_map_poses || !map_ids_.contains(id));
       };
     try {
       const auto shared_image = cv_bridge::toCvShare(message);
@@ -350,8 +397,13 @@ private:
           } else if (tf_buffer_.canTransform(
               message->header.frame_id, known_vertical_, tf2::TimePointZero))
           {
-            vertical = tf_buffer_.lookupTransform(
+            const auto latest = tf_buffer_.lookupTransform(
               message->header.frame_id, known_vertical_, tf2::TimePointZero);
+            if (std::abs((stamp - rclcpp::Time(latest.header.stamp, stamp.get_clock_type())).seconds())
+              <= transform_timeout_.count())
+            {
+              vertical = latest;
+            }
           }
         } catch (const tf2::TransformException & error) {
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
@@ -367,13 +419,19 @@ private:
         marker.length = static_cast<float>(
           override == length_overrides_.end() ? length_ : override->second);
         set_marker_corners(marker, corners[index]);
+        cv::Vec3d rotation, translation;
         if (needs_pose(ids[index])) {
-          std::vector<cv::Vec3d> rotations, translations;
-          cv::aruco::estimatePoseSingleMarkers(
-            std::vector<std::vector<cv::Point2f>>{corners[index]}, marker.length,
-            camera_matrix_, distortion_, rotations, translations);
-          const auto & rotation = rotations.front();
-          const auto & translation = translations.front();
+          const float half = marker.length / 2.0F;
+          const std::vector<cv::Point3f> square{
+            {-half, half, 0.0F}, {half, half, 0.0F}, {half, -half, 0.0F}, {-half, -half, 0.0F}};
+          if (!cv::solvePnP(square, corners[index], camera_matrix_, distortion_,
+              rotation, translation, false, cv::SOLVEPNP_IPPE_SQUARE) ||
+            !std::isfinite(cv::norm(rotation)) || !std::isfinite(cv::norm(translation)) ||
+            translation[2] <= 0.0)
+          {
+            output.markers.push_back(std::move(marker));
+            continue;
+          }
           marker.pose.position.x = translation[0];
           marker.pose.position.y = translation[1];
           marker.pose.position.z = translation[2];
@@ -403,16 +461,11 @@ private:
       }
       marker_pub_->publish(output);
       if (publish_debug) {
-        const auto debug = cv_bridge::toCvCopy(message, sensor_msgs::image_encodings::BGR8);
-        cv::aruco::drawDetectedMarkers(debug->image, corners, ids);
-        for (const auto & [rotation, translation] : debug_poses) {
-          cv::drawFrameAxes(debug->image, camera_matrix_, distortion_, rotation, translation,
-            static_cast<float>(std::max(length_, 0.01) * 0.5));
-        }
-        auto debug_message = std::make_unique<sensor_msgs::msg::Image>();
-        debug->toImageMsg(*debug_message);
-        debug_pub_->publish(std::move(debug_message));
-        next_debug_ = SteadyClock::now() + debug_period_;
+        std::lock_guard<std::mutex> lock(debug_mutex_);
+        pending_debug_ = DebugFrame{message, std::move(corners), std::move(ids),
+          std::move(debug_poses), camera_matrix_, distortion_,
+          static_cast<float>(std::max(length_, 0.01) * 0.5)};
+        next_debug_ = std::max(next_debug_, FrameTime(now) - debug_period_ / 2) + debug_period_;
       }
     } catch (const cv_bridge::Exception & error) {
       RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Image conversion failed: %s", error.what());
@@ -434,6 +487,10 @@ private:
   std::chrono::duration<double> transform_timeout_{0.1};
   std::set<int> map_ids_;
   std::map<int, double> length_overrides_;
+  std::mutex debug_mutex_;
+  std::optional<DebugFrame> pending_debug_;
+  rclcpp::CallbackGroup::SharedPtr debug_group_;
+  rclcpp::TimerBase::SharedPtr debug_timer_;
 #if CLOVER_HAS_MODERN_ARUCO
   cv::aruco::Dictionary dictionary_;
 #else
@@ -499,7 +556,7 @@ public:
       rebuild_board();
     }
 
-    const auto qos = rclcpp::SensorDataQoS();
+    const auto qos = rclcpp::SensorDataQoS().keep_last(1);
     markers_pub_ = create_publisher<MarkerArray>(
       "/aruco_map/map", rclcpp::QoS(1).transient_local());
     map_image_pub_ = create_publisher<sensor_msgs::msg::Image>(
@@ -767,7 +824,7 @@ private:
       if (tf_buffer_.canTransform(camera_frame, known_vertical_, tf2::TimePointZero)) {
         const auto latest = tf_buffer_.lookupTransform(camera_frame, known_vertical_, tf2::TimePointZero);
         const rclcpp::Time tf_stamp(latest.header.stamp, stamp.get_clock_type());
-        if (std::abs((stamp - tf_stamp).seconds()) <= 0.1) {
+        if (tf_stamp.nanoseconds() == 0 || std::abs((stamp - tf_stamp).seconds()) <= 0.1) {
           return latest.transform.rotation;
         }
       }
@@ -801,7 +858,45 @@ private:
     return should_flip ? -normal.dot(up) : normal.dot(up);
   }
 
-  static constexpr double min_normal_alignment = 0.8191520442889918;  // cos(35 degrees)
+  bool constrain_pose(
+    const cv::Mat & object_points, const cv::Mat & image_points,
+    const geometry_msgs::msg::Quaternion & vertical, cv::Vec3d & r, cv::Vec3d & t) const
+  {
+    const auto orientation = quaternion_from_rvec(r);
+    tf2::Quaternion candidate, aligned;
+    tf2::fromMsg(orientation, candidate);
+    if (normal_alignment(candidate, vertical) <= 0.0) {
+      return false;
+    }
+    tf2::fromMsg(align_to_vertical(orientation, vertical, flip_vertical_, auto_flip_), aligned);
+    const tf2::Matrix3x3 basis(aligned);
+    const cv::Matx33d rotation(
+      basis[0][0], basis[0][1], basis[0][2], basis[1][0], basis[1][1], basis[1][2],
+      basis[2][0], basis[2][1], basis[2][2]);
+    std::vector<cv::Point2f> rays;
+    cv::undistortPoints(image_points, rays, camera_matrix_, distortion_, cv::noArray(), cv::noArray(),
+      cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 20, 1e-10));
+    cv::Mat lhs(2 * object_points.rows, 3, CV_64F, cv::Scalar(0));
+    cv::Mat rhs(2 * object_points.rows, 1, CV_64F);
+    // At fixed attitude, each calibrated bearing gives two linear equations for t.
+    for (int i = 0; i < object_points.rows; ++i) {
+      const auto & point = object_points.at<cv::Point3f>(i);
+      const auto rotated = rotation * cv::Vec3d(point.x, point.y, point.z);
+      lhs.at<double>(2 * i, 0) = 1.0;
+      lhs.at<double>(2 * i, 2) = -rays[i].x;
+      rhs.at<double>(2 * i) = rays[i].x * rotated[2] - rotated[0];
+      lhs.at<double>(2 * i + 1, 1) = 1.0;
+      lhs.at<double>(2 * i + 1, 2) = -rays[i].y;
+      rhs.at<double>(2 * i + 1) = rays[i].y * rotated[2] - rotated[1];
+    }
+    cv::Mat solution;
+    if (!cv::solve(lhs, rhs, solution, cv::DECOMP_SVD)) {
+      return false;
+    }
+    t = cv::Vec3d(solution.at<double>(0), solution.at<double>(1), solution.at<double>(2));
+    cv::Rodrigues(rotation, r);
+    return valid_pose(r, t);
+  }
 
   bool solve_single_marker(
     const cv::Mat & object_points, const cv::Mat & image_points,
@@ -809,10 +904,16 @@ private:
     cv::Vec3d & rotation, cv::Vec3d & translation) const
   {
     std::vector<cv::Vec3d> rotations, translations;
-    std::vector<double> reprojection_errors;
     cv::solvePnPGeneric(
       object_points, image_points, camera_matrix_, distortion_, rotations, translations,
-      false, cv::SOLVEPNP_IPPE, cv::noArray(), cv::noArray(), reprojection_errors);
+      false, cv::SOLVEPNP_IPPE);
+    cv::Vec3d seed_r, seed_t;
+    if (cv::solvePnP(object_points, image_points, camera_matrix_, distortion_,
+        seed_r, seed_t, false, cv::SOLVEPNP_SQPNP))
+    {
+      rotations.push_back(seed_r);
+      translations.push_back(seed_t);
+    }
     const bool recent_pose = previous_orientation_ && stamp >= previous_pose_stamp_ &&
       stamp - previous_pose_stamp_ < rclcpp::Duration::from_seconds(0.5);
     // Within half a pixel, use orientation to distinguish the two planar solutions.
@@ -820,9 +921,7 @@ private:
     std::optional<size_t> best;
     double best_error = 0.0, best_alignment = 0.0;
     for (size_t i = 0; i < rotations.size(); ++i) {
-      // OpenCV reports RMS per coordinate. Use RMS pixel distance for both solvers.
-      const double error = reprojection_errors[i] * std::sqrt(2.0);
-      if (!valid_pose(rotations[i], translations[i]) || !valid_reprojection(error)) {
+      if (!valid_pose(rotations[i], translations[i])) {
         continue;
       }
       const auto orientation = quaternion_from_rvec(rotations[i]);
@@ -831,14 +930,23 @@ private:
       double alignment = 0.0;
       if (vertical) {
         alignment = normal_alignment(candidate, *vertical);
-        if (!(alignment >= min_normal_alignment)) {
+        if (!constrain_pose(object_points, image_points, *vertical, rotations[i], translations[i])) {
           continue;
         }
       } else if (recent_pose) {
         alignment = std::abs(candidate.dot(*previous_orientation_));
+        if (alignment < 0.707106781) {
+          continue;
+        }
       }
-      const bool ambiguous = vertical || (recent_pose &&
-        std::abs(error - best_error) <= ambiguous_error_px);
+      std::vector<cv::Point2f> projected;
+      cv::projectPoints(object_points, rotations[i], translations[i], camera_matrix_, distortion_, projected);
+      const double error = cv::norm(image_points, cv::Mat(projected), cv::NORM_L2) / 2.0;
+      if (!valid_reprojection(error)) {
+        continue;
+      }
+      const bool ambiguous = (vertical || recent_pose) &&
+        std::abs(error - best_error) <= ambiguous_error_px;
       const bool better = ambiguous && alignment != best_alignment ?
         alignment > best_alignment : error < best_error;
       if (!best || better) {
@@ -869,7 +977,7 @@ private:
       if (vertical) {
         tf2::Quaternion q;
         tf2::fromMsg(quaternion_from_rvec(r), q);
-        if (!(normal_alignment(q, *vertical) >= min_normal_alignment)) {
+        if (!(normal_alignment(q, *vertical) > 0.0)) {
           return;
         }
       }
@@ -894,7 +1002,13 @@ private:
       }
     };
     cv::Vec3d seed_r, seed_t;
-    if (cv::solvePnPRansac(object_points, image_points, camera_matrix_, distortion_,
+    if (cv::solvePnP(object_points, image_points, camera_matrix_, distortion_,
+        seed_r, seed_t, false, cv::SOLVEPNP_SQPNP))
+    {
+      consider(seed_r, seed_t);
+    }
+    if (inliers.size() < object_points.total() &&
+      cv::solvePnPRansac(object_points, image_points, camera_matrix_, distortion_,
         seed_r, seed_t, false, ransac_iterations_, static_cast<float>(ransac_reproj_px_),
         0.99, cv::noArray(), cv::SOLVEPNP_SQPNP))
     {
@@ -904,12 +1018,6 @@ private:
     // squares and score each hypothesis against the board, bounding Pi CPU cost.
     for (int i = 0; i < std::min(object_points.rows, 32) && inliers.size() < object_points.total(); i += 4) {
       const auto corners = object_points.rowRange(i, i + 4);
-      if (!std::all_of(
-          corners.begin<cv::Point3f>(), corners.end<cv::Point3f>(),
-          [](const cv::Point3f & corner) {return std::abs(corner.z) <= 1e-4f;}))
-      {
-        continue;
-      }
       std::vector<cv::Vec3d> rotations, translations;
       try {
         cv::solvePnPGeneric(corners, image_points.rowRange(i, i + 4),
@@ -923,7 +1031,8 @@ private:
     }
     if (inliers.size() < (object_points.total() == 8 ? 6U : 8U)) {
       if (object_points.total() != 8 || !cv::solvePnP(object_points, image_points,
-          camera_matrix_, distortion_, rotation, translation, false, cv::SOLVEPNP_ITERATIVE))
+          camera_matrix_, distortion_, rotation, translation, false, cv::SOLVEPNP_ITERATIVE) ||
+        (vertical && !constrain_pose(object_points, image_points, *vertical, rotation, translation)))
       {
         return false;
       }
@@ -951,9 +1060,15 @@ private:
     {
       return false;
     }
+    if (vertical && !constrain_pose(
+        cv::Mat(object_inliers), cv::Mat(image_inliers), *vertical, rotation, translation))
+    {
+      return false;
+    }
     cv::projectPoints(object_inliers, rotation, translation, camera_matrix_, distortion_, projected);
     return valid_reprojection(
-      cv::norm(image_inliers, projected, cv::NORM_L2) / std::sqrt(inliers.size()));
+      cv::norm(image_inliers, projected, cv::NORM_L2) / std::sqrt(inliers.size())) &&
+      valid_reprojection(cv::norm(image_inliers, projected, cv::NORM_INF));
   }
 
   void process(const MarkerArray & detected)
@@ -975,8 +1090,12 @@ private:
           {marker.c3.x, marker.c3.y}, {marker.c4.x, marker.c4.y}});
       }
       cv::Mat object_points, image_points;
+#if CLOVER_HAS_MODERN_ARUCO
+      board_->matchImagePoints(corners, ids, object_points, image_points);
+#else
       cv::aruco::getBoardObjectAndImagePoints(
         board_, corners, ids, object_points, image_points);
+#endif
       const int matched_markers = object_points.rows / 4;
       if (matched_markers == 0) {
         return;
@@ -986,11 +1105,7 @@ private:
       cv::subtract(object_points, center, object_points);
       const auto vertical = find_vertical(detected.header.frame_id, markers_stamp);
       if (!known_vertical_.empty() && !vertical) {
-        RCLCPP_WARN_THROTTLE(
-          get_logger(), *get_clock(), 5000,
-          "Skipping ArUco map pose: known_vertical '%s' transform unavailable",
-          known_vertical_.c_str());
-        return;
+        RCLCPP_DEBUG(get_logger(), "Solving ArUco map pose without the vertical transform");
       }
       cv::Vec3d rotation, translation;
       const bool solved = matched_markers == 1 ?
@@ -1008,15 +1123,14 @@ private:
       transform.transform.rotation = quaternion_from_rvec(rotation);
       tf2::Quaternion raw_orientation;
       tf2::fromMsg(transform.transform.rotation, raw_orientation);
-      if (vertical && !(normal_alignment(raw_orientation, *vertical) >= min_normal_alignment)) {
+      if (!vertical && previous_orientation_ && markers_stamp >= previous_pose_stamp_ &&
+        (markers_stamp - previous_pose_stamp_).seconds() < 0.5 &&
+        std::abs(raw_orientation.dot(*previous_orientation_)) < 0.707106781)
+      {
         return;
       }
       previous_orientation_ = raw_orientation;
       previous_pose_stamp_ = markers_stamp;
-      if (vertical) {
-        transform.transform.rotation = align_to_vertical(
-          transform.transform.rotation, *vertical, flip_vertical_, auto_flip_);
-      }
       tf2::Transform camera_to_center;
       tf2::fromMsg(transform.transform, camera_to_center);
       const auto camera_to_map_origin = camera_to_center *
