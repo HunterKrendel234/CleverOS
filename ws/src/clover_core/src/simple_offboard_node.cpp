@@ -444,7 +444,9 @@ private:
 
   void publish_terrain(double distance_m, const builtin_interfaces::msg::Time & stamp)
   {
-    if (!tf_buffer_.canTransform(local_frame_, body_frame_, tf2::TimePointZero)) {
+    // The range stream can arrive before MAVROS and the body broadcaster populate TF.
+    std::string tf_error;
+    if (!tf_buffer_.canTransform(local_frame_, body_frame_, tf2::TimePointZero, &tf_error)) {
       return;
     }
     try {

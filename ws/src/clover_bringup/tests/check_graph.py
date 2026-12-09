@@ -37,7 +37,8 @@ def stop_component(child):
 
 def check_mavros_parameters(node):
     expected = {
-        "time": {"timesync_mode": "MAVLINK", "timesync_rate": 10.0, "system_time_rate": 1.0},
+        "time": {"timesync_mode": "MAVLINK", "timesync_rate": 5.0, "system_time_rate": 1.0,
+                 "convergence_window": 100, "max_rtt_sample": 10},
         "imu": {"frame_id": "base_link"},
         "local_position": {"frame_id": "map", "tf.send": True, "tf.child_frame_id": "base_link"},
         "vision_pose": {"tf/listen": False},

@@ -6,8 +6,11 @@
   ros__parameters:
     time_ref_source: fcu
     timesync_mode: MAVLINK
-    timesync_avg_alpha: 0.6
-    timesync_rate: 10.0
+    # Reduce probe traffic during PX4 parameter download. At 5 Hz, 100 good
+    # samples take about 20 s; keep the RTT gate tight for sensor timestamps.
+    timesync_rate: 5.0
+    convergence_window: 100
+    max_rtt_sample: 10  # ms
     system_time_rate: 1.0
 /**/global_position:
   ros__parameters:
@@ -55,4 +58,4 @@
         subscriber: true
         id: 1
         orientation: PITCH_270
-        covariance: 1
+        covariance: 1  # MAVLink cm² (1e-4 m²). Preserves PX4 LPE's LPE_LDR_Z fallback.
