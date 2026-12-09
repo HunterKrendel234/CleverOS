@@ -277,7 +277,7 @@ private:
       const bool attitude_jump = have_vpe_ &&
         raw_rotation.angleShortestPath(last_raw_rotation_) > max_attitude_jump;
       const bool reset = !offset_frame_id_.empty() &&
-        (reset_offset_ || !offset_initialized_);
+        (reset_offset_ || !offset_initialized_ || expired);
       const auto local = reset || position_jump || attitude_jump ? fresh_local_pose(stamp) :
         std::nullopt;
       const bool align_offset = reset && local.has_value();
@@ -310,6 +310,12 @@ private:
             heading = heading * flip;
           }
           heading.normalize();
+          if (offset_initialized_ && !reset_offset_ &&
+            heading.angleShortestPath(offset_.getRotation()) > max_attitude_jump)
+          {
+            candidate_.reset();
+            return;
+          }
         }
         // Confirm tracking after a gap while keeping the established transform.
         // Recalculate it only on startup or an explicit reset request.
@@ -365,12 +371,14 @@ private:
   {
     const auto current = now();
     std::lock_guard<std::mutex> lock(mutex_);
+    const bool local_fresh =
+      local_pose_ && (current - local_pose_stamp_) <= force_init_timeout_;
     if (have_vpe_ || current <= last_output_stamp_ ||
-      (local_pose_ && force_init_duration_.nanoseconds() == 0))
+      (local_fresh && force_init_duration_.nanoseconds() == 0))
     {
       return;
     }
-    if (local_pose_ && (current - local_pose_stamp_) <= force_init_timeout_)
+    if (local_fresh)
     {
       if (force_init_started_.nanoseconds() == 0) {
         force_init_started_ = current;
