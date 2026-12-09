@@ -20,40 +20,27 @@ wifi_status() {
         ssid="$(nmcli -g 802-11-wireless.ssid connection show clover-hotspot 2>/dev/null || echo clover-hotspot)"
     elif grep -Fq 'clover-client:' <<<"${active}"; then
         mode="Client"
-        ssid="$(nmcli -t -f ACTIVE,SSID device wifi 2>/dev/null | awk -F: '$1 == "yes" { sub(/^[^:]*:/, ""); print; exit }' || true)"
+        ssid="$(nmcli -g 802-11-wireless.ssid connection show clover-client 2>/dev/null || echo clover-client)"
     else
         mode="Unknown"
         ssid="not connected"
     fi
     if [[ -n ${interface} ]]; then
-        address="$(ip -4 -o addr show dev "${interface}" 2>/dev/null | awk '{print $4}' | paste -sd, -)"
+        address="$(ip -4 -o addr show dev "${interface}" 2>/dev/null | awk '{print $4}' | paste -sd, - || true)"
     else
         address="$(hostname -I 2>/dev/null | xargs || true)"
     fi
     [[ -n ${address} ]] || address="no IPv4 address"
     printf 'Wi-Fi: %s | SSID: %s | IP: %s\n' "${mode}" "${ssid}" "${address}"
-    if [[ ${mode} == "Client" ]]; then
-        printf 'WIFI_MODE=client\n'
-    elif [[ ${mode} == "AP" ]]; then
-        printf 'WIFI_MODE=ap\n'
-    else
-        printf 'WIFI_MODE=unknown\n'
-    fi
 }
 
 show_status() {
     systemctl --no-pager --full status "${SERVICE}" 2>/dev/null | sed -n '1,3p' || true
-    local wifi_line wifi_mode
-    wifi_line="$(wifi_status)"
-    printf '%s\n' "${wifi_line%%$'\n'*}"
-    wifi_mode="$(sed -n 's/^WIFI_MODE=//p' <<<"${wifi_line}")"
+    wifi_status
     if command -v chronyc >/dev/null 2>&1; then
-        chronyc tracking 2>/dev/null | awk -F': ' '/Leap status/ { print "Chrony: " $2; found=1 } END { if (!found) print "Chrony: status unavailable" }'
+        { chronyc tracking 2>/dev/null || true; } | awk -F': ' '/Leap status/ { print "Chrony: " $2; found=1 } END { if (!found) print "Chrony: status unavailable" }'
     else
         printf 'Chrony: not installed\n'
-    fi
-    if [[ ${wifi_mode} != "client" ]]; then
-        printf 'Warning: Wi-Fi is not in Client mode; Clever Show laptop discovery requires both devices on the router LAN.\n'
     fi
 }
 
@@ -68,7 +55,7 @@ case "${command}" in
     off)
         require_root off
         systemctl disable --now "${SERVICE}"
-        echo "Clever Show disabled; standard Clover services remain unchanged."
+        echo "Clever Show disabled."
         ;;
     status)
         show_status

@@ -24,7 +24,7 @@ class Frame:
     action: str = "fly"
 
     def pose_is_valid(self) -> bool:
-        return all(value is not None for value in (self.x, self.y, self.z, self.yaw))
+        return all(math.isfinite(value) for value in (self.x, self.y, self.z)) and not math.isinf(self.yaw)
 
     def get_color(self) -> tuple[int, int, int]:
         return self.red, self.green, self.blue
@@ -61,6 +61,9 @@ class Animation:
 
     def load(self) -> None:
         self.original_frames = []
+        self.transformed_frames = []
+        self.output_frames = []
+        self.output_frames_takeoff = []
         self.id = None
         delay = float(getattr(self.config, "animation_frame_delay", 0.1))
         try:
@@ -95,21 +98,29 @@ class Animation:
         if self.id is None:
             self.id = "No animation id"
         self.state = "OK"
-        self._prepare()
+        try:
+            self._prepare()
+        except (ValueError, TypeError, OverflowError) as exc:
+            self.state = f"Can't prepare animation: {exc}"
 
     @staticmethod
     def _parse_row(row: list[str], delay: float) -> Frame:
         if len(row) != 8:
             raise ValueError(f"frame needs 8 columns, got {len(row)}")
         number, x, y, z, yaw, red, green, blue = row
-        return Frame(int(number), float(x), float(y), float(z), float(yaw),
-                     int(red), int(green), int(blue), float(delay))
+        frame = Frame(int(number), float(x), float(y), float(z), float(yaw),
+                      int(red), int(green), int(blue), float(delay))
+        if not frame.pose_is_valid() or not math.isfinite(delay) or delay <= 0:
+            raise ValueError(f"Invalid pose or delay at frame {number}")
+        return frame
 
     def _prepare(self) -> None:
         yaw_mode = str(getattr(self.config, "animation_yaw", "nan"))
         for frame in self.original_frames:
             if yaw_mode != "animation":
                 frame.yaw = math.radians(float(yaw_mode))
+                if math.isinf(frame.yaw):
+                    raise ValueError("Animation yaw must be finite or NaN")
         ratios = list(getattr(self.config, "animation_ratio", [1.0, 1.0, 1.0]))
         common = list(getattr(self.config, "animation_common_offset", [0.0, 0.0, 0.0]))
         private = list(getattr(self.config, "animation_private_offset", [0.0, 0.0, 0.0]))
@@ -122,8 +133,11 @@ class Animation:
             frame.x = ratios[0] * frame.x + offsets[0]
             frame.y = ratios[1] * frame.y + offsets[1]
             frame.z = ratios[2] * frame.z + offsets[2]
+            if not frame.pose_is_valid():
+                raise ValueError(f"Invalid transformed pose at frame {frame.number}")
 
-        frames = self.transformed_frames
+        # Clever Show detects motion in the CSV before scaling it into the flight frame.
+        frames = self.original_frames
         count = len(frames)
         self.takeoff_index = 0
         for index in range(count - 1):
@@ -161,6 +175,9 @@ class Animation:
         if self.land_index - index > 0:
             self.land_index = index
 
+        self.static_end_index = max(self.route_index, self.static_end_index)
+        self.land_index = max(self.route_index, self.land_index)
+        frames = self.transformed_frames
         takeoff_level = float(getattr(self.config, "animation_takeoff_level", 0.5))
         if frames[0].z < takeoff_level:
             for frame in frames[:self.takeoff_index]:
@@ -230,6 +247,11 @@ class Animation:
                 frames[index].action = "land"
                 frames.insert(index, land_frame)
                 break
+        else:
+            if first_fly is not None and include_takeoff:
+                land_frame = copy.deepcopy(frames[first_fly + 1])
+                land_frame.action = "land"
+                frames.insert(first_fly + 2, land_frame)
 
     def get_output_frames(self, action: str) -> list[Frame]:
         if action == "fly":
@@ -240,12 +262,12 @@ class Animation:
 
     def get_start_frame(self, action: str) -> Frame | None:
         frames = self.get_output_frames(action)
-        return frames[self.start_frame_index] if self.start_frame_index < len(frames) else None
+        return next((frame for frame in frames if frame.action != "stand"), None)
 
     def get_start_action(self, current_height: float = 0.0, state: str = "STANDBY") -> str:
         if not self.output_frames:
             return "error: empty output frames"
-        if _bool(self.config, "animation_check_ground", True) and math.isnan(current_height):
+        if _bool(self.config, "animation_check_ground", True) and not math.isfinite(current_height):
             return "error: bad copter height"
         configured = str(getattr(self.config, "animation_start_action", "auto"))
         if configured == "auto":

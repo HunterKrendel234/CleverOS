@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from clover_show.animation import Animation
-from clover_show.config import ShowConfig
+from clover_show.config import ShowConfig, config_spec
 from clover_show.failsafe_logic import distance3d, evaluate_watchdog
 from clover_show.protocol import (
     StreamDecoder,
@@ -29,6 +30,47 @@ WIFI_SPEC.loader.exec_module(wifi_manager)
 
 
 class ConfigTests(unittest.TestCase):
+    def test_bom_quoted_values_section_comments_and_lists(self):
+        data = ShowConfig.parse(
+            b'\xef\xbb\xbfid = "Drone #2; east" ; trailing comment\n'
+            b'[ANIMATION] # settings\nratio = "1", 2, 3,\n[[OUTPUT]] # phases\nland = "False"\n'
+        )
+        self.assertEqual(data[""]["id"], "Drone #2; east")
+        self.assertEqual(data["ANIMATION"]["ratio"], [1.0, 2.0, 3.0])
+        self.assertFalse(data["ANIMATION"]["OUTPUT"]["land"])
+
+    def test_server_configobj_payload_roundtrips_and_preserves_nested_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "client.ini"
+            config = ShowConfig(path)
+            config.merge({"id": {"__value__": "drone #2"}, "ANIMATION": {
+                "ratio": {"__value__": [2, 3, 4]}, "OUTPUT": {
+                    "route": {"__value__": False}, "land": {"__value__": False, "unchanged": True},
+                },
+            }}, write=True)
+            written = ShowConfig(path)
+            response = written.full_dict()
+            self.assertEqual(response["id"], {"__value__": "drone #2"})
+            self.assertEqual(response["ANIMATION"]["ratio"]["__value__"], [2.0, 3.0, 4.0])
+            self.assertFalse(written.animation_output_route)
+            self.assertTrue(written.animation_output_land)
+            self.assertTrue(config_spec()["ANIMATION"]["OUTPUT"]["route"].startswith("boolean("))
+            config.merge(response, replace=True)
+            self.assertEqual(config.full_dict(), response)
+
+    def test_invalid_config_changes_leave_disk_and_memory_intact(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "client.ini"
+            path.write_bytes(b"[SERVER]\nport = 25000\n")
+            config = ShowConfig(path)
+            for update in ({"SERVER": {"port": 65536}}, {"ANIMATION": {"ratio": [1, 2]}},
+                           {"TELEMETRY": {"frequency": "nan"}}, {"id": "bad\nvalue"}):
+                with self.subTest(update=update), self.assertRaises(ValueError):
+                    config.merge(update, write=True)
+            self.assertEqual(path.read_bytes(), b"[SERVER]\nport = 25000\n")
+            self.assertEqual(config.server_port, 25000)
+            self.assertEqual(config.id, "/hostname")
+
     def test_loads_client_ini_and_nested_output_flags(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "client.ini"
@@ -54,6 +96,15 @@ class ConfigTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_invalid_header_shapes_and_encodings_are_handled(self):
+        for header in (b"[]", b"null", b'{"content-length": 2, "content-type": "json", '
+                       b'"content-encoding": "bogus", "byteorder": "little", "message-type": "message"}'):
+            packet = struct.pack(">H", len(header)) + header + b"{}"
+            with self.subTest(header=header):
+                self.assertIsNone(decode_datagram(packet))
+                with self.assertRaises(ValueError):
+                    StreamDecoder().feed(packet)
+
     def test_action_frame_round_trip_and_exact_header_contract(self):
         packet = create_action_message("server_ip", kwargs={"host": "10.0.0.5", "port": "25000", "id": "show"})
         decoded = decode_datagram(packet)
@@ -91,6 +142,28 @@ class ProtocolTests(unittest.TestCase):
 
 
 class AnimationTests(unittest.TestCase):
+    def test_motion_phases_use_csv_before_scaling_and_static_frames_are_unique(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "animation.csv"
+            config = ShowConfig(path.with_suffix(".ini"))
+            config.set("ANIMATION", "ratio", [0.001, 1.0, 1.0])
+            path.write_text("demo\n0,0,0,0,0,0,0,0\n1,1,0,0,0,0,0,0\n", encoding="utf-8")
+            animation = Animation(path, config)
+            self.assertEqual(animation.takeoff_index, 0)
+            path.write_text("demo\n0,0,0,0,0,0,0,0\n1,0,0,0,0,0,0,0\n", encoding="utf-8")
+            animation.load()
+            self.assertEqual([frame.number for frame in animation.output_frames], [0, 1])
+            self.assertTrue(all(frame.action == "stand" for frame in animation.output_frames))
+
+    def test_invalid_geometry_and_delay_are_rejected_but_nan_yaw_is_supported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "animation.csv"
+            config = ShowConfig(path.with_suffix(".ini"))
+            for row, valid in (("0,1,2,3,nan,0,0,0", True), ("0,nan,2,3,0,0,0,0", False),
+                               ("delay,inf\n0,1,2,3,0,0,0,0", False)):
+                path.write_text(f"demo\n{row}\n", encoding="utf-8")
+                self.assertEqual(Animation(path, config).state == "OK", valid)
+
     def test_csv_frames_delay_records_and_transform(self):
         with tempfile.TemporaryDirectory() as temporary:
             config_path = Path(temporary) / "client.ini"

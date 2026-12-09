@@ -78,12 +78,12 @@ def decode_datagram(data: bytes) -> tuple[dict[str, Any], Any] | None:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     content = data[2 + header_len:]
-    if len(content) != header.get("content-length"):
+    if not isinstance(header, dict) or len(content) != header.get("content-length"):
         return None
     try:
         decoded = json.loads(content.decode(header.get("content-encoding", "utf-8"))) \
             if header.get("content-type") == "json" else content
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, LookupError, TypeError):
         return None
     return header, decoded
 
@@ -98,12 +98,12 @@ def discovery_endpoint(data: bytes) -> tuple[str, int] | None:
         return None
     try:
         kwargs = content["kwargs"]
-        host = str(kwargs["host"])
+        host = kwargs["host"]
         port = int(kwargs["port"])
-        if not host or not 1 <= port <= 65535:
+        if not isinstance(host, str) or not host.strip() or not 1 <= port <= 65535:
             return None
         return host, port
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
 
@@ -131,7 +131,7 @@ class StreamDecoder:
                                     object_pairs_hook=OrderedDict)
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ValueError("Invalid Clever Show JSON header") from exc
-            if any(key not in header for key in self._required_headers):
+            if not isinstance(header, dict) or any(key not in header for key in self._required_headers):
                 raise ValueError("Clever Show header is missing required keys")
             content_len = header["content-length"]
             if not isinstance(content_len, int) or content_len < 0 or content_len > MAX_CONTENT_BYTES:
@@ -145,7 +145,7 @@ class StreamDecoder:
                 try:
                     content = json.loads(payload.decode(header["content-encoding"]),
                                          object_pairs_hook=OrderedDict)
-                except (UnicodeDecodeError, json.JSONDecodeError, LookupError) as exc:
+                except (UnicodeDecodeError, json.JSONDecodeError, LookupError, TypeError) as exc:
                     raise ValueError("Invalid Clever Show JSON content") from exc
             else:
                 content = payload

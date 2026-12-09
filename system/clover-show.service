@@ -1,23 +1,26 @@
 [Unit]
 Description=CopterExpress Clever Show ROS 2 drone client
 Wants=network-online.target
-After=network-online.target NetworkManager.service clover.service chrony.service
+After=network-online.target NetworkManager.service clover-wifi.service clover.service chrony.service
 ConditionPathExists=/home/clover/clover_ws/install/setup.bash
 
 [Service]
 Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 Environment=CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml
-Type=simple
+Environment=ROS_DOMAIN_ID=0
+Type=exec
 User=clover
 Group=clover
 SupplementaryGroups=dialout
-WorkingDirectory=/home/clover
+WorkingDirectory=-/home/clover/clever-show
 Environment=CLOVER_SHOW_CONFIG=/home/clover/clever-show/client.ini
 ExecStartPre=+/usr/bin/install -d -o clover -g clover /home/clover/clever-show
-ExecStartPre=/bin/bash -lc 'if [ ! -e /home/clover/clever-show/client.ini ]; then ln -s /home/clover/clover_ws/install/clover_show/share/clover_show/config/client.ini /home/clover/clever-show/client.ini; fi'
-ExecStart=/bin/bash -lc 'cd /home/clover/clever-show && source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec ros2 run clover_show clover-show-client'
+ExecStartPre=/bin/bash -c 'if [ ! -e /home/clover/clever-show/client.ini ]; then ln -sfn /home/clover/clover_ws/install/clover_show/share/clover_show/config/client.ini /home/clover/clever-show/client.ini; fi'
+ExecStart=/bin/bash -c 'cd /home/clover/clever-show && source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec /home/clover/clover_ws/install/clover_show/lib/clover_show/clover-show-client'
 Restart=on-failure
 RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
 PrivateTmp=true
 
 [Install]

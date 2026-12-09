@@ -11,33 +11,48 @@ import subprocess
 import struct
 import threading
 import time
-from pathlib import Path
+from copy import copy
+from dataclasses import replace
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import rclpy
-from geometry_msgs.msg import PoseStamped, TransformStamped
+from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import TransformStamped
 from geographiclib.geodesic import Geodesic
-from mavros_msgs.msg import Altitude, State, StatusText
-from rclpy.executors import MultiThreadedExecutor
+from mavros_msgs.msg import Altitude, State
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import BatteryState, Range
-from std_msgs.msg import Float64
+from sensor_msgs.msg import BatteryState
+from std_msgs.msg import Bool, Float64
 from tf2_ros import StaticTransformBroadcaster
 
 from .animation import Animation, Frame
-from .config import ShowConfig
+from .config import ShowConfig, atomic_write, config_spec
 from .protocol import StreamDecoder, create_action_message, create_response, discovery_endpoint
-from .ros_control import CloverControl
+from .ros_control import FCU_STATE_TIMEOUT, CloverControl
 
 
 LOG = logging.getLogger("clover_show.client")
 DEFAULT_CONFIG = "/home/clover/clever-show/client.ini"
-DEFAULT_DATA_DIR = "/home/clover/clever-show"
 MAV_STATE_NAMES = {
     0: "UNINIT", 1: "BOOT", 2: "CALIBRATING", 3: "STANDBY", 4: "ACTIVE",
     5: "CRITICAL", 6: "EMERGENCY", 7: "POWEROFF", 8: "TERMINATION",
 }
+
+
+def _config_directory() -> Path:
+    try:
+        return Path(get_package_share_directory("clover_show")) / "config"
+    except LookupError:
+        return Path(__file__).resolve().parents[1] / "config"
+
+
+def _valid_position(telemetry: Any) -> bool:
+    return bool(telemetry and telemetry.connected and all(
+        math.isfinite(value) for value in (telemetry.x, telemetry.y, telemetry.z)))
 
 
 def _quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]:
@@ -58,71 +73,78 @@ class SequenceRunner:
         self._condition = threading.Condition()
         self._thread: threading.Thread | None = None
         self._frames: list[Frame] = []
-        self._start_at = 0.0
+        self._next_at = 0.0
         self._cancelled = False
         self._paused = False
-        self._paused_at = 0.0
+        self._closed = False
         self.last_task = "No task"
 
     def start(self, frames: list[Frame], start_at: float) -> None:
-        self.stop()
+        if not math.isfinite(start_at):
+            raise ValueError("Animation start time must be finite")
+        self.stop(wait=True)
         with self._condition:
+            if self._closed:
+                return
             self._frames = list(frames)
-            self._start_at = float(start_at)
+            self._next_at = start_at
             self._cancelled = False
             self._paused = False
             self._thread = threading.Thread(target=self._run, name="clever-show-animation", daemon=True)
             self._thread.start()
 
-    def stop(self) -> None:
+    @property
+    def cancelled(self) -> bool:
+        with self._condition:
+            return self._cancelled
+
+    def stop(self, *, wait: bool = False, close: bool = False) -> None:
         with self._condition:
             self._cancelled = True
+            self._closed |= close
             self._condition.notify_all()
-        thread = self._thread
-        if thread and thread is not threading.current_thread():
-            thread.join(timeout=0.5)
-        self._thread = None
-        self.last_task = "No task"
+            thread = self._thread
+        if wait and thread and thread is not threading.current_thread():
+            thread.join()
 
     def pause(self) -> None:
         with self._condition:
-            if not self._paused:
-                self._paused = True
-                self._paused_at = time.time()
+            self._paused = True
             self._condition.notify_all()
 
     def resume(self, start_at: float | None = None) -> None:
+        if start_at is not None and not math.isfinite(start_at):
+            raise ValueError("Animation resume time must be finite")
         with self._condition:
             if self._paused:
-                pause_delta = time.time() - self._paused_at
-                self._start_at += pause_delta
-                self._paused = False
-            if start_at is not None and start_at > self._start_at:
-                self._start_at = float(start_at)
+                self._next_at = max(self._next_at, start_at or time.time())
+            self._paused = False
             self._condition.notify_all()
 
     def _run(self) -> None:
-        scheduled = self._start_at
-        for frame in self._frames:
-            with self._condition:
-                while not self._cancelled:
-                    if self._paused:
-                        self._condition.wait()
-                        continue
-                    remaining = scheduled - time.time()
-                    if remaining <= 0:
-                        break
-                    self._condition.wait(timeout=min(remaining, 0.2))
-                if self._cancelled:
-                    return
-            self.last_task = frame.action
-            try:
+        try:
+            for frame in self._frames:
+                with self._condition:
+                    while not self._cancelled:
+                        if self._paused:
+                            self.last_task = "paused"
+                            self._condition.wait()
+                            continue
+                        remaining = self._next_at - time.time()
+                        if remaining <= 0:
+                            break
+                        self.last_task = f"{frame.action} in {remaining:.1f} s"
+                        self._condition.wait(timeout=min(remaining, 0.2))
+                    if self._cancelled:
+                        return
+                    self._next_at += frame.delay
+                    self.last_task = frame.action
                 self._execute(frame)
-            except Exception:
-                LOG.exception("Animation frame %s failed", frame.number)
-                return
-            scheduled += max(0.0, frame.delay)
-        self.last_task = "No task"
+        except Exception:
+            LOG.exception("Animation frame %s failed", frame.number)
+        finally:
+            with self._condition:
+                self.last_task = "No task"
 
 
 class CloverShowNode(Node):
@@ -130,69 +152,78 @@ class CloverShowNode(Node):
         super().__init__("clover_show_client")
         self.config_path = Path(config_path or os.environ.get("CLOVER_SHOW_CONFIG", DEFAULT_CONFIG))
         if not self.config_path.exists():
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                from ament_index_python.packages import get_package_share_directory
-                default = Path(get_package_share_directory("clover_show")) / "config" / "client.ini"
-            except (ImportError, LookupError):
-                default = Path(__file__).resolve().parents[1] / "config" / "client.ini"
-            self.config_path.write_bytes(default.read_bytes())
+            atomic_write(self.config_path, (_config_directory() / "client.ini").read_bytes())
         self.config = ShowConfig(self.config_path)
         self.data_dir = self.config_path.parent
         self.animation_path = self.data_dir / "animation.csv"
-        self.animation = Animation(self.animation_path, self.config)
         self.control = CloverControl(self)
         self.fcu_state: State | None = None
+        self._state_received = -math.inf
+        self._offboard_seen = False
+        self._landing = False
+        self._emergency = False
         self.battery_state: BatteryState | None = None
-        self.range_state: Range | None = None
-        self.statustext: str | None = None
-        self.pose: PoseStamped | None = None
+        self._battery_received = -math.inf
+        self._next_sensor_check = 0.0
+        self._calibration = "NO_INFO"
+        self._battery_params = [None] * 3
         self.amsl_altitude = math.nan
+        self._altitude_received = -math.inf
         self.compass_heading = math.nan
+        self._compass_received = -math.inf
+        self.git_version = self._git_version()
         self.static_broadcaster = StaticTransformBroadcaster(self)
         self.runner = SequenceRunner(self.execute_frame)
-        self._maintenance_lock = threading.Lock()
         self.create_subscription(State, "/mavros/state", self._state_callback, qos_profile_sensor_data)
+        self.create_subscription(Bool, "/emergency", self._emergency_callback, 10)
         self.create_subscription(BatteryState, "/mavros/battery", self._battery_callback, qos_profile_sensor_data)
-        self.create_subscription(Range, "/rangefinder/range", self._range_callback, qos_profile_sensor_data)
-        self.create_subscription(StatusText, "/mavros/statustext/recv", self._statustext_callback,
-                                 qos_profile_sensor_data)
-        self.create_subscription(PoseStamped, "/mavros/local_position/pose", self._pose_callback,
-                                 qos_profile_sensor_data)
         self.create_subscription(Altitude, "/mavros/altitude", self._altitude_callback,
                                  qos_profile_sensor_data)
         self.create_subscription(Float64, "/mavros/global_position/compass_hdg", self._compass_callback,
                                  qos_profile_sensor_data)
         self.network = ShowNetworkClient(self)
-        self.network.start()
+        self.create_timer(1.0, self._publish_gps_frame, callback_group=MutuallyExclusiveCallbackGroup())
+        self.reload_animation()
+        self.get_logger().info(f"Clever Show ROS 2 client ready; animation: {self.animation.state}")
+
+    def reload_animation(self) -> None:
+        self.animation = Animation(self.animation_path, self.config)
         if self.config.flight_frame_id == "floor":
             self._publish_floor_frame()
-            if self.config.floor_frame_parent == "gps":
-                self.create_timer(1.0, self._publish_gps_frame)
-        elif self.config.flight_frame_id == "gps":
-            self.create_timer(1.0, self._publish_gps_frame)
-        self.get_logger().info(f"Clever Show ROS 2 client ready; animation: {self.animation.state}")
 
     def _state_callback(self, message: State) -> None:
         self.fcu_state = message
+        self._state_received = time.monotonic()
+        if self._landing:
+            return
+        if message.connected and message.armed and message.mode == "OFFBOARD":
+            self._offboard_seen = True
+        elif self._offboard_seen or not message.connected:
+            self.runner.stop()
+            self._offboard_seen = False
+
+    def _emergency_callback(self, message: Bool) -> None:
+        self._emergency = message.data
+        if self._emergency:
+            self.runner.stop()
+
+    def connected_state(self) -> State | None:
+        state = self.fcu_state
+        if state and state.connected and time.monotonic() - self._state_received <= FCU_STATE_TIMEOUT:
+            return state
+        return None
 
     def _battery_callback(self, message: BatteryState) -> None:
         self.battery_state = message
-
-    def _range_callback(self, message: Range) -> None:
-        self.range_state = message
-
-    def _statustext_callback(self, message: StatusText) -> None:
-        self.statustext = message.text
-
-    def _pose_callback(self, message: PoseStamped) -> None:
-        self.pose = message
+        self._battery_received = time.monotonic()
 
     def _altitude_callback(self, message: Altitude) -> None:
         self.amsl_altitude = float(message.amsl)
+        self._altitude_received = time.monotonic()
 
     def _compass_callback(self, message: Float64) -> None:
         self.compass_heading = float(message.data)
+        self._compass_received = time.monotonic()
 
     def _publish_floor_frame(self) -> None:
         translation = list(self.config.floor_frame_translation)
@@ -211,24 +242,29 @@ class CloverShowNode(Node):
         self.static_broadcaster.sendTransform(message)
 
     def _publish_gps_frame(self) -> None:
+        frame = self.config.flight_frame_id
+        if (frame != "gps" and (frame != "floor" or self.config.floor_frame_parent != "gps")):
+            return
+        if time.monotonic() - min(self._altitude_received, self._compass_received) > FCU_STATE_TIMEOUT:
+            return
         telemetry = self.control.get_telemetry("map")
         values = (self.amsl_altitude, self.compass_heading)
-        if telemetry is None or not all(math.isfinite(value) for value in values):
+        if not _valid_position(telemetry) or not all(math.isfinite(value) for value in values):
             return
-        coords = (float(telemetry.lat), float(telemetry.lon), float(telemetry.x),
-                  float(telemetry.y), float(telemetry.yaw), self.amsl_altitude,
-                  self.compass_heading)
+        coords = (telemetry.lat, telemetry.lon, telemetry.yaw)
         if not all(math.isfinite(value) for value in coords):
             return
         inverse = Geodesic.WGS84.Inverse(
             coords[0], coords[1], float(self.config.gps_frame_lat), float(self.config.gps_frame_lon))
         distance = inverse["s12"]
         azimuth = math.radians(inverse["azi1"])
+        if not math.isfinite(distance) or not math.isfinite(azimuth):
+            return
         dx, dy = distance * math.sin(azimuth), distance * math.cos(azimuth)
         z = 0.0
         if str(self.config.gps_frame_amsl) != "current":
             try:
-                z = coords[2] - self.amsl_altitude + float(self.config.gps_frame_amsl)
+                z = telemetry.z - self.amsl_altitude + float(self.config.gps_frame_amsl)
             except ValueError:
                 self.get_logger().error("Wrong AMSL height in GPS FRAME config")
                 return
@@ -247,61 +283,75 @@ class CloverShowNode(Node):
         self.static_broadcaster.sendTransform(message)
 
     def telemetry(self) -> dict[str, Any]:
-        result = self.control.get_telemetry(str(self.config.flight_frame_id))
-        fcu_connected = bool(self.fcu_state and self.fcu_state.connected)
-        mode = self.fcu_state.mode if self.fcu_state else "NO_FCU"
-        armed = bool(self.fcu_state and self.fcu_state.armed)
-        position: Any = "NO_POS"
-        ros_telemetry = result if result and fcu_connected else None
-        if ros_telemetry is not None and not math.isnan(float(ros_telemetry.x)):
-            position = (float(ros_telemetry.x), float(ros_telemetry.y), float(ros_telemetry.z),
-                        math.degrees(float(ros_telemetry.yaw)), str(self.config.flight_frame_id))
-        if not fcu_connected:
-            battery: Any = (math.nan, math.nan)
-            fcu_status: Any = "NO_FCU"
-            selfcheck: Any = ["NO_FCU"]
+        state = self.connected_state()
+        frame_id = self.config.flight_frame_id
+        telemetry = self.control.get_telemetry(frame_id) if state else None
+        position = "NO_POS"
+        if _valid_position(telemetry):
+            position = [round(value, 2) for value in (
+                telemetry.x, telemetry.y, telemetry.z, math.degrees(telemetry.yaw))] + [frame_id]
+        start_frame = self.animation.get_start_frame("fly")
+        if start_frame:
+            action = self.start_action(telemetry, state)
+            start_position = [round(value, 2) for value in (
+                start_frame.x, start_frame.y, start_frame.z, start_frame.yaw)] + [
+                    action, round(self.animation.start_time, 2)]
         else:
-            voltage = float(ros_telemetry.voltage) if ros_telemetry is not None else math.nan
-            percent = float(self.battery_state.percentage) if self.battery_state else math.nan
-            battery = (voltage, percent)
-            fcu_status = MAV_STATE_NAMES.get(int(self.fcu_state.system_status), "NO_FCU")
-            check_results = self.selfcheck()
-            selfcheck = check_results if check_results else "OK"
-
-        if ros_telemetry:
-            start_frame = self.animation.get_start_frame("fly")
-            if start_frame:
-                start_action = self.animation.get_start_action(float(ros_telemetry.z), fcu_status)
-                start_position: Any = [start_frame.x, start_frame.y, start_frame.z, start_frame.yaw,
-                                       start_action, self.animation.start_time]
-            else:
-                start_position = [math.nan, math.nan, math.nan, math.nan,
-                                  "error: can't get start pos in animation", math.nan]
-        else:
-            start_position = [math.nan, math.nan, math.nan, math.nan, "error: no telemetry data", math.nan]
-
-        try:
-            repository_dir = Path(__file__).resolve().parents[4]
-            version = subprocess.check_output(["git", "-C", str(repository_dir), "log", "--pretty=format:%h", "-n", "1"],
-                                              stderr=subprocess.DEVNULL, text=True, timeout=1).strip()
-        except (OSError, subprocess.SubprocessError):
-            version = "unknown"
-        config_version = f"{self.config.config_name} V{self.config.config_version}"
+            start_position = [math.nan, math.nan, math.nan, math.nan,
+                              "error: can't get start pos in animation", math.nan]
+        now = time.monotonic()
+        if state and now >= self._next_sensor_check:
+            self._next_sensor_check = now + 5.0
+            self._calibration = self.calibration_status()
+            self._battery_params = self.control.get_params("BAT_V_EMPTY", "BAT_V_CHARGED", "BAT_N_CELLS")
+        elif not state:
+            self._next_sensor_check = 0.0
+            self._battery_params = [None] * 3
         return {
-            "git_version": version,
+            "git_version": self.git_version,
             "animation_info": [self.animation.id, self.animation.state],
-            "battery": battery,
-            "armed": armed,
-            "fcu_status": fcu_status,
-            "calibration_status": self.statustext or "UNKNOWN",
-            "mode": mode,
-            "selfcheck": selfcheck,
+            "battery": self.battery(telemetry) if state else (math.nan, math.nan),
+            "armed": bool(state and state.armed),
+            "fcu_status": MAV_STATE_NAMES.get(state.system_status, "NO_FCU") if state else "NO_FCU",
+            "calibration_status": self._calibration if state else "NO_FCU",
+            "mode": state.mode if state else "NO_FCU",
+            "selfcheck": (self.selfcheck() or "OK") if state else ["NO_FCU"],
             "current_position": position,
             "start_position": start_position,
             "last_task": self.runner.last_task,
             "time_delta": time.time(),
-            "config_version": config_version,
+            "config_version": f"{self.config.config_name} V{self.config.config_version}",
         }
+
+    @staticmethod
+    def _git_version() -> str:
+        try:
+            return subprocess.check_output(
+                ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--short", "HEAD"],
+                stderr=subprocess.DEVNULL, text=True, timeout=1).strip()
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+
+    def start_action(self, telemetry: Any, state: State | None) -> str:
+        if not state or not _valid_position(telemetry):
+            return "error: no telemetry data"
+        return self.animation.get_start_action(
+            telemetry.z, MAV_STATE_NAMES.get(state.system_status, "NO_FCU"))
+
+    def battery(self, telemetry: Any) -> tuple[float, float]:
+        voltage = telemetry.voltage if telemetry and telemetry.connected else math.nan
+        percent = math.nan
+        message = self.battery_state
+        if message and time.monotonic() - self._battery_received <= 3.0:
+            if not math.isfinite(voltage):
+                voltage = message.voltage
+            if 0 <= message.percentage <= 1:
+                percent = message.percentage
+        empty, charged, cells = self._battery_params
+        if (not math.isfinite(percent) and math.isfinite(voltage) and
+                None not in self._battery_params and cells > 0 and charged > empty):
+            percent = max(0.0, min(1.0, (voltage / cells - empty) / (charged - empty)))
+        return round(voltage, 2), round(percent, 2)
 
     def selfcheck(self) -> list[str]:
         service_names = (
@@ -312,17 +362,13 @@ class CloverShowNode(Node):
         )
         failures = []
         for key, service_name in service_names:
-            try:
-                available = self.control.clients[key].wait_for_service(timeout_sec=0.1)
-            except Exception:
-                available = False
-            if not available:
+            if not self.control.clients[key].service_is_ready():
                 failures.append(f"[Ros services]: Err: ROS service {service_name} is not available!")
-        if not self.fcu_state or not self.fcu_state.connected:
+        if not self.connected_state():
             failures.append("[FCU connection]: Err: Flight controller is not connected!")
             return failures
         telemetry = self.control.get_telemetry("body")
-        if telemetry is None:
+        if telemetry is None or not telemetry.connected:
             return failures + ["[FCU connection]: Err: Flight telemetry is not available!"]
         for label, values, limit, prefix in (
             ("Linear velocity estimation", (telemetry.vx, telemetry.vy, telemetry.vz), 0.15,
@@ -330,18 +376,18 @@ class CloverShowNode(Node):
             ("Angular velocity estimation", (telemetry.pitch_rate, telemetry.roll_rate, telemetry.yaw_rate),
              0.05, ("Pitch", "Roll", "Yaw")),
         ):
-            if any(math.isnan(float(value)) for value in values):
+            if any(not math.isfinite(value) for value in values):
                 message = "Velocity estimation is not available" if label.startswith("Linear") else \
                     "Angular velocities estimation is not available"
                 failures.append(f"[{label}]: Err: {message}")
             else:
                 for axis, value in zip(prefix, values):
-                    if float(value) >= limit:
+                    if abs(value) >= limit:
                         suffix = "m/s" if label.startswith("Linear") else "rad/s"
                         failures.append(f"[{label}]: Err: {axis} velocity estimation: {float(value):.3f} {suffix}")
         angles = (telemetry.pitch, telemetry.roll, telemetry.yaw)
-        if any(math.isnan(float(value)) for value in angles):
-            failures.append("[Angles estimation]: Err: Angular velocities estimation is not available")
+        if any(not math.isfinite(value) for value in angles):
+            failures.append("[Angles estimation]: Err: Attitude is not available")
         else:
             for axis, value in zip(("Pitch", "Roll"), angles[:2]):
                 if abs(float(value)) >= math.radians(5.0):
@@ -354,14 +400,15 @@ class CloverShowNode(Node):
     def calibration_status(self) -> str:
         names = ("CAL_GYRO0_ID", "CAL_MAG0_ID", "CAL_ACC0_ID")
         labels = ("gyro", "mag", "acc")
-        responses = [self.control.get_param(name) for name in names]
-        if any(response is None for response in responses):
-            return "NO_INFO"
+        responses = self.control.get_params(*names)
         uncalibrated = [f"{label}: uncalibrated" for label, response in zip(labels, responses)
                         if response == 0]
-        return "; ".join(uncalibrated) if uncalibrated else "OK"
+        return "; ".join(uncalibrated) or ("NO_INFO" if None in responses else "OK")
 
     def load_params(self) -> bool:
+        state = self.connected_state()
+        if not state or state.armed:
+            return False
         path = self.data_dir / "temp.params"
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -370,12 +417,20 @@ class CloverShowNode(Node):
             return False
         result = True
         for row_number, line in enumerate(lines, start=1):
+            if self.control.stopping.is_set() or not (state := self.connected_state()) or state.armed:
+                return False
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
             fields = line.split("\t")
             if len(fields) == 5 and "#" not in fields[0]:
                 try:
                     name = fields[2]
                     kind = int(fields[4])
+                    if kind not in (6, 9):
+                        raise ValueError(f"Unsupported MAV_PARAM_TYPE {kind}")
                     value = int(fields[3]) if kind == 6 else float(fields[3])
+                    if not math.isfinite(value):
+                        raise ValueError("Nonfinite PX4 parameter")
                     response = self.control.set_param(
                         name, integer=value if kind == 6 else None,
                         real=value if kind != 6 else None)
@@ -385,90 +440,120 @@ class CloverShowNode(Node):
                 except ValueError:
                     result = False
                     self.get_logger().warning(f"Could not parse MAVROS parameter at line {row_number}")
-            elif "#" not in fields[0]:
+            else:
                 result = False
                 self.get_logger().warning(f"Could not parse MAVROS parameter line {row_number}")
         return result
 
     def execute_frame(self, frame: Frame) -> None:
+        if self.runner.cancelled or self._emergency:
+            return
         frame_id = str(self.config.flight_frame_id)
         use_leds = bool(self.config.led_use)
-        if frame.action == "stand":
+        if frame.action in ("stand", "led_off"):
             if use_leds:
                 self.control.set_led("fill", *frame.get_color())
             return
-        if frame.action == "takeoff":
-            self.takeoff(float(self.config.flight_takeoff_height), frame_id)
-            return
+        state = self.connected_state()
+        if not state:
+            raise RuntimeError("No fresh FCU state")
         if frame.action == "land":
-            self.land(frame_id=frame_id, use_leds=use_leds)
+            self.land(use_leds=use_leds and self.config.led_land_indication)
+            return
+        if state.armed and state.mode != "OFFBOARD":
+            raise RuntimeError("FCU left OFFBOARD")
+        self._landing = False
+        if frame.action == "takeoff":
+            self.takeoff(self.config.flight_takeoff_height, frame_id)
             return
         if frame.action in ("reach", "reach_arm"):
-            self.reach_point(frame, frame_id, auto_arm=frame.action == "reach_arm")
-        elif frame.action in ("fly", "arm") and frame.pose_is_valid():
+            if not self.reach_point(frame, frame_id, auto_arm=frame.action == "reach_arm"):
+                raise RuntimeError("Clover did not reach the requested point")
+        elif frame.action in ("fly", "arm"):
+            if not frame.pose_is_valid():
+                raise ValueError("Invalid animation pose")
             response = self.control.set_position(x=frame.x, y=frame.y, z=frame.z, yaw=frame.yaw,
                                                  frame_id=frame_id, auto_arm=frame.action == "arm")
-            if response is not None and not response.success:
-                self.get_logger().error(f"Animation set_position failed: {response.message}")
-        if use_leds:
+            if response is None or not response.success:
+                reason = response.message if response else "no service response"
+                raise RuntimeError(f"Animation set_position failed: {reason}")
+        if use_leds and not self.runner.cancelled:
             self.control.set_led("fill", *frame.get_color())
 
     def takeoff(self, height: float, frame_id: str) -> None:
-        if self.config.led_use and self.config.led_takeoff_indication:
+        start = self.control.get_telemetry(frame_id)
+        if not _valid_position(start):
+            raise RuntimeError("Takeoff requires a valid starting pose")
+        use_leds = self.config.led_use and self.config.led_takeoff_indication
+        if use_leds:
             self.control.set_led("wipe", 255, 0, 0)
-        response = self.control.navigate(z=height, yaw=math.nan, speed=1.0, frame_id="body", auto_arm=True)
-        if response is None or not response.success:
-            raise RuntimeError("Clover rejected takeoff setpoint")
-        timeout = float(self.config.flight_takeoff_time)
-        start = time.monotonic()
-        while time.monotonic() - start < timeout:
-            if self.runner._cancelled:
+        climbed = False
+        try:
+            if self.runner.cancelled:
                 return
-            telemetry = self.control.get_telemetry(frame_id)
-            if telemetry and abs(float(telemetry.z)) >= height - 0.2:
-                break
-            time.sleep(0.025)
-        if self.config.led_use and self.config.led_takeoff_indication:
-            self.control.set_led("blink_fast", 0, 255, 0)
+            response = self.control.navigate(z=height, frame_id="body", auto_arm=True)
+            if response is None or not response.success:
+                raise RuntimeError("Clover rejected takeoff setpoint")
+            deadline = time.monotonic() + self.config.flight_takeoff_time
+            while not self.runner.cancelled and self.connected_state():
+                telemetry = self.control.get_telemetry(frame_id)
+                if _valid_position(telemetry) and telemetry.z - start.z >= height - 0.2:
+                    climbed = True
+                    return
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.025)
+            if not self.runner.cancelled:
+                raise RuntimeError("Takeoff climb was not confirmed")
+        finally:
+            if use_leds and not self.runner.cancelled:
+                self.control.set_led("blink_fast" if climbed else "fill", 0, 255 if climbed else 0, 0)
 
     def reach_point(self, frame: Frame, frame_id: str, auto_arm: bool = False) -> bool:
+        if not frame.pose_is_valid() or self.runner.cancelled:
+            return False
         response = self.control.navigate(x=frame.x, y=frame.y, z=frame.z, yaw=frame.yaw,
                                          frame_id=frame_id, auto_arm=auto_arm)
         if response is None or not response.success:
             return False
-        started = time.monotonic()
-        timeout = float(self.config.flight_takeoff_time)
-        while time.monotonic() - started < timeout:
-            if self.runner._cancelled:
-                return False
+        timeout = self.config.flight_takeoff_time if auto_arm else self.config.flight_reach_first_point_time
+        deadline = time.monotonic() + timeout
+        while not self.runner.cancelled and self.connected_state():
             telemetry = self.control.get_telemetry(frame_id)
-            if telemetry:
-                delta = math.sqrt((frame.x - telemetry.x) ** 2 + (frame.y - telemetry.y) ** 2
-                                  + (frame.z - telemetry.z) ** 2)
-                if delta <= 0.2:
-                    return True
+            if _valid_position(telemetry) and math.dist(
+                    (frame.x, frame.y, frame.z), (telemetry.x, telemetry.y, telemetry.z)) <= 0.2:
+                return True
+            if time.monotonic() >= deadline:
+                break
             time.sleep(0.025)
         return False
 
-    def land(self, frame_id: str = "map", use_leds: bool = True) -> None:
-        self.runner.stop()
+    def land(self, use_leds: bool = True) -> None:
+        self._landing = True
+        self._offboard_seen = False
         if use_leds:
-            self.control.set_led("fill", 0, 0, 0)
             self.control.set_led("blink_fast", 255, 0, 0)
-        response = self.control.trigger("land")
-        if response is None or not response.success:
-            self.get_logger().warning("The /land service did not accept the request")
-            return
-        deadline = time.monotonic() + float(self.config.flight_land_timeout)
-        while time.monotonic() < deadline:
-            if self.fcu_state is not None and not self.fcu_state.armed:
-                self.control.trigger("release")
-                break
-            time.sleep(0.1)
-        else:
-            self.control.set_armed(False)
-        if use_leds:
-            self.control.set_led("fill", 0, 0, 0)
+        try:
+            if self.runner.cancelled:
+                return
+            state = self.connected_state()
+            if not state or not state.armed:
+                return
+            if state.mode != "AUTO.LAND":
+                response = self.control.trigger("land")
+                if response is None or not response.success:
+                    raise RuntimeError("The /land service did not accept the request")
+            deadline = time.monotonic() + self.config.flight_land_timeout
+            while not self.runner.cancelled:
+                state = self.connected_state()
+                if state and not state.armed:
+                    return
+                if not state or time.monotonic() >= deadline:
+                    raise RuntimeError("PX4 landing has not been confirmed")
+                time.sleep(0.1)
+        finally:
+            if use_leds and not self.runner.cancelled:
+                self.control.set_led("fill", 0, 0, 0)
 
 
 class ShowNetworkClient:
@@ -483,25 +568,31 @@ class ShowNetworkClient:
         self._discovered: tuple[str, int] | None = None
         self._discovery_event = threading.Event()
         self._stop_event = threading.Event()
-        self._send_lock = threading.Lock()
         self._last_telemetry = 0.0
         self._thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
-        self._attempts = 0
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="clever-show-network", daemon=True)
         self._thread.start()
-        if self.config.broadcast_use:
-            self._discovery_thread = threading.Thread(target=self._discover, name="clever-show-discovery", daemon=True)
-            self._discovery_thread.start()
+        self._discovery_thread = threading.Thread(target=self._discover, name="clever-show-discovery", daemon=True)
+        self._discovery_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
         self._discovery_event.set()
         self._close_socket()
+        for thread in (self._thread, self._discovery_thread):
+            if thread and thread.is_alive():
+                thread.join()
 
     def _discover(self) -> None:
+        while not self._stop_event.is_set():
+            if self.config.broadcast_use:
+                self._listen_for_discovery(self.config.broadcast_port)
+            self._stop_event.wait(0.5)
+
+    def _listen_for_discovery(self, port: int) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -511,42 +602,30 @@ class ShowNetworkClient:
                 except OSError:
                     pass
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            sock.bind(("", int(self.config.broadcast_port)))
+            sock.bind(("", port))
             sock.settimeout(0.5)
-            while not self._stop_event.is_set():
+            while (not self._stop_event.is_set() and self.config.broadcast_use and
+                   self.config.broadcast_port == port):
                 try:
-                    packet, _address = sock.recvfrom(max(65535, int(self.config.server_buffer_size)))
+                    packet, _address = sock.recvfrom(65535)
                 except socket.timeout:
                     continue
                 except OSError:
                     break
                 endpoint = discovery_endpoint(packet)
-                if endpoint is None:
+                if endpoint is None or endpoint == self._discovered or self.connected:
                     continue
-                with self._send_lock:
-                    self._discovered = endpoint
-                    self.config.set("SERVER", "host", endpoint[0])
-                    self.config.set("SERVER", "port", endpoint[1])
-                    self.config.save()
+                self._discovered = endpoint
                 self._discovery_event.set()
-                self._repair_chrony(endpoint[0])
                 self.node.get_logger().info(f"Discovered Clever Show server at {endpoint[0]}:{endpoint[1]}")
         except OSError as exc:
             self.node.get_logger().warning(f"UDP discovery listener unavailable: {exc}")
         finally:
             sock.close()
 
-    def _repair_chrony(self, host: str) -> None:
-        if not self.config.ntp_use:
-            return
-        try:
-            subprocess.run(["chronyc", "add", "server", host, "iburst"],
-                           check=False, capture_output=True, text=True, timeout=2)
-        except (OSError, subprocess.SubprocessError):
-            self.node.get_logger().debug("chrony server update was not available")
-
     def _connect(self) -> socket.socket | None:
-        endpoint = self._discovered or (str(self.config.server_host), int(self.config.server_port))
+        configured = (self.config.server_host, self.config.server_port)
+        endpoint = (self._discovered if self.config.broadcast_use else None) or configured
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(2.0)
         try:
@@ -558,26 +637,29 @@ class ShowNetworkClient:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 5)
             sock.connect(endpoint)
             sock.settimeout(0.25)
+            if endpoint != configured:
+                try:
+                    self.config.merge({"SERVER": {"host": endpoint[0], "port": endpoint[1]}}, write=True)
+                except OSError as exc:
+                    self.node.get_logger().warning(f"Could not save discovered server: {exc}")
+                self._repair_chrony(endpoint[0])
             self.node.get_logger().info(f"Connected to Clever Show server {endpoint[0]}:{endpoint[1]}")
             return sock
-        except OSError as exc:
+        except (OSError, UnicodeError, ValueError) as exc:
             self.node.get_logger().debug(f"Clever Show server {endpoint[0]}:{endpoint[1]} is unavailable: {exc}")
             sock.close()
             return None
 
     def _run(self) -> None:
         while not self._stop_event.is_set() and rclpy.ok():
+            self._discovery_event.clear()
             sock = self._connect()
             if sock is None:
-                self._attempts += 1
-                if self.config.broadcast_use and self._attempts >= 3:
-                    self._discovery_event.clear()
-                    self._discovery_event.wait(6.0)
-                    self._attempts = 0
-                else:
-                    self._stop_event.wait(2.0)
+                self._discovery_event.wait(2.0)
                 continue
-            self._attempts = 0
+            if self._stop_event.is_set():
+                sock.close()
+                break
             self.server_socket = sock
             self.connected = True
             decoder = StreamDecoder()
@@ -627,8 +709,7 @@ class ShowNetworkClient:
         if not sock:
             return
         try:
-            with self._send_lock:
-                sock.sendall(packet)
+            sock.sendall(packet)
         except OSError as exc:
             self.node.get_logger().warning(f"Could not send to Clever Show server: {exc}")
             self._close_socket()
@@ -656,17 +737,14 @@ class ShowNetworkClient:
             except (KeyError, OSError):
                 return
         elif request_name == "id":
-            new_id = kwargs.get("new_id")
-            if new_id:
-                self.config.set("", "id", str(new_id), write=True)
-                self.client_id = self.config.client_id()
+            self._set_id(kwargs.get("new_id"))
             value = self.client_id
         elif request_name == "clover_dir":
             value = "/home/clover/clover_ws"
         elif request_name == "config":
             value = {"config": self.config.full_dict()}
             if kwargs.get("send_configspec"):
-                value["configspec"] = {}
+                value["configspec"] = config_spec()
         elif request_name == "time":
             try:
                 value = self._ntp_time() if self.config.ntp_use else time.time()
@@ -678,30 +756,30 @@ class ShowNetworkClient:
         elif request_name == "anim_id":
             value = self.node.animation.id
         elif request_name == "selfcheck":
-            value = self.node.selfcheck() if self.node.fcu_state and self.node.fcu_state.connected else \
-                "NOT_CONNECTED_TO_FCU"
+            value = (self.node.selfcheck() or "OK") if self.node.connected_state() else "NOT_CONNECTED_TO_FCU"
         elif request_name == "batt_voltage":
             telemetry = self.node.control.get_telemetry("body")
-            value = float(telemetry.voltage) if telemetry else math.nan
+            value = float(telemetry.voltage) if telemetry and telemetry.connected else math.nan
         elif request_name == "cell_voltage":
             telemetry = self.node.control.get_telemetry("body")
-            value = float(telemetry.cell_voltage) if telemetry else math.nan
+            value = float(telemetry.cell_voltage) if telemetry and telemetry.connected else math.nan
         elif request_name == "sys_status":
-            value = (MAV_STATE_NAMES.get(int(self.node.fcu_state.system_status), "NO_FCU")
-                     if self.node.fcu_state else "NO_FCU")
+            state = self.node.connected_state()
+            value = MAV_STATE_NAMES.get(state.system_status, "NO_FCU") if state else "NO_FCU"
         elif request_name == "cal_status":
-            value = self.node.calibration_status() if self.node.fcu_state and self.node.fcu_state.connected \
+            value = self.node.calibration_status() if self.node.connected_state() \
                 else "NOT_CONNECTED_TO_FCU"
         elif request_name == "position":
             telemetry = self.node.control.get_telemetry(str(self.config.flight_frame_id))
             value = ("{:.2f} {:.2f} {:.2f} {:.1f} {}".format(
                 telemetry.x, telemetry.y, telemetry.z, math.degrees(telemetry.yaw), self.config.flight_frame_id)
-                if telemetry else "NO_POS")
+                if _valid_position(telemetry) else "NO_POS")
         elif request_name in ("calibrate_gyro", "calibrate_level"):
             params = [0.0] * 7
             params[0 if request_name == "calibrate_gyro" else 4] = 1.0 if request_name == "calibrate_gyro" else 2.0
-            state_level = int(self.node.fcu_state.system_status) if self.node.fcu_state else 255
-            response = self.node.control.command_long(241, tuple(params)) if state_level <= 3 else None
+            state = self.node.connected_state()
+            response = (self.node.control.command_long(241, tuple(params))
+                        if state and not state.armed and state.system_status <= 3 else None)
             value = self.node.calibration_status() if response and response.success else "CALIBRATION_COMMAND_FAILED"
         elif request_name == "load_params":
             value = self.node.load_params()
@@ -721,57 +799,78 @@ class ShowNetworkClient:
         seconds, fraction = struct.unpack("!II", response[40:48])
         return seconds + fraction / 2**32 - 2208988800
 
+    def _data_file(self, filepath: str) -> Path:
+        name = PureWindowsPath(filepath).name
+        if name not in {"animation.csv", "client.ini", "temp.params"}:
+            raise OSError("Clever Show file request is outside allowed config directory")
+        return self.node.config_path if name == "client.ini" else self.node.data_dir / name
+
     def _read_file(self, filepath: str) -> bytes:
-        candidate = self.node.data_dir / Path(filepath).name
+        candidate = self._data_file(filepath)
         resolved = candidate.resolve()
-        if resolved.parent != self.node.data_dir.resolve() or resolved.name not in {
-            "animation.csv", "client.ini", "temp.params"
-        }:
+        if resolved.parent != self.node.data_dir.resolve() and not (
+                candidate == self.node.config_path and resolved == (_config_directory() / "client.ini").resolve()):
             raise OSError("Clever Show file request is outside allowed config directory")
         return resolved.read_bytes()
 
     def _receive_file(self, header: dict[str, Any], content: bytes) -> None:
-        name = Path(str(header.get("filepath", ""))).name
-        if name not in {"animation.csv", "client.ini", "temp.params"}:
-            self.node.get_logger().warning(f"Ignoring transferred Clever Show file {name!r}")
-            return
-        target = self.node.data_dir / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-        if name == "client.ini":
-            self.config.load()
-        self.node.animation = Animation(self.node.animation_path, self.config)
+        target = self._data_file(str(header.get("filepath", "")))
+        if target == self.node.config_path:
+            data = self.config.parse(content)
+            self.node.runner.stop(wait=True)
+            atomic_write(target, content)
+            self.config.data = data
+            self._config_changed()
+        else:
+            atomic_write(target, content)
+            if target == self.node.animation_path:
+                self.node.reload_animation()
+
+    def _config_changed(self) -> None:
+        self._discovered = None
+        self.client_id = self.config.client_id()
+        self.node.reload_animation()
+
+    def _set_id(self, new_id: Any) -> None:
+        if new_id is not None:
+            self.config.set("", "id", str(new_id), write=True)
+            self.client_id = self.config.client_id()
 
     def _action(self, action: str, kwargs: dict[str, Any]) -> None:
         try:
             if action == "config":
                 mode = kwargs.get("mode", "modify")
-                self.config.merge(kwargs.get("config", {}), replace=mode == "rewrite")
-                self.config.save()
-                self.config.load()
-                self.node.animation = Animation(self.node.animation_path, self.config)
+                if mode not in {"modify", "rewrite"}:
+                    raise ValueError(f"Unknown config mode {mode}")
+                candidate = copy(self.config)
+                candidate.merge(kwargs["config"], replace=mode == "rewrite", write=True)
+                self.node.runner.stop(wait=True)
+                self.config.data = candidate.data
+                self._config_changed()
+            elif action == "id":
+                self._set_id(kwargs.get("new_id"))
             elif action == "execute":
                 command = kwargs.get("command")
                 if command:
                     subprocess.Popen(str(command), shell=True, cwd=self.node.data_dir,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif action == "update_animation":
-                self.node.animation = Animation(self.node.animation_path, self.config)
+                self.node.reload_animation()
             elif action == "move_start":
                 self._move_animation_start()
             elif action == "reset_start":
                 current = list(self.config.animation_private_offset)
-                self.config.set("ANIMATION", "private_offset", [0.0, 0.0, current[2]], write=True)
+                self._animation_offset([0.0, 0.0, current[2]])
             elif action == "set_z_to_ground":
                 telemetry = self.node.control.get_telemetry(str(self.config.flight_frame_id))
-                if telemetry:
+                if _valid_position(telemetry):
                     offset = list(self.config.animation_private_offset)
                     offset[2] = float(telemetry.z)
-                    self.config.set("ANIMATION", "private_offset", offset, write=True)
+                    self._animation_offset(offset)
             elif action == "reset_z_offset":
                 offset = list(self.config.animation_private_offset)
                 offset[2] = 0.0
-                self.config.set("ANIMATION", "private_offset", offset, write=True)
+                self._animation_offset(offset)
             elif action == "service_restart":
                 self._restart_service(str(kwargs["name"]))
             elif action == "repair_chrony":
@@ -781,20 +880,22 @@ class ShowNetworkClient:
             elif action == "led_fill":
                 self.node.control.set_led("fill", kwargs.get("red", 0), kwargs.get("green", 0), kwargs.get("blue", 0))
             elif action == "takeoff":
-                self.node.runner.start([Frame(0, 0, 0, float(self.config.flight_takeoff_height), math.nan,
-                                              0, 255, 0, 0, "takeoff")], time.time())
+                self._queue_takeoff(Frame(0, 0, 0, self.config.flight_takeoff_height, math.nan,
+                                          0, 255, 0, 0, "takeoff"))
             elif action == "takeoff_z":
                 self._takeoff_z(float(kwargs["z"]))
             elif action == "land":
                 self.node.runner.start([Frame(0, 0, 0, 0, math.nan, 255, 0, 0, 0, "land")], time.time())
             elif action == "emergency_land":
+                self.node.runner.stop()
                 response = self.node.control.trigger("emergency_land")
                 if response:
                     self.node.get_logger().info(f"Emergency landing request: {response.message}")
             elif action == "disarm":
-                self.node.runner.stop()
-                self.node.control.set_armed(False)
-                self.node.control.trigger("release")
+                self.node.runner.stop(wait=True)
+                response = self.node.control.set_armed(False)
+                if response and response.success:
+                    self.node.control.trigger("release")
             elif action == "stop":
                 self.node.runner.stop()
             elif action == "pause":
@@ -804,7 +905,7 @@ class ShowNetworkClient:
             elif action == "start":
                 self._start_animation(float(kwargs["time"]))
             elif action == "flip":
-                self._flip()
+                self.node.get_logger().warning("Flip is unavailable in Clover Show on Jazzy")
             elif action == "test":
                 self.node.get_logger().info("Clever Show protocol test command received")
             elif action == "update_repo":
@@ -817,47 +918,50 @@ class ShowNetworkClient:
                 self._run_background(["sudo", "-n", "systemctl", "reboot"])
             else:
                 self.node.get_logger().warning(f"Unknown Clever Show action {action}")
-        except (KeyError, TypeError, ValueError) as exc:
+        except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
             self.node.get_logger().error(f"Invalid {action} command: {exc}")
 
     def _start_animation(self, start_time: float) -> None:
-        telemetry = self.node.control.get_telemetry(str(self.config.flight_frame_id))
         if self.node.animation.state != "OK":
             self.node.get_logger().error(f"start: bad animation state: {self.node.animation.state}")
             return
-        action = self.node.animation.get_start_action(
-            float(telemetry.z) if telemetry else math.nan,
-            "ACTIVE" if self.node.fcu_state and self.node.fcu_state.armed else "STANDBY")
+        state = self.node.connected_state()
+        if not state or self.node._emergency or (state.armed and state.mode != "OFFBOARD"):
+            self.node.get_logger().warning("Animation start requires a connected FCU ready for OFFBOARD")
+            return
+        telemetry = self.node.control.get_telemetry(self.config.flight_frame_id)
+        action = self.node.start_action(telemetry, state)
         frames = self.node.animation.get_output_frames(action)
         if action.startswith("error") or not frames:
             self.node.get_logger().error(f"start: no playable frames: {action}")
             return
+        if self.config.led_use:
+            frames = [*frames, replace(frames[-1], red=0, green=0, blue=0, delay=0, action="led_off")]
         self.node.runner.start(frames, start_time)
 
     def _takeoff_z(self, z: float) -> None:
         telemetry = self.node.control.get_telemetry(str(self.config.flight_frame_id))
-        if telemetry:
-            frame = Frame(0, float(telemetry.x), float(telemetry.y), z, math.nan, 0, 255, 0, 0, "reach_arm")
+        if _valid_position(telemetry) and math.isfinite(z):
+            self._queue_takeoff(Frame(0, telemetry.x, telemetry.y, z, math.nan, 0, 255, 0, 0, "reach_arm"))
+
+    def _queue_takeoff(self, frame: Frame) -> None:
+        state = self.node.connected_state()
+        if state and not self.node._emergency and (not state.armed or state.mode == "OFFBOARD"):
             self.node.runner.start([frame], time.time())
 
     def _move_animation_start(self) -> None:
-        start_frame = self.node.animation.get_start_frame("fly")
         telemetry = self.node.control.get_telemetry(str(self.config.flight_frame_id))
-        if start_frame and telemetry:
+        action = self.node.start_action(telemetry, self.node.connected_state())
+        start_frame = self.node.animation.get_start_frame(action)
+        if start_frame and _valid_position(telemetry):
             offset = list(self.config.animation_private_offset)
             offset[0] += float(telemetry.x) - start_frame.x
             offset[1] += float(telemetry.y) - start_frame.y
-            self.config.set("ANIMATION", "private_offset", offset, write=True)
-            self.node.animation = Animation(self.node.animation_path, self.config)
+            self._animation_offset(offset)
 
-    def _flip(self) -> None:
-        telemetry = self.node.control.get_telemetry(str(self.config.flight_frame_id))
-        if not telemetry or float(telemetry.z) < 2.0:
-            self.node.get_logger().warning("Cannot flip below 2 m")
-            return
-        self.node.control.set_rates(thrust=1.0)
-        time.sleep(0.1)
-        self.node.control.set_rates(roll_rate=30.0, thrust=0.2)
+    def _animation_offset(self, offset: list[float]) -> None:
+        self.config.set("ANIMATION", "private_offset", offset, write=True)
+        self.node.reload_animation()
 
     @staticmethod
     def _run_background(command: list[str]) -> None:
@@ -888,8 +992,8 @@ class ShowNetworkClient:
         if not self.config.ntp_use:
             return
         try:
-            subprocess.run(["chronyc", "add", "server", host, "iburst"],
-                           check=False, capture_output=True, text=True, timeout=2)
+            subprocess.run(["sudo", "-n", "chronyc", "add", "server", host, "iburst"],
+                           check=True, capture_output=True, text=True, timeout=2)
         except (OSError, subprocess.SubprocessError):
             self.node.get_logger().debug("chrony server update was not available")
 
@@ -898,19 +1002,26 @@ def main(args=None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     rclpy.init(args=args)
     from .failsafe import FailsafeNode
-    client = CloverShowNode()
-    failsafe = FailsafeNode()
+    client = failsafe = None
     executor = MultiThreadedExecutor(num_threads=4)
-    executor.add_node(client)
-    executor.add_node(failsafe)
     try:
+        client = CloverShowNode()
+        failsafe = FailsafeNode(config=client.config)
+        executor.add_node(client)
+        executor.add_node(failsafe)
+        client.network.start()
         executor.spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        client.network.stop()
-        client.runner.stop()
+        if client:
+            client.runner.stop(close=True)
+            client.control.stopping.set()
+            client.network.stop()
+            client.runner.stop(wait=True)
         executor.shutdown()
-        client.destroy_node()
-        failsafe.destroy_node()
-        rclpy.shutdown()
+        if client:
+            client.destroy_node()
+        if failsafe:
+            failsafe.destroy_node()
+        rclpy.try_shutdown()
