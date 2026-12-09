@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <mavros_msgs/msg/optical_flow_rad.hpp>
 #include <opencv2/calib3d.hpp>
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -44,6 +46,7 @@ public:
   explicit OpticalFlowNode(const rclcpp::NodeOptions & options)
   : Node("optical_flow", options), tf_buffer_(get_clock())
   {
+    cv::setNumThreads(1);
     enabled_ = declare_parameter<bool>("enabled", true);
     roi_px_ = declare_parameter<int>("roi", 128);
     roi_rad_ = declare_parameter<double>("roi_rad", 0.0);
@@ -73,6 +76,7 @@ public:
       [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
         // CameraInfo is republished with each image. Rebuild only when calibration changes.
         if (camera_info_ && camera_info_->k == message->k && camera_info_->d == message->d &&
+          camera_info_->header.frame_id == message->header.frame_id &&
           camera_info_->width == message->width && camera_info_->height == message->height)
         {
           return;
@@ -81,7 +85,7 @@ public:
         distortion_ = cv::Mat(message->d, true);
         camera_info_ = std::move(message);
         roi_initialized_ = false;
-        previous_.release();
+        previous_stamp_.reset();
       });
     image_sub_ = create_subscription<sensor_msgs::msg::Image>(
       image_topic_, qos,
@@ -118,7 +122,7 @@ public:
           if (param.get_name() == "enabled" && param.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
             enabled_ = param.as_bool();
             if (!enabled_) {
-              previous_.release();
+              previous_stamp_.reset();
             }
           }
         }
@@ -201,7 +205,7 @@ private:
     const geometry_msgs::msg::TransformStamped & camera_to_fcu) const
   {
     try {
-      const auto previous = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, previous_stamp_);
+      const auto previous = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, *previous_stamp_);
       const auto current = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, stamp);
       tf2::Quaternion previous_rotation, current_rotation, fcu_rotation;
       tf2::fromMsg(previous.transform.rotation, previous_rotation);
@@ -214,7 +218,7 @@ private:
       return tf2::quatRotate(fcu_rotation, tf2::Vector3(delta.x(), delta.y(), delta.z()) * scale);
     } catch (const tf2::TransformException &) {
       // MAVROS can deliver angular rates before it has a local position transform.
-      return imu_rotation(previous_stamp_, stamp);
+      return imu_rotation(*previous_stamp_, stamp);
     }
   }
 
@@ -233,7 +237,7 @@ private:
     {
       return;
     }
-    previous_.release();
+    previous_stamp_.reset();
     last_vpe_received_ = SteadyClock::now();
   }
 
@@ -264,17 +268,17 @@ private:
     const std_msgs::msg::Header & header, const cv::Mat & image,
     double shift_x, double shift_y, double quality)
   {
-    if (debug_pub_->get_subscription_count() == 0 &&
-      debug_pub_->get_intra_process_subscription_count() == 0)
-    {
-      return;
-    }
-    cv::Mat overlay = image.clone();
+    auto debug = std::make_unique<sensor_msgs::msg::Image>();
+    debug->header = header;
+    debug->encoding = sensor_msgs::image_encodings::MONO8;
+    debug->width = image.cols;
+    debug->height = image.rows;
+    debug->step = debug->width;
+    debug->data.resize(static_cast<size_t>(debug->step) * debug->height);
+    cv::Mat overlay(image.size(), CV_8UC1, debug->data.data(), debug->step);
+    image.copyTo(overlay);
     draw_flow(overlay, shift_x, shift_y, quality);
-    auto debug = cv_bridge::CvImage(
-      header, sensor_msgs::image_encodings::MONO8, std::move(overlay)).toImageMsg();
-    debug_pub_->publish(
-      std::make_unique<sensor_msgs::msg::Image>(std::move(*debug)));
+    debug_pub_->publish(std::move(debug));
   }
 
   cv::Rect calculate_roi(
@@ -317,12 +321,27 @@ private:
     if (!enabled_ || !message) {
       return;
     }
+    const auto subscribed = [](const auto & publisher) {
+        return publisher->get_intra_process_subscription_count() > 0 ||
+               publisher->get_subscription_count() > 0;
+      };
+    const bool send_flow = subscribed(flow_pub_);
+    const bool send_velocity = subscribed(velocity_pub_);
+    const bool send_shift = subscribed(shift_pub_);
+    const bool send_debug = subscribed(debug_pub_);
+    if (!send_flow && !send_velocity && !send_shift && !send_debug) {
+      previous_stamp_.reset();
+      return;
+    }
     if (disable_on_vpe_ && last_vpe_received_ &&
       SteadyClock::now() - *last_vpe_received_ < std::chrono::milliseconds(300))
     {
       return;
     }
     const rclcpp::Time stamp(message->header.stamp, get_clock()->get_clock_type());
+    if (stamp.nanoseconds() == 0 || (previous_stamp_ && stamp <= *previous_stamp_)) {
+      return;
+    }
     const auto & info = camera_info_;
     if (!info || info->header.frame_id != message->header.frame_id) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Waiting for camera info");
@@ -342,9 +361,11 @@ private:
       const auto & distortion = distortion_;
       const auto shared_image = cv_bridge::toCvShare(message);
       cv::Mat view = shared_image->image;
-      if (!roi_initialized_) {
+      if (!roi_initialized_ || view.size() != image_size_) {
         roi_ = calculate_roi(*message, *info, matrix, distortion);
+        image_size_ = view.size();
         roi_initialized_ = true;
+        previous_stamp_.reset();
       }
       if (roi_.width > 0) {
         view = view(roi_);
@@ -359,31 +380,46 @@ private:
         view = cv_bridge::cvtColor(std::make_shared<cv_bridge::CvImage>(
             message->header, shared_image->encoding, view), sensor_msgs::image_encodings::MONO8)->image;
       }
-      cv::Mat current;
-      view.convertTo(current, CV_32F);
-      if (previous_.empty() || (stamp - previous_stamp_).seconds() > 0.1 || stamp <= previous_stamp_) {
-        previous_ = std::move(current);
+      if (hann_.size() != view.size()) {
+        cv::createHanningWindow(hann_, view.size(), CV_32F);
+        dft_bias_ = cv::Point2d(0.5 * (cv::getOptimalDFTSize(view.cols) % 2),
+            0.5 * (cv::getOptimalDFTSize(view.rows) % 2));
+      }
+      // Window each image once. OpenCV 4.6 can modify both inputs when it
+      // applies the window internally to an ROI that needs no DFT padding.
+      view.convertTo(current_, CV_32F);
+      cv::multiply(current_, hann_, current_);
+      const auto advance = [&]() {
+        std::swap(current_, previous_);
         previous_stamp_ = stamp;
-        cv::createHanningWindow(hann_, previous_.size(), CV_32F);
+      };
+      if (!previous_stamp_ || (stamp - *previous_stamp_).seconds() > 0.1) {
+        advance();
         return;
       }
 
       double response = 0.0;
-      // OpenCV 4.6 can apply the window in place when the ROI needs no DFT padding.
-      auto shift = cv::phaseCorrelate(previous_.clone(), current.clone(), hann_, &response);
       // The FFT peak is shifted by floor(size / 2), but OpenCV subtracts it from
       // size / 2.0. Odd padded dimensions introduce a half-pixel DC bias.
-      shift.x -= 0.5 * (cv::getOptimalDFTSize(current.cols) % 2);
-      shift.y -= 0.5 * (cv::getOptimalDFTSize(current.rows) % 2);
+      const auto shift = cv::phaseCorrelate(previous_, current_, cv::noArray(), &response) - dft_bias_;
       if (!std::isfinite(shift.x) || !std::isfinite(shift.y) || !std::isfinite(response)) {
-        previous_.release();
+        previous_stamp_.reset();
         return;
       }
-      geometry_msgs::msg::Vector3Stamped shift_message;
-      shift_message.header = message->header;
-      shift_message.vector.x = shift.x;
-      shift_message.vector.y = shift.y;
-      shift_pub_->publish(shift_message);
+      if (send_shift) {
+        geometry_msgs::msg::Vector3Stamped shift_message;
+        shift_message.header = message->header;
+        shift_message.vector.x = shift.x;
+        shift_message.vector.y = shift.y;
+        shift_pub_->publish(shift_message);
+      }
+      if (send_debug) {
+        publish_debug(message->header, view, shift.x, shift.y, response);
+      }
+      if (!send_flow && !send_velocity) {
+        advance();
+        return;
+      }
 
       const bool has_roi = roi_.width > 0 && roi_.height > 0;
       const double ref_x = has_roi ?
@@ -392,8 +428,8 @@ private:
       const double ref_y = has_roi ?
         static_cast<double>(roi_.y) + 0.5 * static_cast<double>(roi_.height) :
         static_cast<double>(message->height) / 2.0;
-      std::vector<cv::Point2d> distorted{{ref_x, ref_y}, {shift.x + ref_x, shift.y + ref_y}};
-      std::vector<cv::Point2d> undistorted(2);
+      const std::array<cv::Point2d, 2> distorted{{{ref_x, ref_y}, {shift.x + ref_x, shift.y + ref_y}}};
+      std::array<cv::Point2d, 2> undistorted;
       cv::undistortPoints(distorted, undistorted, matrix, distortion, cv::noArray(), matrix);
       const double flow_x = std::atan2(
         undistorted[1].x - undistorted[0].x, matrix.at<double>(0, 0));
@@ -412,59 +448,61 @@ private:
         tf2::doTransform(flow_camera, flow_fcu, camera_to_fcu);
       } catch (const tf2::TransformException & error) {
         RCLCPP_DEBUG(get_logger(), "Flow transform unavailable: %s", error.what());
-        previous_ = std::move(current);
-        previous_stamp_ = stamp;
-        publish_debug(message->header, view, shift.x, shift.y, response);
+        advance();
         return;
       }
 
-      const auto integration = stamp - previous_stamp_;
-      if (integration.nanoseconds() <= 0) {
-        previous_ = std::move(current);
-        previous_stamp_ = stamp;
-        return;
+      const auto integration = stamp - *previous_stamp_;
+      if (send_flow) {
+        publish_flow(message->header, flow_fcu, camera_to_fcu, stamp, integration, response);
       }
-      flow_.header = message->header;
-      flow_.header.frame_id = fcu_frame_id_;
-      flow_.integration_time_us = static_cast<uint32_t>(integration.nanoseconds() / 1000);
-      flow_.integrated_x = static_cast<float>(flow_fcu.vector.x);
-      flow_.integrated_y = static_cast<float>(flow_fcu.vector.y);
-      flow_.integrated_xgyro = static_cast<float>(flow_gyro_default_);
-      flow_.integrated_ygyro = static_cast<float>(flow_gyro_default_);
-      flow_.integrated_zgyro = static_cast<float>(flow_gyro_default_);
-      flow_.quality = static_cast<uint8_t>(std::clamp(response * 255.0, 0.0, 255.0));
-      if (calc_flow_gyro_) {
-        const auto gyro = flow_rotation(message->header.frame_id, stamp, camera_to_fcu);
-        if (gyro && std::isfinite(gyro->length2())) {
-          flow_.integrated_xgyro = static_cast<float>(gyro->x());
-          flow_.integrated_ygyro = static_cast<float>(gyro->y());
-          flow_.integrated_zgyro = static_cast<float>(gyro->z());
-        }
+      if (send_velocity) {
+        geometry_msgs::msg::TwistStamped velocity;
+        velocity.header.stamp = message->header.stamp;
+        velocity.header.frame_id = fcu_frame_id_;
+        velocity.twist.angular.x = flow_fcu.vector.x / integration.seconds();
+        velocity.twist.angular.y = flow_fcu.vector.y / integration.seconds();
+        velocity_pub_->publish(velocity);
       }
-      if (!calc_flow_gyro_ || (std::isfinite(flow_.integrated_xgyro) &&
-        std::isfinite(flow_.integrated_ygyro) && std::isfinite(flow_.integrated_zgyro)))
-      {
-        flow_pub_->publish(flow_);
-      } else {
-        RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 5000,
-          "Waiting for a finite flow gyro sample for PX4 v1.13 LPE");
-      }
-
-      geometry_msgs::msg::TwistStamped velocity;
-      velocity.header.stamp = message->header.stamp;
-      velocity.header.frame_id = fcu_frame_id_;
-      velocity.twist.angular.x = flow_fcu.vector.x / integration.seconds();
-      velocity.twist.angular.y = flow_fcu.vector.y / integration.seconds();
-      velocity_pub_->publish(velocity);
-
-      previous_ = std::move(current);
-      previous_stamp_ = stamp;
-      publish_debug(message->header, view, shift.x, shift.y, response);
+      advance();
     } catch (const cv_bridge::Exception & error) {
       RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Image conversion failed: %s", error.what());
     } catch (const cv::Exception & error) {
       RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "OpenCV failed: %s", error.what());
     }
+  }
+
+  void publish_flow(
+    const std_msgs::msg::Header & header, const geometry_msgs::msg::Vector3Stamped & flow_fcu,
+    const geometry_msgs::msg::TransformStamped & camera_to_fcu, const rclcpp::Time & stamp,
+    const rclcpp::Duration & integration, double response)
+  {
+    flow_.header = header;
+    flow_.header.frame_id = fcu_frame_id_;
+    flow_.integration_time_us = static_cast<uint32_t>(integration.nanoseconds() / 1000);
+    flow_.integrated_x = static_cast<float>(flow_fcu.vector.x);
+    flow_.integrated_y = static_cast<float>(flow_fcu.vector.y);
+    flow_.integrated_xgyro = static_cast<float>(flow_gyro_default_);
+    flow_.integrated_ygyro = static_cast<float>(flow_gyro_default_);
+    flow_.integrated_zgyro = static_cast<float>(flow_gyro_default_);
+    flow_.quality = static_cast<uint8_t>(std::clamp(response * 255.0, 0.0, 255.0));
+    if (calc_flow_gyro_) {
+      const auto gyro = flow_rotation(header.frame_id, stamp, camera_to_fcu);
+      if (gyro && std::isfinite(gyro->length2())) {
+        flow_.integrated_xgyro = static_cast<float>(gyro->x());
+        flow_.integrated_ygyro = static_cast<float>(gyro->y());
+        flow_.integrated_zgyro = static_cast<float>(gyro->z());
+      }
+    }
+    if (!calc_flow_gyro_ || (std::isfinite(flow_.integrated_xgyro) &&
+      std::isfinite(flow_.integrated_ygyro) && std::isfinite(flow_.integrated_zgyro)))
+    {
+      flow_pub_->publish(flow_);
+    } else {
+      RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Waiting for a finite flow gyro sample for PX4 v1.13 LPE");
+    }
+
   }
 
   bool enabled_{true};
@@ -476,8 +514,10 @@ private:
   double flow_gyro_default_{NAN};
   std::string local_frame_id_, fcu_frame_id_, image_topic_, camera_info_topic_;
   cv::Rect roi_;
-  cv::Mat previous_, hann_, gray_, camera_matrix_, distortion_;
-  rclcpp::Time previous_stamp_{0, 0, RCL_ROS_TIME};
+  cv::Size image_size_;
+  cv::Point2d dft_bias_;
+  cv::Mat previous_, current_, hann_, gray_, camera_matrix_, distortion_;
+  std::optional<rclcpp::Time> previous_stamp_;
   std::optional<SteadyClock::time_point> last_vpe_received_;
   std::deque<AngularRate> rates_;
   mavros_msgs::msg::OpticalFlowRad flow_;

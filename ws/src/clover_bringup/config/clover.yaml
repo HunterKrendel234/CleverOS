@@ -43,7 +43,7 @@ aruco_map:
 aruco_detect:
   enabled: true
   dictionary: 2
-  max_fps: 0.0
+  max_fps: 15.0  # Camera and optical flow keep the 30 Hz capture cadence.
   debug_fps: 10.0
   adaptive_thresh_constant: 7.0
   adaptive_thresh_win_size_min: 3
@@ -51,7 +51,7 @@ aruco_detect:
   adaptive_thresh_win_size_step: 10
   min_marker_perimeter_rate: 0.0375
   polygonal_approx_accuracy_rate: 0.03
-  corner_refinement_method: 2  # CONTOUR, as in Clover 5; lower corner error on OpenCV 4.6.
+  corner_refinement_method: 1  # SUBPIX avoids the CONTOUR assertion in OpenCV 4.6.
   estimate_poses: true
   send_tf: true
   use_map_markers: true
@@ -80,7 +80,7 @@ vpe_publisher:
   child_frame: base_link
   force_init: true
   force_init_timeout: 5.0
-  force_init_duration: 5.0
+  force_init_duration: 0.0  # Stop zero poses as soon as a valid FCU local pose is available.
 
 camera_ros:
   role: video
