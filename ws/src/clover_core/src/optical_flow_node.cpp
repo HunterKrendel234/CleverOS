@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -38,8 +37,6 @@
 namespace clover_core
 {
 
-using SteadyClock = std::chrono::steady_clock;
-
 class OpticalFlowNode final : public rclcpp::Node
 {
 public:
@@ -50,7 +47,7 @@ public:
     enabled_ = declare_parameter<bool>("enabled", true);
     roi_px_ = declare_parameter<int>("roi", 128);
     roi_rad_ = declare_parameter<double>("roi_rad", 0.0);
-    calc_flow_gyro_ = declare_parameter<bool>("calc_flow_gyro", true);
+    calc_flow_gyro_ = declare_parameter<bool>("calc_flow_gyro", false);
     flow_gyro_default_ = declare_parameter<double>("flow_gyro_default", NAN);
     disable_on_vpe_ = declare_parameter<bool>("disable_on_vpe", false);
     local_frame_id_ = declare_parameter<std::string>("local_frame", "map");
@@ -224,7 +221,8 @@ private:
 
   void receive_vpe(const std_msgs::msg::Header & header, const geometry_msgs::msg::Pose & pose)
   {
-    const auto age = (now() - rclcpp::Time(header.stamp, get_clock()->get_clock_type())).seconds();
+    const rclcpp::Time stamp(header.stamp, get_clock()->get_clock_type());
+    const auto age = (now() - stamp).seconds();
     if (age < -0.05 || age > 0.3) {
       return;
     }
@@ -237,8 +235,9 @@ private:
     {
       return;
     }
-    previous_stamp_.reset();
-    last_vpe_received_ = SteadyClock::now();
+    if (!last_vpe_stamp_ || stamp > *last_vpe_stamp_) {
+      last_vpe_stamp_ = stamp;
+    }
   }
 
   static cv::Mat camera_matrix(const sensor_msgs::msg::CameraInfo & info)
@@ -286,7 +285,7 @@ private:
     const cv::Mat & matrix, const cv::Mat & distortion)
   {
     cv::Rect roi;
-    if (roi_rad_ > 0.0) {
+    if (roi_rad_ != 0.0) {
       const auto radius = std::sin(roi_rad_ / 2.0);
       std::vector<cv::Point3f> rays{
         {-static_cast<float>(radius), -static_cast<float>(radius),
@@ -296,8 +295,9 @@ private:
       std::vector<cv::Point2f> pixels;
       cv::projectPoints(rays, cv::Vec3d(0, 0, 0), cv::Vec3d(0, 0, 0), matrix, distortion, pixels);
       if (pixels.size() == 2) {
-        roi = cv::Rect(cv::Point2i(cvRound(pixels[0].x), cvRound(pixels[0].y)),
-            cv::Point2i(cvRound(pixels[1].x), cvRound(pixels[1].y)));
+        roi = cv::Rect(
+          cv::Point2i(std::lround(pixels[0].x), std::lround(pixels[0].y)),
+          cv::Point2i(std::lround(pixels[1].x), std::lround(pixels[1].y)));
       }
     } else if (roi_px_ > 0) {
       roi = cv::Rect(static_cast<int>(image.width) / 2 - roi_px_ / 2,
@@ -333,12 +333,12 @@ private:
       previous_stamp_.reset();
       return;
     }
-    if (disable_on_vpe_ && last_vpe_received_ &&
-      SteadyClock::now() - *last_vpe_received_ < std::chrono::milliseconds(300))
+    const rclcpp::Time stamp(message->header.stamp, get_clock()->get_clock_type());
+    if (disable_on_vpe_ && last_vpe_stamp_ && (stamp - *last_vpe_stamp_).seconds() < 0.1)
     {
+      previous_stamp_.reset();
       return;
     }
-    const rclcpp::Time stamp(message->header.stamp, get_clock()->get_clock_type());
     if (stamp.nanoseconds() == 0 || (previous_stamp_ && stamp <= *previous_stamp_)) {
       return;
     }
@@ -421,13 +421,10 @@ private:
         return;
       }
 
-      const bool has_roi = roi_.width > 0 && roi_.height > 0;
-      const double ref_x = has_roi ?
-        static_cast<double>(roi_.x) + 0.5 * static_cast<double>(roi_.width) :
-        static_cast<double>(message->width) / 2.0;
-      const double ref_y = has_roi ?
-        static_cast<double>(roi_.y) + 0.5 * static_cast<double>(roi_.height) :
-        static_cast<double>(message->height) / 2.0;
+      // Clover measures displacement at the full image center even with an ROI.
+      // Undistort both endpoints to account for the scaled CameraInfo pixel centers.
+      const double ref_x = message->width / 2U;
+      const double ref_y = message->height / 2U;
       const std::array<cv::Point2d, 2> distorted{{{ref_x, ref_y}, {shift.x + ref_x, shift.y + ref_y}}};
       std::array<cv::Point2d, 2> undistorted;
       cv::undistortPoints(distorted, undistorted, matrix, distortion, cv::noArray(), matrix);
@@ -506,7 +503,7 @@ private:
   }
 
   bool enabled_{true};
-  bool calc_flow_gyro_{true};
+  bool calc_flow_gyro_{false};
   bool disable_on_vpe_{false};
   bool roi_initialized_{false};
   int roi_px_{128};
@@ -518,7 +515,7 @@ private:
   cv::Point2d dft_bias_;
   cv::Mat previous_, current_, hann_, gray_, camera_matrix_, distortion_;
   std::optional<rclcpp::Time> previous_stamp_;
-  std::optional<SteadyClock::time_point> last_vpe_received_;
+  std::optional<rclcpp::Time> last_vpe_stamp_;
   std::deque<AngularRate> rates_;
   mavros_msgs::msg::OpticalFlowRad flow_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;

@@ -4,6 +4,8 @@ import argparse
 from contextlib import ExitStack
 import os
 import signal
+import socket
+import struct
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -15,6 +17,7 @@ import yaml
 from ament_index_python.packages import get_package_share_directory
 import cv2
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from mavros_msgs.msg import OpticalFlowRad
 import numpy as np
 import rclpy
 from rclpy.duration import Duration
@@ -37,11 +40,10 @@ def stop_component(child):
 
 def check_mavros_parameters(node):
     expected = {
-        "time": {"timesync_mode": "MAVLINK", "timesync_rate": 5.0, "system_time_rate": 1.0,
+        "time": {"timesync_mode": "MAVLINK", "timesync_rate": 10.0, "system_time_rate": 1.0,
                  "convergence_window": 100, "max_rtt_sample": 10},
-        "imu": {"frame_id": "base_link"},
+        "imu": {"frame_id": "base_link", "angular_velocity_stdev": 0.00034906585039886593},
         "local_position": {"frame_id": "map", "tf.send": True, "tf.child_frame_id": "base_link"},
-        "vision_pose": {"tf/listen": False},
         "px4flow": {"frame_id": "px4flow", "ranger_min_range": 0.3, "ranger_max_range": 5.0},
         "setpoint_raw": {"thrust_scaling": 1.0},
     }
@@ -57,6 +59,51 @@ def check_mavros_parameters(node):
             assert actual == params, (plugin, actual, params)
         finally:
             node.destroy_client(client)
+
+
+def read_mavlink(peer, message_id, layout, deadline):
+    while time.monotonic() < deadline:
+        peer.settimeout(max(0.001, deadline - time.monotonic()))
+        try:
+            packet = peer.recv(4096)
+        except TimeoutError:
+            break
+        if len(packet) >= 12 and packet[0] == 0xFD:
+            received_id, start = int.from_bytes(packet[7:10], "little"), 10
+        elif len(packet) >= 8 and packet[0] == 0xFE:
+            received_id, start = packet[5], 6
+        else:
+            continue
+        if received_id == message_id:
+            # MAVLink 2 can truncate trailing zero bytes and append extension fields.
+            size = struct.calcsize(layout)
+            payload = packet[start:start + min(packet[1], size)]
+            return struct.unpack(layout, payload.ljust(size, b"\0"))
+    raise AssertionError(f"MAVLink message {message_id} did not arrive on loopback")
+
+
+def check_mavros_flow(node, peer, reliable):
+    publisher = node.create_publisher(OpticalFlowRad, "/mavros/px4flow/raw/send", reliable)
+    try:
+        deadline = time.monotonic() + 5.0
+        while not publisher.get_subscription_count():
+            assert time.monotonic() < deadline, "MAVROS flow subscriber did not match"
+            rclpy.spin_once(node, timeout_sec=0.1)
+        sample = OpticalFlowRad(
+            integration_time_us=33333, integrated_x=0.125, integrated_y=0.25,
+            integrated_xgyro=0.03125, integrated_ygyro=0.0625, integrated_zgyro=0.5,
+            time_delta_distance_us=0, distance=-1.0, quality=123,
+        )
+        sample.header.stamp = node.get_clock().now().to_msg()
+        sample.header.frame_id = "base_link"
+        publisher.publish(sample)
+        _, duration, x, y, gx, gy, gz, range_age, distance, temperature, _, quality = read_mavlink(
+            peer, 106, "<QI5fIfhBB", time.monotonic() + 5.0)
+        assert (duration, range_age, distance, temperature, quality) == (33333, 0, -1.0, 0, 123)
+        np.testing.assert_allclose((x, y, gx, gy, gz), (0.125, -0.25, 0.03125, -0.0625, -0.5),
+                                   atol=1e-6, rtol=0)
+    finally:
+        node.destroy_publisher(publisher)
 
 
 def main():
@@ -89,10 +136,13 @@ def main():
         with ExitStack() as cleanup:
             commands = [["ros2", "component", "standalone", *component] for component in components]
             if args.mavros:
+                peer = cleanup.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                peer.bind(("127.0.0.1", 0))
+                peer_port = peer.getsockname()[1]
                 config = Path(cleanup.enter_context(TemporaryDirectory())) / "graph.yaml"
                 config.write_text(yaml.safe_dump({
                     "features": {"camera": False, "mavros": True, "web": True, "aruco_vpe": False},
-                    "mavros": {"fcu_url": "udp://127.0.0.1:14550@127.0.0.1:14555"},
+                    "mavros": {"fcu_url": f"udp://127.0.0.1:14550@127.0.0.1:{peer_port}"},
                 }), encoding="utf-8")
                 commands.append(["ros2", "launch", "clover_bringup", "clover.launch.py",
                                  f"config_file:={config}"])
@@ -124,6 +174,7 @@ def main():
                     assert all(child.poll() is None for child in children), "ROS graph process exited"
                     rclpy.spin_once(node, timeout_sec=0.1)
                 check_mavros_parameters(node)
+                check_mavros_flow(node, peer, reliable)
                 range_pub = node.create_publisher(Range, "/rangefinder/valid", qos_profile_sensor_data)
                 try:
                     while (not range_pub.get_subscription_count() or
@@ -190,6 +241,11 @@ def main():
             if args.pose_cov:
                 covariance = np.asarray(output.pose.covariance).reshape(6, 6)
                 np.testing.assert_array_equal(covariance, np.diag([0.005, 0.005, 0.01, 0.01, 0.01, 0.01]))
+            if args.mavros:
+                _, x, y, z, roll, pitch, yaw = read_mavlink(
+                    peer, 102, "<Q6f", time.monotonic() + 5.0)
+                np.testing.assert_allclose((x, y, z, roll, pitch, yaw),
+                                           (0.0, 0.5, 0.0, 0.0, 0.0, np.pi / 2), atol=1e-6, rtol=0)
 
             # A repeated short position jump and a pure 180-degree yaw outlier must
             # leave the last accepted pose unchanged.

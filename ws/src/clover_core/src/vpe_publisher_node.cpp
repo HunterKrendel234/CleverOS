@@ -14,11 +14,9 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <std_srvs/srv/trigger.hpp>
-#include <tf2/LinearMath/Matrix3x3.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
 #include <tf2/LinearMath/Transform.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
-#include <tf2/utils.hpp>
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/qos.hpp>
 #include <tf2_ros/static_transform_broadcaster.hpp>
@@ -46,7 +44,7 @@ public:
     force_init_timeout_ = rclcpp::Duration::from_seconds(
       declare_parameter<double>("force_init_timeout", 5.0));
     force_init_duration_ = rclcpp::Duration::from_seconds(
-      declare_parameter<double>("force_init_duration", 0.0));
+      declare_parameter<double>("force_init_duration", 5.0));
     max_jump_m_ = declare_parameter<double>("max_jump_m", 1.5);
     if (!std::isfinite(max_jump_m_) || max_jump_m_ < 0.0) {
       throw std::invalid_argument("max_jump_m must be finite and nonnegative");
@@ -144,7 +142,7 @@ private:
   struct OffsetCandidate
   {
     tf2::Vector3 position;
-    tf2::Quaternion heading;
+    tf2::Quaternion rotation;
     bool align_offset;
   };
 
@@ -297,39 +295,30 @@ private:
         }
       }
       if (align_offset || (expired && !offset_frame_id_.empty())) {
-        tf2::Quaternion heading = raw_rotation;
+        tf2::Transform candidate_offset = offset_;
+        tf2::Quaternion candidate_rotation = raw_rotation;
         if (align_offset) {
-          constexpr double kPi = 3.14159265358979323846;
-          const tf2::Quaternion delta = local->getRotation() * raw_rotation.inverse();
-          const bool ceiling_flipped = tf2::Matrix3x3(delta).getColumn(2).z() < 0.0;
-          tf2::Quaternion flip;
-          flip.setRPY(kPi, 0.0, 0.0);
-          const tf2::Quaternion unflipped = ceiling_flipped ? (delta * flip.inverse()) : delta;
-          heading.setRPY(0.0, 0.0, tf2::getYaw(unflipped));
-          if (ceiling_flipped) {
-            heading = heading * flip;
-          }
-          heading.normalize();
+          // Reconstruct the same local <- detected-map transform as the v0.25 TF lookup.
+          candidate_offset = *local * vpe_transform.inverse();
+          candidate_rotation = candidate_offset.getRotation();
           if (offset_initialized_ && !reset_offset_ &&
-            heading.angleShortestPath(offset_.getRotation()) > max_attitude_jump)
+            candidate_rotation.angleShortestPath(offset_.getRotation()) > max_attitude_jump)
           {
             candidate_.reset();
             return;
           }
         }
-        // Confirm tracking after a gap while keeping the established transform.
-        // Recalculate it only on startup or an explicit reset request.
+        // Confirm tracking before applying a startup, reset, or expired offset.
         const double max_candidate_angle = align_offset ? 0.087266463 : 0.261799388;
         if (!candidate_ || candidate_->align_offset != align_offset ||
           raw_position.distance2(candidate_->position) > 0.25 ||
-          heading.angleShortestPath(candidate_->heading) > max_candidate_angle)
+          candidate_rotation.angleShortestPath(candidate_->rotation) > max_candidate_angle)
         {
-          candidate_ = OffsetCandidate{raw_position, heading, align_offset};
+          candidate_ = OffsetCandidate{raw_position, candidate_rotation, align_offset};
           return;
         }
         if (align_offset) {
-          offset_ = tf2::Transform(
-            heading, local->getOrigin() - tf2::quatRotate(heading, raw_position));
+          offset_ = candidate_offset;
           geometry_msgs::msg::TransformStamped offset_tf;
           offset_tf.header.frame_id = local_frame_id_;
           offset_tf.header.stamp = header.stamp;
@@ -373,18 +362,20 @@ private:
     std::lock_guard<std::mutex> lock(mutex_);
     const bool local_fresh =
       local_pose_ && (current - local_pose_stamp_) <= force_init_timeout_;
-    if (have_vpe_ || current <= last_output_stamp_ ||
-      (local_fresh && force_init_duration_.nanoseconds() == 0))
-    {
+    if (have_vpe_) {
+      zero_timer_->cancel();
       return;
     }
-    if (local_fresh)
-    {
+    if (current <= last_output_stamp_) {
+      return;
+    }
+    if (local_fresh) {
       if (force_init_started_.nanoseconds() == 0) {
         force_init_started_ = current;
         RCLCPP_INFO(get_logger(), "got local position; publishing force-init zero pose");
       }
       if ((current - force_init_started_) >= force_init_duration_) {
+        zero_timer_->cancel();
         return;
       }
     } else {
