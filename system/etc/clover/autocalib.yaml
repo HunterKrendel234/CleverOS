@@ -1,5 +1,6 @@
 autocalib_node:
   ros__parameters:
+    start_paused: true
     startup_delay_sec: 30.0
     interval_sec: 120.0
     state_timeout_sec: 5.0
@@ -7,6 +8,8 @@ autocalib_node:
     require_ground_rangefinder: true
     range_timeout_sec: 2.0
     max_ground_range_m: 0.25
+    # Automatic runs use a tighter ground clearance limit than manual runs.
+    max_periodic_ground_range_m: 0.08
     max_range_delta_m: 0.04
     timeout_sec: 45.0
     command_id: 241

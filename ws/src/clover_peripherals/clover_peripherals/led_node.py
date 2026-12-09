@@ -10,8 +10,7 @@ from typing import Any
 import rclpy
 from clover_msgs.msg import LedState
 from clover_msgs.srv import SetLEDEffect
-from mavros_msgs.msg import RCIn, State
-from rcl_interfaces.msg import Log
+from mavros_msgs.msg import RCIn, State, StatusText
 from rclpy.executors import ExternalShutdownException
 from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.node import Node
@@ -21,6 +20,9 @@ from sensor_msgs.msg import BatteryState
 
 Color = tuple[int, int, int]
 BLACK: Color = (0, 0, 0)
+RC_TIMEOUT_SEC = 2.0
+ERROR_FLASH_COOLDOWN_SEC = 5.0
+MAV_SEVERITY_ERROR = 3
 MODE_COLORS: dict[str, Color] = {
     "ACRO": (245, 155, 0),
     "STABILIZED": (30, 180, 50),
@@ -96,10 +98,12 @@ class LedNode(Node):
             )
 
         self._pixels: list[Color] = [BLACK] * self._count
+        self._pixel_rgb = BLACK
+        self._pixels_active = False
         self._effect_started = time.monotonic()
         self._fade_from: list[Color] = list(self._pixels)
-        self._flash_restore: tuple[str, Color, list[Color]] | None = None
-        self._effect_complete = self._effect == "fill"
+        self._flash_restore: tuple[str, Color, list[Color], bool, float] | None = None
+        self._effect_complete = False
         self._last_state: tuple[str, int, int, int, bool] | None = None
         self._state_publisher = self.create_publisher(
             LedState,
@@ -114,8 +118,8 @@ class LedNode(Node):
         self._service = self.create_service(
             SetLEDEffect, self._service_name, self._set_effect
         )
-        self._animation_timer = self.create_timer(0.066, self._animate)
-        self._heartbeat_timer = self.create_timer(2.0, self._publish_state)
+        self._animation_timer = self.create_timer(0.066, self._animate, autostart=False)
+        self._heartbeat_timer = self.create_timer(0.5, self._publish_state)
         if self.declare_parameter("led_notify", True).value:
             self._mode_colors = {}
             for mode in (*MODE_COLORS, *OPTIONAL_MODES):
@@ -134,13 +138,18 @@ class LedNode(Node):
             self._connected = self._armed = self._rc_active = self._low_battery = False
             self._mode = ""
             self._rc_received_at: float | None = None
+            self._next_error_flash = 0.0
             self._flight_effect = (self._effect, self._color)
             self.create_subscription(State, "/mavros/state", self._on_fcu_state, qos_profile_sensor_data)
             self.create_subscription(RCIn, "/mavros/rc/in", self._on_rc, qos_profile_sensor_data)
             self.create_subscription(BatteryState, "/mavros/battery", self._on_battery, qos_profile_sensor_data)
-            self.create_subscription(Log, "/rosout", self._on_log, qos_profile_sensor_data)
-            self._rc_timer = self.create_timer(0.2, self._check_rc)
+            self.create_subscription(
+                StatusText, "/mavros/statustext/recv", self._on_fcu_status, qos_profile_sensor_data
+            )
+            self._rc_timer = self.create_timer(RC_TIMEOUT_SEC, self._check_rc, autostart=False)
         self._animate(force=True)
+        if not self._effect_complete:
+            self._animation_timer.reset()
         self.get_logger().info(
             f"LED node ready: {self._count} LEDs, service {self._service_name}"
         )
@@ -191,15 +200,26 @@ class LedNode(Node):
         elif was_connected and not self._connected:
             self._rc_received_at = None
             self._rc_active = self._low_battery = False
+            self._rc_timer.cancel()
             self._apply_effect("blink", (255, 50, 50))
 
     def _on_rc(self, message: RCIn) -> None:
         if sum(800 <= channel <= 2200 for channel in message.channels) >= 4:
             self._rc_received_at = time.monotonic()
-            self._check_rc()
+            if not self._rc_active:
+                self._check_rc()
 
     def _check_rc(self) -> None:
-        active = self._rc_received_at is not None and time.monotonic() - self._rc_received_at <= 2.0
+        remaining = (
+            self._rc_received_at + RC_TIMEOUT_SEC - time.monotonic()
+            if self._rc_received_at is not None else 0.0
+        )
+        active = remaining > 0.0
+        if active:
+            self._rc_timer.timer_period_ns = max(1, round(remaining * 1e9))
+            self._rc_timer.reset()
+        else:
+            self._rc_timer.cancel()
         if active == self._rc_active:
             return
         self._rc_active = active
@@ -239,8 +259,12 @@ class LedNode(Node):
             self._low_battery = low
             self._apply_notification()
 
-    def _on_log(self, message: Log) -> None:
-        if message.level >= Log.ERROR and "[lpe] vision position timeout" not in message.msg:
+    def _on_fcu_status(self, message: StatusText) -> None:
+        if message.severity > MAV_SEVERITY_ERROR or "[lpe] vision position timeout" in message.text.lower():
+            return
+        now = time.monotonic()
+        if now >= self._next_error_flash and self._effect != "flash":
+            self._next_error_flash = now + ERROR_FLASH_COOLDOWN_SEC
             self._apply_effect("flash", (255, 0, 0))
 
     @staticmethod
@@ -270,23 +294,25 @@ class LedNode(Node):
         return response
 
     def _apply_effect(self, effect: str, color: Color) -> bool:
-        if effect not in {"fill", "flash"} and effect == self._effect and color == self._color:
+        if effect != "flash" and effect == self._effect and color == self._color:
             return False
         now = time.monotonic()
         previous_effect = self._effect
         if effect == "flash" and self._effect != "flash":
-            self._flash_restore = (self._effect, self._color, list(self._pixels))
+            self._flash_restore = (
+                self._effect, self._color, self._pixels, self._effect_complete, now - self._effect_started
+            )
+        elif effect != "flash":
+            self._flash_restore = None
         self._effect = effect
         self._color = color
         self._effect_started = now
         self._effect_complete = False
         if effect == "fade":
             self._fade_from = list(self._pixels)
-        if effect == "fill":
-            self._effect_complete = True
-            self._write_pixels([color] * self._count, force=True)
-        else:
-            self._animate(force=True)
+        self._animate()
+        if not self._effect_complete:
+            self._animation_timer.reset()
         if previous_effect != effect:
             self.get_logger().info(f"LED effect changed: {previous_effect} -> {effect}")
         return True
@@ -297,6 +323,7 @@ class LedNode(Node):
         elapsed = max(0.0, time.monotonic() - self._effect_started)
         if self._effect == "fill":
             pixels = [self._color] * self._count
+            self._effect_complete = True
         elif self._effect in {"blink", "blink_fast"}:
             rate = self._blink_rate if self._effect == "blink" else self._blink_fast_rate
             half_period = 0.5 / rate
@@ -338,6 +365,8 @@ class LedNode(Node):
         else:
             return
         self._write_pixels(pixels, force=force)
+        if self._effect_complete:
+            self._animation_timer.cancel()
 
     def _restore_flash_effect(self) -> None:
         restore = self._flash_restore
@@ -346,46 +375,34 @@ class LedNode(Node):
             self._effect = "fill"
             self._color = BLACK
             self._effect_complete = True
-            self._write_pixels([BLACK] * self._count, force=True)
-            return
-        self._effect, self._color, pixels = restore
-        self._effect_started = time.monotonic()
-        self._effect_complete = self._effect in {"fill", "wipe", "fade"}
-        if self._effect == "fill":
-            pixels = [self._color] * self._count
-        self._write_pixels(pixels, force=True)
+            pixels = [BLACK] * self._count
+        else:
+            self._effect, self._color, pixels, self._effect_complete, elapsed = restore
+            self._effect_started = time.monotonic() - elapsed
+        self._write_pixels(pixels)
+        if self._effect_complete:
+            self._animation_timer.cancel()
 
     def _write_pixels(self, pixels: list[Color], force: bool = False) -> None:
         if len(pixels) != self._count:
             raise ValueError("pixel buffer length must match led_count")
-        changed = force or pixels != self._pixels
-        self._pixels = pixels
-        if changed and self._driver is not None and self._ws281x is not None:
-            for index, (red, green, blue) in enumerate(pixels):
-                self._driver.setPixelColor(
-                    index, self._ws281x.Color(red, green, blue)
-                )
-            self._driver.show()
-        if changed:
-            self._publish_state(only_if_changed=True)
+        if force or pixels != self._pixels:
+            if self._driver is not None and self._ws281x is not None:
+                for index, (previous, color) in enumerate(zip(self._pixels, pixels)):
+                    if force or previous != color:
+                        self._driver.setPixelColor(index, self._ws281x.Color(*color))
+                self._driver.show()
+            self._pixels = pixels
+            self._pixel_rgb = tuple(
+                round(sum(pixel[channel] for pixel in pixels) / self._count) for channel in range(3)
+            )
+            self._pixels_active = any(pixel != BLACK for pixel in pixels)
+        self._publish_state(only_if_changed=True)
 
     def _publish_state(self, *, only_if_changed: bool = False) -> None:
         if not rclpy.ok():
             return
-        if not self._pixels:
-            average = BLACK
-        else:
-            average = tuple(
-                round(sum(pixel[channel] for pixel in self._pixels) / self._count)
-                for channel in range(3)
-            )
-        state = (
-            self._effect,
-            average[0],
-            average[1],
-            average[2],
-            any(pixel != BLACK for pixel in self._pixels),
-        )
+        state = (self._effect, *self._pixel_rgb, self._pixels_active)
         if only_if_changed and state == self._last_state:
             return
         message = LedState()

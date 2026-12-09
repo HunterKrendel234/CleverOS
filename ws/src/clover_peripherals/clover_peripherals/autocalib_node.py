@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-import time
 import json
 import math
+import time
 from typing import Any
 
 import rclpy
@@ -15,7 +15,7 @@ from mavros_msgs.msg import State, StatusText
 from mavros_msgs.srv import CommandLong
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from sensor_msgs.msg import Range
+from sensor_msgs.msg import Imu, Range
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 from rclpy.qos import (
@@ -33,6 +33,14 @@ MAV_STATE_CALIBRATING = 2
 MAV_STATE_STANDBY = 3
 # PX4 can emit success before its calibration worker exits (600 ms in PX4).
 CALIBRATION_SETTLE_SEC = 1.0
+STATIONARY_SEC = 2.0
+IMU_PRECHECK_SEC = 4.0
+GROUND_DATA_TIMEOUT_SEC = 0.35
+GRAVITY_M_S2 = 9.80665
+MAX_GRAVITY_ERROR_M_S2 = 0.35
+MAX_ACCEL_CHANGE_M_S2 = 0.20
+MAX_ANGULAR_SPEED_RAD_S = 0.05
+MIN_LEVEL_COSINE = math.cos(math.radians(5.0))
 
 
 class AutoCalibNode(Node):
@@ -44,9 +52,13 @@ class AutoCalibNode(Node):
         self._interval = float(self.declare_parameter("interval_sec", 120.0).value)
         self._state_timeout = float(self.declare_parameter("state_timeout_sec", 5.0).value)
         range_topic = str(self.declare_parameter("range_topic", "/rangefinder/range").value)
+        start_paused = bool(self.declare_parameter("start_paused", True).value)
         self._require_ground_rangefinder = bool(self.declare_parameter("require_ground_rangefinder", True).value)
         self._range_timeout = float(self.declare_parameter("range_timeout_sec", 2.0).value)
         self._max_ground_range = float(self.declare_parameter("max_ground_range_m", 0.25).value)
+        self._max_periodic_ground_range = float(
+            self.declare_parameter("max_periodic_ground_range_m", 0.08).value
+        )
         self._max_range_delta = float(self.declare_parameter("max_range_delta_m", 0.04).value)
         self._timeout = float(self.declare_parameter("timeout_sec", 45.0).value)
         self._command_id = int(self.declare_parameter("command_id", 241).value)
@@ -79,13 +91,17 @@ class AutoCalibNode(Node):
         )
         self._success_hold = float(self.declare_parameter("success_indicator_sec", 1.0).value)
         self._failure_hold = float(self.declare_parameter("failure_indicator_sec", 0.7).value)
-        if self._initial_delay < 0 or self._interval <= 0 or self._timeout <= 0 or self._state_timeout <= 0:
+        if not (
+            math.isfinite(self._initial_delay) and self._initial_delay >= 0
+            and all(math.isfinite(value) and value > 0 for value in (self._interval, self._timeout, self._state_timeout))
+        ):
             raise ValueError(
                 "startup_delay_sec must be nonnegative; interval_sec, timeout_sec, and state_timeout_sec must be positive"
             )
         if not (
             math.isfinite(self._range_timeout) and self._range_timeout > 0.0
             and math.isfinite(self._max_ground_range) and self._max_ground_range >= 0.0
+            and math.isfinite(self._max_periodic_ground_range) and self._max_periodic_ground_range >= 0.0
             and math.isfinite(self._max_range_delta) and self._max_range_delta >= 0.0
         ):
             raise ValueError("range_timeout_sec must be finite and positive; range limits must be finite and nonnegative")
@@ -97,10 +113,11 @@ class AutoCalibNode(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self._state_sub = self.create_subscription(State, "/mavros/state", self._on_state, qos_profile_sensor_data)
-        self._range_sub = self.create_subscription(Range, range_topic, self._on_range, qos_profile_sensor_data)
-        self._status_sub = self.create_subscription(
-            StatusText, "/mavros/statustext/recv", self._on_status, qos_profile_sensor_data
+        self._range_sub = self.create_subscription(
+            Range, range_topic, self._on_range, qos_profile_sensor_data
         )
+        self._status_sub = None
+        self._imu_sub = None
         self._led_state_sub = self.create_subscription(LedState, "/led/state", self._on_led_state, latched)
         self._led_client = self.create_client(SetLEDEffect, "/led/set_effect")
         self._command_client = self.create_client(CommandLong, "/mavros/cmd/command")
@@ -117,6 +134,12 @@ class AutoCalibNode(Node):
         self._range_baseline: float | None = None
         self._system_status: int | None = None
         self._schedule = CalibrationSchedule(self._initial_delay, self._interval)
+        if start_paused:
+            self._schedule.pause(time.monotonic())
+        self._stationary_since: float | None = None
+        self._imu_received_at: float | None = None
+        self._stationary_accel: tuple[float, float, float] | None = None
+        self._stationary_range: float | None = None
         self._phase = "waiting"
         self._manual_calibration = False
         self._last_result = ""
@@ -128,10 +151,10 @@ class AutoCalibNode(Node):
         self._prior_led: tuple[str, int, int, int, bool] | None = None
         self._restore_led_snapshot: tuple[str, int, int, int, bool] | None = None
         self._restore_at = 0.0
-        self._timer = self.create_timer(0.1, self._tick)
-        self._status_timer = self.create_timer(1.0, lambda: self._publish_status(force=True))
+        self._timer = self.create_timer(0.1, self._tick, autostart=False)
+        self._status_timer = self.create_timer(1.0, self._status_tick)
         self.get_logger().info("Periodic PX4 calibration ready; waiting for MAVROS FCU connection")
-        self._publish_status(force=True)
+        self._publish_status()
 
     def _on_state(self, message: State) -> None:
         now = time.monotonic()
@@ -155,16 +178,20 @@ class AutoCalibNode(Node):
         if self._connected and not was_connected:
             self._ever_connected = True
             self._schedule.connect(now)
-            self.get_logger().info(
-                f"FCU connected; first disarmed calibration check in {self._initial_delay:g} seconds"
-            )
+            if self._schedule.paused:
+                self.get_logger().info("FCU connected; automatic calibration is paused")
+            else:
+                self.get_logger().info(
+                    f"FCU connected; first disarmed calibration check in {self._initial_delay:g} seconds"
+                )
         elif not self._connected:
             self._schedule.disconnect()
             if self._phase not in {"waiting", "restore_indicator", "restoring_led"}:
                 self.get_logger().warning("FCU disconnected during calibration; aborting safely")
                 self._finish(False, "FCU disconnected")
         if was_raw_connected != self._connected or was_armed != self._armed:
-            self._publish_status(force=True)
+            self._sync_imu_subscription(now)
+            self._publish_status()
 
     def _on_trigger(self, _request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
         now = time.monotonic()
@@ -183,7 +210,7 @@ class AutoCalibNode(Node):
             if response.success:
                 self._schedule.manual_trigger(now)
             response.message = error or "Калибровка запущена; таймер автокалибровки сброшен"
-        self._publish_status(force=True)
+        self._publish_status()
         return response
 
     def _on_set_paused(self, request: SetBool.Request, response: SetBool.Response) -> SetBool.Response:
@@ -198,7 +225,8 @@ class AutoCalibNode(Node):
             self._schedule.resume(now)
             response.success = True
             response.message = "Автокалибровка возобновлена; таймер сброшен"
-        self._publish_status(force=True)
+        self._sync_imu_subscription(now)
+        self._publish_status()
         return response
 
     def _cancel_calibration_for_pause(self) -> None:
@@ -207,34 +235,97 @@ class AutoCalibNode(Node):
         self._range_baseline = None
         self._manual_calibration = False
         self._last_result = "Калибровка прервана: автокалибровка приостановлена"
+        self._stop_status_subscription()
         self._restore_previous_led()
-        self._publish_status(force=True)
+        self._publish_status()
 
     def _on_range(self, message: Range) -> None:
         now = time.monotonic()
         if self._range_received_at is not None and now - self._range_received_at > self._range_timeout:
             self._abort_if_range_changed(now)
-        self._range = 0.0 if message.range == -math.inf else message.range
+        self._range = message.range
         self._range_received_at = now
+        if self._stationary_range is not None and (
+            self._ground_range(now) is None or abs(self._range - self._stationary_range) > self._max_range_delta
+        ):
+            self._reset_stationary()
         self._abort_if_range_changed(now)
 
-    def _ground_range(self, now: float) -> float | None:
+    def _ground_range(self, now: float, *, manual: bool = False) -> float | None:
+        distance = 0.0 if manual and self._range == -math.inf else self._range
+        maximum = self._max_ground_range if manual else min(self._max_ground_range, self._max_periodic_ground_range)
+        timeout = self._range_timeout if manual else min(self._range_timeout, GROUND_DATA_TIMEOUT_SEC)
         if (
             self._range_received_at is not None
-            and now - self._range_received_at <= self._range_timeout
-            and 0.0 <= self._range <= self._max_ground_range
+            and now - self._range_received_at <= timeout
+            and 0.0 <= distance <= maximum
         ):
-            return self._range
+            return distance
         return None
 
     def _abort_if_range_changed(self, now: float) -> bool:
         if self._range_baseline is None:
             return False
-        current = self._ground_range(now)
+        current = self._ground_range(now, manual=self._manual_calibration)
         if current is None or abs(current - self._range_baseline) > self._max_range_delta:
             self._finish(False, "rangefinder changed during calibration; calibration aborted")
             return True
         return False
+
+    def _sync_imu_subscription(self, now: float) -> None:
+        due = self._schedule.next_due
+        needed = (
+            self._state_is_fresh(now) and not self._armed and not self._schedule.paused
+            and (
+                (self._phase == "waiting" and due is not None and due - now <= IMU_PRECHECK_SEC)
+                or (self._range_baseline is not None and not self._manual_calibration)
+            )
+        )
+        if needed and self._imu_sub is None:
+            # Use paired raw acceleration and gyro measurements from the same MAVROS message.
+            self._imu_sub = self.create_subscription(Imu, "/mavros/imu/data_raw", self._on_imu, qos_profile_sensor_data)
+        elif not needed and self._imu_sub is not None:
+            self.destroy_subscription(self._imu_sub)
+            self._imu_sub = None
+            self._reset_stationary()
+
+    def _reset_stationary(self) -> None:
+        self._stationary_since = None
+        self._imu_received_at = None
+        self._stationary_accel = None
+        self._stationary_range = None
+
+    def _on_imu(self, message: Imu) -> None:
+        now = time.monotonic()
+        ground = self._ground_range(now)
+        accel = message.linear_acceleration
+        gyro = message.angular_velocity
+        vector = (accel.x, accel.y, accel.z)
+        magnitude = math.hypot(*vector)
+        if not (
+            ground is not None
+            and abs(magnitude - GRAVITY_M_S2) <= MAX_GRAVITY_ERROR_M_S2
+            and accel.z >= magnitude * MIN_LEVEL_COSINE
+            and math.hypot(gyro.x, gyro.y, gyro.z) <= MAX_ANGULAR_SPEED_RAD_S
+        ):
+            self._reset_stationary()
+            return
+        if (
+            self._stationary_accel is None or self._imu_received_at is None
+            or now - self._imu_received_at > GROUND_DATA_TIMEOUT_SEC
+            or math.dist(vector, self._stationary_accel) > MAX_ACCEL_CHANGE_M_S2
+        ):
+            self._stationary_since = now
+            self._stationary_accel = vector
+            self._stationary_range = ground
+        self._imu_received_at = now
+
+    def _is_stationary(self, now: float) -> bool:
+        return (
+            self._stationary_since is not None and self._imu_received_at is not None
+            and now - self._stationary_since >= STATIONARY_SEC
+            and now - self._imu_received_at <= GROUND_DATA_TIMEOUT_SEC
+        )
 
     def _on_led_state(self, message: LedState) -> None:
         self._prior_led = (
@@ -263,12 +354,18 @@ class AutoCalibNode(Node):
         request.r, request.g, request.b = rgb
         return self._led_client.call_async(request)
 
+    def _status_tick(self) -> None:
+        now = time.monotonic()
+        if self._phase == "waiting":
+            self._tick()
+        self._sync_imu_subscription(now)
+        self._publish_status()
+
     def _tick(self) -> None:
         now = time.monotonic()
         if self._phase == "waiting":
             if not self._schedule.due(now):
                 return
-            self._publish_status(force=True)
             # Anchor the next cycle before checking armed state, so armed cycles
             # are skipped cleanly and never cause a rapid retry or LED activity.
             if not self._state_is_fresh(now):
@@ -292,15 +389,16 @@ class AutoCalibNode(Node):
         if self._armed and self._phase not in {"restore_indicator", "restoring_led"}:
             self._finish(False, "vehicle became armed during calibration")
             return
+        if self._range_baseline is not None and not self._manual_calibration and not self._is_stationary(now):
+            self._finish(False, "IMU no longer confirms the vehicle is stationary and level")
+            return
 
         if self._phase in {"starting_led", "command_pending", "restoring_led"}:
             if self._future is None:
                 if self._phase == "starting_led":
                     self._finish(False, "LED service is unavailable")
                 elif self._phase == "restoring_led":
-                    self._phase = "waiting"
-                    self._restore_led_snapshot = None
-                    self._publish_status(force=True)
+                    self._enter_waiting()
                 return
             if not self._future.done():
                 if now >= self._deadline:
@@ -322,10 +420,7 @@ class AutoCalibNode(Node):
                     self._deadline = now + self._timeout
                     return
                 if self._phase == "restoring_led":
-                    self._phase = "waiting"
-                    self._future = None
-                    self._restore_led_snapshot = None
-                    self._publish_status(force=True)
+                    self._enter_waiting()
                     return
             except Exception as exc:
                 if self._phase == "restoring_led":
@@ -350,10 +445,17 @@ class AutoCalibNode(Node):
             self._restore_previous_led()
 
     def _begin_calibration(self, now: float, *, manual: bool = False) -> str | None:
-        baseline = self._ground_range(now) if self._require_ground_rangefinder else None
-        if self._require_ground_rangefinder and baseline is None:
+        requires_range = not manual or self._require_ground_rangefinder
+        baseline = self._ground_range(now, manual=manual) if requires_range else None
+        if requires_range and baseline is None:
             self.get_logger().warning("Calibration skipped: no fresh rangefinder reading confirms the vehicle is on the ground")
             return "Калибровка невозможна: дальномер не подтверждает, что дрон на земле"
+        if not manual and not self._is_stationary(now):
+            self.get_logger().warning("Calibration skipped: IMU does not confirm the vehicle is stationary and level")
+            return "Калибровка невозможна: дрон должен стоять неподвижно и ровно"
+        if not manual and self._system_status != MAV_STATE_STANDBY:
+            self.get_logger().warning("Calibration skipped: PX4 is not in standby")
+            return "Калибровка невозможна: полётный контроллер не в режиме ожидания"
         if not self._command_client.service_is_ready():
             self.get_logger().warning("Calibration skipped: /mavros/cmd/command is unavailable")
             return "Не удалось запустить калибровку: сервис PX4 недоступен"
@@ -368,8 +470,12 @@ class AutoCalibNode(Node):
         self._phase = "starting_led"
         self._manual_calibration = manual
         self._deadline = now + 5.0
+        self._status_sub = self.create_subscription(
+            StatusText, "/mavros/statustext/recv", self._on_status, qos_profile_sensor_data
+        )
+        self._sync_imu_subscription(now)
+        self._timer.reset()
         self.get_logger().warning("Starting PX4 gyro and level horizon calibration")
-        self._publish_status(force=True)
         return None
 
     def _state_is_fresh(self, now: float) -> bool:
@@ -380,11 +486,18 @@ class AutoCalibNode(Node):
         )
 
     def _send_stage(self, now: float) -> None:
-        if not self._connected or self._armed:
+        if not self._state_is_fresh(now) or self._armed:
             self._finish(False, "FCU state changed before calibration command")
+            return
+        if self._abort_if_range_changed(now):
             return
         if self._system_status == MAV_STATE_CALIBRATING:
             self._finish(False, "PX4 is already calibrating")
+            return
+        if not self._manual_calibration and (
+            self._system_status != MAV_STATE_STANDBY or not self._is_stationary(now)
+        ):
+            self._finish(False, "PX4 is not in standby or IMU no longer confirms the vehicle is stationary and level")
             return
         if not self._command_client.service_is_ready():
             self._finish(False, "/mavros/cmd/command became unavailable")
@@ -426,11 +539,11 @@ class AutoCalibNode(Node):
         self._manual_calibration = False
         self._last_result = reason
         self._last_completed_ts = time.time()
-        self._publish_status(force=True)
+        self._stop_status_subscription()
+        self._sync_imu_subscription(time.monotonic())
         self.get_logger().info(reason) if success else self.get_logger().error(reason)
         if not self._led_client.service_is_ready():
-            self._phase = "waiting"
-            self._publish_status(force=True)
+            self._enter_waiting()
             return
         indicator = (0, 64, 0) if success else (255, 0, 0)
         self._future = self._set_led("fill" if success else "flash", indicator)
@@ -438,6 +551,7 @@ class AutoCalibNode(Node):
         self._restore_at = time.monotonic() + (
             self._success_hold if success else self._failure_hold
         )
+        self._publish_status()
 
     def _restore_previous_led(self) -> None:
         previous = self._restore_led_snapshot
@@ -449,20 +563,27 @@ class AutoCalibNode(Node):
             effect, rgb = "fill", (0, 0, 0)
         self._future = self._set_led(effect, rgb)
         if self._future is None:
-            self._phase = "waiting"
-            self._restore_led_snapshot = None
-            self._publish_status(force=True)
+            self._enter_waiting()
             return
         self._phase = "restoring_led"
         self._deadline = time.monotonic() + 5.0
-        self._publish_status(force=True)
+        self._publish_status()
 
     def _restoration_failed(self, reason: str) -> None:
         self.get_logger().warning(reason)
+        self._enter_waiting()
+
+    def _stop_status_subscription(self) -> None:
+        if self._status_sub is not None:
+            self.destroy_subscription(self._status_sub)
+            self._status_sub = None
+
+    def _enter_waiting(self) -> None:
         self._phase = "waiting"
         self._future = None
         self._restore_led_snapshot = None
-        self._publish_status(force=True)
+        self._timer.cancel()
+        self._publish_status()
 
     def _public_state(self, now: float) -> str:
         connected = self._state_is_fresh(now)
@@ -474,7 +595,7 @@ class AutoCalibNode(Node):
             waiting_boot=not self._ever_connected or self._schedule.startup_pending,
         )
 
-    def _publish_status(self, *, force: bool = False) -> None:
+    def _publish_status(self) -> None:
         now = time.monotonic()
         connected = self._state_is_fresh(now)
         payload = {

@@ -6,6 +6,7 @@ import builtins
 from concurrent.futures import Future
 import math
 import sys
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -15,12 +16,11 @@ from clover_msgs.msg import LedState
 from clover_msgs.srv import SetLEDEffect
 from mavros_msgs.msg import RCIn, State, StatusText
 from mavros_msgs.srv import CommandLong
-from rcl_interfaces.msg import Log
 from rclpy.impl.implementation_singleton import rclpy_implementation
-from sensor_msgs.msg import BatteryState, Range
-from std_srvs.srv import Trigger
+from sensor_msgs.msg import BatteryState, Imu, Range
+from std_srvs.srv import SetBool, Trigger
 
-from clover_peripherals.autocalib_node import AutoCalibNode
+from clover_peripherals.autocalib_node import AutoCalibNode, GRAVITY_M_S2
 from clover_peripherals.led_node import EFFECTS, LedNode
 from clover_peripherals.vl53l1x_node import VL53L1XNode
 
@@ -133,14 +133,108 @@ class PeripheralTests(unittest.TestCase):
     def test_autocalib_starts_for_finite_and_below_minimum_ground_range(self) -> None:
         for distance, expected_baseline in ((0.25, 0.25), (-math.inf, 0.0)):
             with self.subTest(distance=distance):
-                node, clock = self._calibration_node()
-                self._advance_with_fcu_heartbeat(node, clock, clock.monotonic.return_value + node._initial_delay)
+                node, _ = self._calibration_node()
                 node._on_range(Range(range=distance))
-                node._tick()
+                self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
                 self.assertEqual(node._phase, "starting_led")
                 self.assertEqual(node._range_baseline, expected_baseline)
                 node._tick()
                 node._command_client.call_async.assert_called_once()
+
+    def test_autocalib_defaults_to_paused_with_no_idle_polling_or_imu(self) -> None:
+        node, clock = self._calibration_node()
+        self._advance_with_fcu_heartbeat(node, clock, 10.0 + 2.0 * node._interval)
+        node._on_range(Range(range=0.05))
+        node._status_tick()
+        self.assertEqual(node._public_state(clock.monotonic.return_value), "paused")
+        self.assertTrue(node._timer.is_canceled())
+        self.assertIsNone(node._imu_sub)
+        self.assertIsNone(node._status_sub)
+        node._led_client.call_async.assert_not_called()
+        node._command_client.call_async.assert_not_called()
+        self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
+        node._tick()
+        node._command_client.call_async.assert_called_once()
+        self.assertFalse(node._timer.is_canceled())
+        self.assertIsNotNone(node._status_sub)
+        node._on_set_paused(SetBool.Request(data=True), SetBool.Response())
+        node._tick()
+        self.assertTrue(node._timer.is_canceled())
+        self.assertIsNone(node._status_sub)
+
+    def _feed_preflight(self, node, clock, *, range_m=0.05, gyro_x=0.0, tilt=False, imu=True) -> None:
+        node._on_set_paused(SetBool.Request(data=False), SetBool.Response())
+        due = node._schedule.next_due
+        self._advance_with_fcu_heartbeat(node, clock, due - 3.0)
+        node._status_tick()
+        self.assertIsNotNone(node._imu_sub)
+        message = Imu()
+        message.linear_acceleration.z = GRAVITY_M_S2
+        message.angular_velocity.x = gyro_x
+        if tilt:
+            message.linear_acceleration.x = GRAVITY_M_S2 / 2.0
+            message.linear_acceleration.z = GRAVITY_M_S2 * math.sqrt(0.75)
+        for remaining in range(30, -1, -1):
+            clock.monotonic.return_value = due - remaining / 10.0
+            node._on_range(Range(range=range_m))
+            if imu:
+                node._on_imu(message)
+
+    def test_periodic_calibration_requires_finite_ground_range_and_stationary_level_imu(self) -> None:
+        for readings in (
+            {"imu": False}, {"gyro_x": 0.1}, {"tilt": True},
+            {"range_m": -math.inf}, {"range_m": 0.10}, {"range_m": math.nan},
+        ):
+            with self.subTest(readings=readings):
+                node, clock = self._calibration_node()
+                self._feed_preflight(node, clock, **readings)
+                node._status_tick()
+                node._led_client.call_async.assert_not_called()
+                node._command_client.call_async.assert_not_called()
+                self.assertTrue(node._timer.is_canceled())
+                self.assertIsNone(node._imu_sub)
+
+    def test_periodic_rechecks_vehicle_state_before_first_command(self) -> None:
+        for change in ("armed", "imu stale", "range lost"):
+            with self.subTest(change=change):
+                node, clock = self._calibration_node()
+                self._feed_preflight(node, clock)
+                node._status_tick()
+                self.assertEqual(node._phase, "starting_led")
+                if change == "armed":
+                    node._on_state(State(connected=True, armed=True, system_status=4))
+                elif change == "imu stale":
+                    clock.monotonic.return_value += 0.4
+                    node._on_range(Range(range=0.05))
+                else:
+                    node._on_range(Range(range=math.nan))
+                node._tick()
+                node._command_client.call_async.assert_not_called()
+                self.assertEqual(node._phase, "restore_indicator")
+
+    def test_periodic_calibration_sends_first_stage_and_rejects_motion_before_second(self) -> None:
+        node, clock = self._calibration_node()
+        self._feed_preflight(node, clock)
+        node._status_tick()
+        node._tick()
+        node._command_client.call_async.assert_called_once()
+        node._future.set_result(CommandLong.Response(success=True))
+        node._tick()
+        node._on_status(StatusText(text="calibration done"))
+        message = Imu()
+        message.linear_acceleration.z = GRAVITY_M_S2
+        for _ in range(9):
+            clock.monotonic.return_value += 0.1
+            node._on_range(Range(range=0.05))
+            node._on_imu(message)
+            node._tick()
+        clock.monotonic.return_value += 0.15
+        node._on_range(Range(range=0.05))
+        message.angular_velocity.x = 0.1
+        node._on_imu(message)
+        node._tick()
+        node._command_client.call_async.assert_called_once()
+        self.assertIn("stationary", node._last_result)
 
     def test_autocalib_skips_and_rejects_invalid_ground_range(self) -> None:
         for distance, age in ((0.26, 0.0), (math.inf, 0.0), (math.nan, 0.0), (0.1, 2.1), (None, 0.0)):
@@ -263,6 +357,18 @@ class PeripheralTests(unittest.TestCase):
             request = SetLEDEffect.Request(effect="fill", r=1, g=2, b=3)
             self.assertTrue(node._set_effect(request, SetLEDEffect.Response()).success)
             self.assertEqual(node._last_state, ("fill", 1, 2, 3, True))
+            self.assertTrue(node._animation_timer.is_canceled())
+            self.assertEqual(node._heartbeat_timer.timer_period_ns, 500_000_000)
+            driver.reset_mock()
+            with patch.object(node, "_state_publisher") as publisher:
+                for _ in range(10):
+                    node._set_effect(request, SetLEDEffect.Response())
+                    node._animate()
+                publisher.publish.assert_not_called()
+                node._publish_state()
+                publisher.publish.assert_called_once()
+            driver.setPixelColor.assert_not_called()
+            driver.show.assert_not_called()
         finally:
             driver.reset_mock()
             with patch.object(rclpy, "ok", return_value=False), patch.object(node, "_state_publisher") as publisher:
@@ -361,66 +467,148 @@ class PeripheralTests(unittest.TestCase):
         node._on_battery(BatteryState(voltage=10.65))
         self.assertEqual((node._effect, node._color), ("blink_fast", (255, 0, 0)))
 
-    def test_led_flashes_red_on_errors_except_reference_ignore_message(self) -> None:
+    def test_led_coalesces_fcu_errors_without_restarting_flash(self) -> None:
+        clock = self.enterContext(patch("clover_peripherals.led_node.time"))
+        clock.monotonic.return_value = 10.0
         with patch.object(LedNode, "_initialize_strip"):
             node = LedNode()
         self.addCleanup(node.destroy_node)
-        node._on_log(Log(level=Log.ERROR, msg="[lpe] vision position timeout"))
-        node._on_log(Log(level=Log.WARN, msg="warning"))
+        node._on_fcu_status(StatusText(severity=3, text="[lpe] vision position timeout"))
+        node._on_fcu_status(StatusText(severity=4, text="warning"))
         self.assertEqual((node._effect, node._color), ("fill", (255, 255, 255)))
-        node._on_log(Log(level=Log.ERROR, msg="flight controller disconnected"))
-        node._on_log(Log(level=Log.ERROR, msg="repeated error"))
-        self.assertEqual((node._effect, node._color), ("flash", (255, 0, 0)))
-        node._restore_flash_effect()
-        self.assertEqual((node._effect, node._color), ("fill", (255, 255, 255)))
+        error = StatusText(severity=3, text="PX4 sensor error")
+        with patch.object(node, "_state_publisher") as publisher:
+            node._on_fcu_status(error)
+            self.assertEqual((node._effect, node._color), ("flash", (255, 0, 0)))
+            self.assertFalse(node._animation_timer.is_canceled())
+            clock.monotonic.return_value = 10.2
+            node._on_fcu_status(error)
+            self.assertEqual(node._effect_started, 10.0)
+            publisher.publish.assert_called_once()
+            node._animate()
+            clock.monotonic.return_value = 10.6
+            node._animate()
+            self.assertEqual((node._effect, node._color), ("fill", (255, 255, 255)))
+            self.assertTrue(node._animation_timer.is_canceled())
+            count = publisher.publish.call_count
+            node._on_fcu_status(error)
+            self.assertEqual(publisher.publish.call_count, count)
+        clock.monotonic.return_value = 15.0
+        node._on_fcu_status(error)
+        self.assertEqual(node._effect, "flash")
 
-    def test_rangefinder_publishes_out_of_range_without_a_valid_measurement(self) -> None:
-        node = SimpleNamespace(
-            _sensor=Mock(),
-            _min_range=0.03,
-            _max_range=4.0,
-            _make_message=lambda value: value,
-            _publisher=Mock(),
-            _valid_publisher=Mock(),
-        )
-        for millimetres, expected in [(20, -math.inf), (4100, math.inf), (1200, 1.2)]:
-            with self.subTest(millimetres=millimetres):
-                node._sensor.get_distance.return_value = millimetres
-                VL53L1XNode._publish_range(node)
-                node._publisher.publish.assert_called_with(expected)
-        node._valid_publisher.publish.assert_called_once_with(1.2)
-        node._sensor.get_distance.return_value = -1
-        VL53L1XNode._publish_range(node)
-        self.assertTrue(math.isnan(node._publisher.publish.call_args.args[0]))
+    def _rangefinder_node(self):
+        with patch.dict(sys.modules, {"VL53L1X": None}):
+            node = VL53L1XNode()
+        self.addCleanup(node.destroy_node)
+        self.enterContext(patch.object(node, "_publisher"))
+        self.enterContext(patch.object(node, "_valid_publisher"))
+        return node
+
+    def _feed_distances(self, node, *distances):
+        clock = Mock()
+        with patch("clover_peripherals.vl53l1x_node.time", clock):
+            started = node._last_sample_at or 100.0
+            for index, distance in enumerate(distances, start=1):
+                sampled_at = started + index * node._period
+                clock.monotonic.return_value = sampled_at
+                node._publish_range(sampled_at, distance)
+
+    def test_rangefinder_clamps_near_ground_to_lpe_safe_range(self) -> None:
+        node = self._rangefinder_node()
+        self._feed_distances(node, 0.01, 0.02, 0.03, 0.04, 0.05)
+        for call in node._valid_publisher.publish.call_args_list:
+            message = call.args[0]
+            self.assertAlmostEqual(message.range, 0.05)
+            self.assertAlmostEqual(message.min_range, 0.03)
+        self.assertEqual(node._valid_publisher.publish.call_count, 3)
+        self.assertIs(node._publisher.publish.call_args.args[0], node._valid_publisher.publish.call_args.args[0])
+
+    def test_rangefinder_rejects_isolated_spikes_and_tracks_sustained_changes(self) -> None:
+        node = self._rangefinder_node()
+        self._feed_distances(node, 1.2, 1.2, 1.2, 3.8, 1.2, 0.01, 1.2, 1.5, 1.6)
+        actual = [call.args[0].range for call in node._valid_publisher.publish.call_args_list]
+        self.assertEqual(actual, [1.2] * 6 + [1.5])
+
+    def test_rangefinder_bridges_one_rejection_with_original_stamp(self) -> None:
+        node = self._rangefinder_node()
+        self._feed_distances(node, 1.2, 1.2, 1.2, -0.001)
+        self.assertTrue(math.isnan(node._publisher.publish.call_args.args[0].range))
+        first, held = node._valid_publisher.publish.call_args_list
+        self.assertIs(first.args[0], held.args[0])
+        self._feed_distances(node, math.nan, 0.5, 0.5)
+        self.assertEqual(node._valid_publisher.publish.call_count, 2)
+        self._feed_distances(node, 0.5)
+        self.assertEqual(node._valid_publisher.publish.call_args.args[0].range, 0.5)
+        self._feed_distances(node, 4.1, 4.2)
+        self.assertEqual(node._valid_publisher.publish.call_count, 4)
+        self.assertEqual(node._valid_publisher.publish.call_args.args[0].range, 0.5)
+        self.assertEqual(node._publisher.publish.call_args.args[0].range, math.inf)
+
+    def test_rangefinder_discards_old_history_after_long_gap(self) -> None:
+        node = self._rangefinder_node()
+        self._feed_distances(node, 0.05, 0.05, 0.05)
+        with patch("clover_peripherals.vl53l1x_node.time") as clock:
+            clock.monotonic.return_value = node._last_sample_at + 0.5
+            node._publish_range(clock.monotonic.return_value, -0.001)
         node._valid_publisher.publish.assert_called_once()
+        self.assertTrue(math.isnan(node._publisher.publish.call_args.args[0].range))
+
+    def test_rangefinder_rejects_unverified_zero_and_failed_st_status(self) -> None:
+        sensor = SimpleNamespace(get_distance=lambda: 0)
+        self.assertTrue(math.isnan(VL53L1XNode._read_distance(sensor)))
+        sensor.get_status = lambda: 0
+        sensor.get_range_status = lambda: 3
+        self.assertEqual(VL53L1XNode._read_distance(sensor), 0.0)
+        sensor.get_range_status = lambda: 2
+        sensor.get_distance = lambda: 1200
+        self.assertTrue(math.isnan(VL53L1XNode._read_distance(sensor)))
+        sensor.get_status = lambda: -1
+        with self.assertRaises(OSError):
+            VL53L1XNode._read_distance(sensor)
+
+    def test_rangefinder_blocking_read_leaves_ros_callbacks_free(self) -> None:
+        reading = Event()
+        release = Event()
+        sensor = Mock(spec=["open", "set_distance_mode", "set_timing", "start_ranging",
+                            "get_distance", "stop_ranging", "close"])
+
+        def blocking_distance():
+            reading.set()
+            release.wait(2.0)
+            return 1200
+
+        sensor.get_distance.side_effect = blocking_distance
+        with patch.dict(sys.modules, {"VL53L1X": SimpleNamespace(VL53L1X=lambda **_: sensor)}):
+            node = VL53L1XNode()
+        publisher = Mock()
+        try:
+            self.assertTrue(reading.wait(1.0))
+            self.assertFalse(release.is_set())
+            with patch.object(node, "_publisher", publisher):
+                node._publish_if_stale()
+            self.assertTrue(math.isnan(publisher.publish.call_args.args[0].range))
+            self.assertEqual(
+                [call[0] for call in sensor.method_calls[:5]],
+                ["open", "set_distance_mode", "set_timing", "start_ranging", "get_distance"],
+            )
+            sensor.set_timing.assert_called_once_with(50000, 66)
+            sensor.start_ranging.assert_called_once_with(0)
+        finally:
+            release.set()
+            node.destroy_node()
+        sensor.stop_ranging.assert_called_once()
+        sensor.close.assert_called_once()
 
     def test_rangefinder_exits_during_shutdown_without_retrying_publish(self) -> None:
-        node = SimpleNamespace(
-            _sensor=Mock(),
-            _min_range=0.03,
-            _max_range=4.0,
-            _make_message=lambda value: value,
-            _publisher=Mock(),
-            _valid_publisher=Mock(),
-            _log_error=Mock(),
-        )
-        node._sensor.get_distance.return_value = 1200
+        node = self._rangefinder_node()
         with patch.object(rclpy, "ok", return_value=False):
-            VL53L1XNode._publish_range(node)
-        node._sensor.get_distance.assert_not_called()
+            node._publish_range(100.0, 1.2)
         node._publisher.publish.assert_not_called()
-
-        node._sensor.get_distance.side_effect = OSError("read interrupted")
-        with patch.object(rclpy, "ok", side_effect=[True, False]):
-            VL53L1XNode._publish_range(node)
-        node._log_error.assert_not_called()
-        node._publisher.publish.assert_not_called()
-
-        node._sensor.get_distance.side_effect = None
         node._publisher.publish.side_effect = rclpy_implementation.RCLError("context is invalid")
-        with patch.object(rclpy, "ok", side_effect=[True, True, False]):
-            VL53L1XNode._publish_range(node)
-        node._publisher.publish.assert_called_once_with(1.2)
+        with patch.object(rclpy, "ok", side_effect=[True, False]):
+            node._publish_messages(node._make_message(1.2), node._make_message(1.2))
+        node._publisher.publish.assert_called_once()
         node._valid_publisher.publish.assert_not_called()
 
 
