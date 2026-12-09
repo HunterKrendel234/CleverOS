@@ -1143,14 +1143,11 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     poseStream.staticTf = [];
     state.telemetry = null;
     let lastSequence = 0;
-    let requestedAt = performance.now();
     const acknowledge = (sequence) => {
       if (poseStream.socket === socket && socket.readyState === WebSocket.OPEN) {
-        requestedAt = performance.now();
         socket.send(String(sequence));
       }
     };
-    socket.addEventListener("open", () => { requestedAt = performance.now(); });
     socket.addEventListener("message", (event) => {
       if (poseStream.socket !== socket) return;
       let data;
@@ -1161,12 +1158,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       }
       lastSequence = data.sequence;
       if (data.static_tf) poseStream.staticTf = data.static_tf;
-      const receivedAt = performance.now();
-      if (receivedAt - requestedAt > data.interval_ms + 250) {
-        acknowledge(data.sequence);
-        return;
-      }
-      poseStream.pending = { data, receivedAt, acknowledge };
+      poseStream.pending = { data, acknowledge };
     });
     socket.addEventListener("close", () => {
       if (poseStream.socket !== socket) return;
@@ -1188,11 +1180,10 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
 
     const pending = poseStream.pending;
     poseStream.pending = null;
-    const fresh = pending && performance.now() - pending.receivedAt <= 250;
-    if (fresh) state.telemetry = pending.data;
+    if (pending) state.telemetry = pending.data;
     const viewChanged = page !== poseStream.page;
     poseStream.page = page;
-    if (state.telemetry && (fresh || viewChanged)) updateScene(state.telemetry, page);
+    if (state.telemetry && (pending || viewChanged)) updateScene(state.telemetry, page);
 
     if (page === "visualization" && state.three) {
       const { controls, renderer, scene, camera } = state.three;
@@ -1278,9 +1269,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       (transform("base_link", "aruco_map") || transform("base_link", "aruco_map_detected"));
     const frame = observed ? observed.to : (mapTransform ? "aruco_map" : localFrame);
     const position = observed ? observed.position : (data.pose ? scenePosition(data.pose) : new THREE.Vector3());
+    // Keep Z in the same frame as X and Y, including when range samples go stale.
     if (!observed && mapTransform) position.applyQuaternion(mapTransform.rotation).add(mapTransform.position);
-    const [range, rangeTime] = data.range;
-    if (Number.isFinite(range) && recent(rangeTime, data.sample_time)) position.z = range;
 
     const attitude = liveAttitude(data);
     const orientationTf = attitude && transform(attitude.frame, frame);

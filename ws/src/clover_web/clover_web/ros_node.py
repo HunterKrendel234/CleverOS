@@ -35,7 +35,7 @@ from .transforms import FrameTransforms, quaternion_to_euler
 
 
 _POSE_FRAMES = {
-    "map", "odom", "base_link", "body", "main_camera_optical",
+    "map", "odom", "base_link", "body", "main_camera_optical", "rangefinder",
     "aruco_map", "aruco_map_detected", "navigate_target",
 }
 
@@ -125,8 +125,20 @@ class DashboardNode(Node):
         self.create_subscription(LedState, "/led/state", self._on_led, led_qos)
         self.create_subscription(NavTarget, "/simple_offboard/target", self._on_target, led_qos)
         self.create_subscription(String, "/autocalib/status", self._on_calibration, led_qos)
-        self.create_subscription(TFMessage, "/tf", self._on_tf, latest_qos)
-        self.create_subscription(TFMessage, "/tf_static", self._on_static_tf, led_qos)
+        tf_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=20,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+        )
+        static_tf_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=100,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(TFMessage, "/tf", self._on_tf, tf_qos)
+        self.create_subscription(TFMessage, "/tf_static", self._on_static_tf, static_tf_qos)
         self._calibration_trigger_client = self.create_client(Trigger, "/autocalib/trigger")
         self._calibration_pause_client = self.create_client(SetBool, "/autocalib/set_paused")
 

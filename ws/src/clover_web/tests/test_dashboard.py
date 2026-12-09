@@ -7,15 +7,18 @@ from concurrent.futures import Future
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 import threading
 
 from aiohttp.test_utils import TestClient, TestServer
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 import rclpy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Imu
+from tf2_msgs.msg import TFMessage
 
 from clover_web.backend import build_status_payload, create_app, critical_alerts
 from clover_web.critical import (
@@ -342,6 +345,45 @@ class TransformTests(unittest.TestCase):
         inverse = transforms.transform_point("aruco_map", "map", point)
         self.assertEqual(inverse, (1.0, 3.0, 0.0))
 
+    def test_late_joining_dashboard_receives_all_retained_static_transforms(self) -> None:
+        rclpy.init(args=["--ros-args", "-r", "/tf_static:=/dashboard_test/tf_static"])
+        self.addCleanup(rclpy.shutdown)
+        publisher_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        frame_groups = (
+            (("base_link", "main_camera_optical"),),
+            (("base_link", "rangefinder"),),
+            (("map", "aruco_map"), ("base_link", "body")),
+        )
+        for index, frames in enumerate(frame_groups):
+            publisher_node = rclpy.create_node(f"dashboard_test_static_tf_{index}")
+            self.addCleanup(publisher_node.destroy_node)
+            publisher = publisher_node.create_publisher(TFMessage, "/tf_static", publisher_qos)
+            transforms = []
+            for parent, child in frames:
+                transform = TransformStamped()
+                transform.header.frame_id = parent
+                transform.child_frame_id = child
+                transform.transform.rotation.w = 1.0
+                transforms.append(transform)
+            publisher.publish(TFMessage(transforms=transforms))
+
+        dashboard = DashboardNode()
+        self.addCleanup(dashboard.destroy_node)
+        expected = {edge for frames in frame_groups for edge in frames}
+        deadline = time.monotonic() + 5.0
+        while True:
+            rclpy.spin_once(dashboard, timeout_sec=0.1)
+            snapshot, revision = dashboard.pose_snapshot(None)
+            received = {(parent, child) for parent, child, *_ in snapshot["static_tf"]}
+            if received == expected or time.monotonic() >= deadline:
+                break
+        self.assertEqual(received, expected)
+        self.assertNotIn("static_tf", dashboard.pose_snapshot(revision)[0])
+
 
 class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -374,6 +416,31 @@ class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["calibration"]["state"], "idle")
         self.assertTrue(payload["calibration"]["connected"])
         await socket.close()
+
+    async def test_pose_websocket_waits_for_delayed_ack_then_sends_latest_sample(self) -> None:
+        sample = 1
+        revisions = []
+
+        def pose_snapshot(revision):
+            revisions.append(revision)
+            return {"sample_time": sample}, 0
+
+        self.node.pose_snapshot = pose_snapshot
+        async with self.client.ws_connect("/api/ws/3d") as socket:
+            first = await socket.receive_json(timeout=2.0)
+            self.assertEqual(first["sequence"], 1)
+            self.assertEqual(first["sample_time"], 1)
+            sample = 2
+            with self.assertRaises(asyncio.TimeoutError):
+                await socket.receive(timeout=0.4)
+            self.assertEqual(revisions, [None])
+
+            sample = 3
+            await socket.send_str(str(first["sequence"]))
+            latest = await socket.receive_json(timeout=2.0)
+            self.assertEqual(latest["sequence"], 2)
+            self.assertEqual(latest["sample_time"], 3)
+            self.assertEqual(revisions, [None, 0])
 
     async def test_map_route_uses_ros_pixels_and_returns_404_when_missing(self):
         self.node.map_image = lambda: None

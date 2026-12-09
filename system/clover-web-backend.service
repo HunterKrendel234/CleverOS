@@ -2,6 +2,7 @@
 Description=Clover ROS 2 dashboard telemetry backend
 Wants=clover.service
 After=clover.service
+PartOf=clover.service
 
 [Service]
 Environment=CYCLONEDDS_URI=file:///home/clover/clover_ws/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml
