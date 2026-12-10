@@ -255,7 +255,7 @@ async def stream_latest_pose(request, snapshot, period):
     except (ConnectionError, asyncio.TimeoutError):
         pass
     finally:
-        await socket.close(drain=False)
+        await socket.close()
     return socket
 
 
