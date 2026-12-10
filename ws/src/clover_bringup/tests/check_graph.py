@@ -24,7 +24,7 @@ import rclpy
 from rclpy.duration import Duration
 from rclpy.time import Time
 from rclpy.parameter import parameter_value_to_python
-from rclpy.qos import (DurabilityPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy,
+from rclpy.qos import (DurabilityPolicy, LivelinessPolicy, QoSCompatibility, QoSProfile, ReliabilityPolicy,
                        qos_check_compatible, qos_profile_sensor_data)
 from rcl_interfaces.srv import GetParameters
 from sensor_msgs.msg import CameraInfo, Image, Imu, Range
@@ -32,13 +32,20 @@ from tf2_ros import StaticTransformBroadcaster
 
 
 def stop_component(child):
-    if child.poll() is None:
+    if child.poll() is not None:
+        return
+    try:
         os.killpg(child.pid, signal.SIGINT)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=3)
+    except subprocess.TimeoutExpired:
         try:
-            child.wait(timeout=3)
-        except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
+        except ProcessLookupError:
+            pass
+        child.wait()
 
 
 def check_mavros_parameters(node):
@@ -124,6 +131,27 @@ def spin_for(node, seconds):
         rclpy.spin_once(node, timeout_sec=max(0.0, deadline - time.monotonic()))
 
 
+def assert_qos_compatible(offered, requested, description):
+    compatibility, reason = qos_check_compatible(offered, requested)
+    assert compatibility != QoSCompatibility.ERROR, f"{description}: {reason}"
+
+
+def check_publisher_qos(node, publisher):
+    topic = publisher.topic_name
+    # Compare resolved endpoint profiles on both sides. CycloneDDS exposes
+    # infinite deadlines and leases in discovery, while presets leave them unset.
+    offers = [
+        endpoint for endpoint in node.get_publishers_info_by_topic(topic)
+        if (endpoint.node_name, endpoint.node_namespace) == (node.get_name(), node.get_namespace())
+    ]
+    assert len(offers) == 1, f"{topic}: expected one publisher from the test node"
+    subscriptions = node.get_subscriptions_info_by_topic(topic)
+    assert subscriptions, f"{topic}: no discovered subscriptions"
+    for endpoint in subscriptions:
+        assert_qos_compatible(offers[0].qos_profile, endpoint.qos_profile,
+                              f"{topic} -> {endpoint.node_namespace.rstrip('/')}/{endpoint.node_name}")
+
+
 def check_force_init(node, estimates, pose_input, state_pub, pose):
     spin_for(node, 0.2)
     assert not estimates, "VPE sent zero before a fresh FCU state"
@@ -202,13 +230,19 @@ def check_flow_frames(node, reliable):
     transform.transform.rotation.w = 1.0
     static_tf.sendTransform(transform)
 
-    spin_until(node, lambda: all(pub.get_subscription_count() for pub in (images, calibration, imu)),
-               "Optical Flow sensor endpoints did not match")
-    assert all(
-        qos_check_compatible(qos_profile_sensor_data, endpoint.qos_profile)[0].name != "ERROR"
-        for pub in (images, calibration, imu)
-        for endpoint in node.get_subscriptions_info_by_topic(pub.topic_name)
-    )
+    inputs = (images, calibration, imu)
+    def inputs_matched():
+        return all(
+            pub.get_subscription_count() and any(
+                endpoint.node_name == "optical_flow"
+                for endpoint in node.get_subscriptions_info_by_topic(pub.topic_name)
+            )
+            for pub in inputs
+        )
+
+    spin_until(node, inputs_matched, "Optical Flow sensor endpoints did not match")
+    for pub in inputs:
+        check_publisher_qos(node, pub)
     info = CameraInfo(width=160, height=160)
     info.header.frame_id = transform.child_frame_id
     info.k = [150., 0., 80., 0., 150., 80., 0., 0., 1.]
@@ -340,8 +374,7 @@ def main():
             assert node.count_publishers(inactive) == 0
             for topic, requested in zip(topics, (latched, reliable, reliable)):
                 for offer in node.get_publishers_info_by_topic(topic):
-                    compatibility, reason = qos_check_compatible(offer.qos_profile, requested)
-                    assert compatibility.name != "ERROR", (topic, reason)
+                    assert_qos_compatible(offer.qos_profile, requested, topic)
                     assert offer.qos_profile.reliability == ReliabilityPolicy.RELIABLE
                     if topic == topics[0]:
                         assert offer.qos_profile.durability == DurabilityPolicy.TRANSIENT_LOCAL
@@ -356,12 +389,8 @@ def main():
                 check_mavros_flow(node, peer, reliable)
                 range_pub = node.create_publisher(Range, range_topic, qos_profile_sensor_data)
                 try:
-                    while not range_pub.get_subscription_count():
-                        assert time.monotonic() < deadline, "Rangefinder endpoint did not match MAVROS"
-                        rclpy.spin_once(node, timeout_sec=0.1)
-                    for sub_info in node.get_subscriptions_info_by_topic(range_topic):
-                        compatibility, reason = qos_check_compatible(qos_profile_sensor_data, sub_info.qos_profile)
-                        assert compatibility.name != "ERROR", reason
+                    spin_until(node, range_pub.get_subscription_count, "Rangefinder endpoint did not match MAVROS")
+                    check_publisher_qos(node, range_pub)
                     sample = Range()
                     sample.header.stamp = node.get_clock().now().to_msg()
                     sample.radiation_type = Range.INFRARED
@@ -380,9 +409,7 @@ def main():
                 for topic in topics[1:]:
                     publisher = node.get_publishers_info_by_topic(topic)[0]
                     for sub_info in node.get_subscriptions_info_by_topic(topic):
-                        compatibility, reason = qos_check_compatible(publisher.qos_profile,
-                                                                     sub_info.qos_profile)
-                        assert compatibility.name != "ERROR", (topic, reason)
+                        assert_qos_compatible(publisher.qos_profile, sub_info.qos_profile, topic)
             sub = node.create_subscription(Image, topics[0], image.append, latched)
             while not image:
                 assert time.monotonic() < deadline, "No retained ArUco map image"
@@ -465,7 +492,7 @@ def main():
                 check_force_init_stops(node, state_pub, reliable)
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
