@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import builtins
+import ctypes as ct
 from concurrent.futures import Future
 import math
 import sys
+import time
 from threading import Event
 from types import SimpleNamespace
 import unittest
@@ -22,7 +24,8 @@ from std_srvs.srv import SetBool, Trigger
 
 from clover_peripherals.autocalib_node import AutoCalibNode, GRAVITY_M_S2
 from clover_peripherals.led_node import EFFECTS, LedNode
-from clover_peripherals.vl53l1x_node import VL53L1XNode
+from clover_peripherals.selfcheck import Selfcheck
+from clover_peripherals.vl53l1x_node import VL53L1XNode, _RangingMeasurement, _STApi
 
 
 class PeripheralTests(unittest.TestCase):
@@ -377,26 +380,11 @@ class PeripheralTests(unittest.TestCase):
         driver.setPixelColor.assert_any_call(0, (0, 0, 0))
         driver.show.assert_called_once()
 
-    def test_rangefinder_falls_back_to_nan_without_hardware(self) -> None:
-        original_import = builtins.__import__
-
-        def import_without_vl53l1x(name, *args, **kwargs):
-            if name == "VL53L1X":
-                raise ImportError("hardware library unavailable in test")
-            return original_import(name, *args, **kwargs)
-
-        with patch("builtins.__import__", side_effect=import_without_vl53l1x):
-            node = VL53L1XNode()
-        try:
-            self.assertFalse(node._hardware_enabled)
-            message = node._make_message(math.nan)
-            self.assertTrue(math.isnan(message.range))
-            self.assertEqual(message.header.frame_id, "rangefinder")
-            self.assertEqual(message.radiation_type, message.INFRARED)
-            self.assertEqual(message.min_range, 0.03)
-            self.assertEqual(message.max_range, 4.0)
-        finally:
-            node.destroy_node()
+    def test_rangefinder_stays_silent_without_hardware(self) -> None:
+        node = self._rangefinder_node()
+        self.assertIsNone(node._worker)
+        node._publish_sample()
+        node._publisher.publish.assert_not_called()
 
     def test_led_notifications_only_change_on_fcu_rc_and_mode_events(self) -> None:
         now = 10.0
@@ -502,76 +490,114 @@ class PeripheralTests(unittest.TestCase):
             node = VL53L1XNode()
         self.addCleanup(node.destroy_node)
         self.enterContext(patch.object(node, "_publisher"))
-        self.enterContext(patch.object(node, "_valid_publisher"))
         return node
 
-    def _feed_distances(self, node, *distances):
-        clock = Mock()
-        with patch("clover_peripherals.vl53l1x_node.time", clock):
-            started = node._last_sample_at or 100.0
-            for index, distance in enumerate(distances, start=1):
-                sampled_at = started + index * node._period
-                clock.monotonic.return_value = sampled_at
-                node._publish_range(sampled_at, distance)
-
-    def test_rangefinder_clamps_near_ground_to_lpe_safe_range(self) -> None:
+    def test_rangefinder_publishes_first_and_following_samples_without_clamping(self) -> None:
         node = self._rangefinder_node()
-        self._feed_distances(node, 0.01, 0.02, 0.03, 0.04, 0.05)
-        for call in node._valid_publisher.publish.call_args_list:
-            message = call.args[0]
-            self.assertAlmostEqual(message.range, 0.05)
-            self.assertAlmostEqual(message.min_range, 0.03)
-        self.assertEqual(node._valid_publisher.publish.call_count, 3)
-        self.assertIs(node._publisher.publish.call_args.args[0], node._valid_publisher.publish.call_args.args[0])
+        for status, distance in ((0, 0.02), (6, 1.25), (7, 3.99), (11, 4.0)):
+            node._queue_sample(time.monotonic(), distance, status)
+            node._publish_sample()
+        messages = [call.args[0] for call in node._publisher.publish.call_args_list]
+        self.assertEqual(len(messages), 4)
+        for message, distance in zip(messages, (0.02, 1.25, 3.99, 4.0)):
+            self.assertAlmostEqual(message.range, distance, places=6)
+            self.assertEqual(message.header.frame_id, "rangefinder")
+            self.assertEqual(message.radiation_type, Range.INFRARED)
+            self.assertAlmostEqual(message.field_of_view, 0.471239)
+            self.assertEqual((message.min_range, message.max_range), (0.0, 4.0))
+        stamps = [(msg.header.stamp.sec, msg.header.stamp.nanosec) for msg in messages]
+        self.assertEqual(stamps, sorted(set(stamps)))
 
-    def test_rangefinder_rejects_isolated_spikes_and_tracks_sustained_changes(self) -> None:
+    def test_rangefinder_skips_rejected_or_expired_samples_without_replay(self) -> None:
         node = self._rangefinder_node()
-        self._feed_distances(node, 1.2, 1.2, 1.2, 3.8, 1.2, 0.01, 1.2, 1.5, 1.6)
-        actual = [call.args[0].range for call in node._valid_publisher.publish.call_args_list]
-        self.assertEqual(actual, [1.2] * 6 + [1.5])
+        node._queue_sample(time.monotonic(), 1.2, 0)
+        node._publish_sample()
+        for distance, status in ((1.2, 3), (1.2, 2), (math.nan, 0), (math.inf, 0), (-0.001, 0), (4.1, 0)):
+            node._queue_sample(time.monotonic(), distance, status)
+            node._publish_sample()
+        node._queue_sample(time.monotonic() - node._read_timeout - 0.01, 1.3, 0)
+        node._publish_sample()
+        node._publisher.publish.assert_called_once()
+        node._queue_sample(time.monotonic(), 0.5, 0)
+        node._publish_sample()
+        self.assertEqual(node._publisher.publish.call_count, 2)
+        self.assertEqual(node._publisher.publish.call_args.args[0].range, 0.5)
 
-    def test_rangefinder_bridges_one_rejection_with_original_stamp(self) -> None:
-        node = self._rangefinder_node()
-        self._feed_distances(node, 1.2, 1.2, 1.2, -0.001)
-        self.assertTrue(math.isnan(node._publisher.publish.call_args.args[0].range))
-        first, held = node._valid_publisher.publish.call_args_list
-        self.assertIs(first.args[0], held.args[0])
-        self._feed_distances(node, math.nan, 0.5, 0.5)
-        self.assertEqual(node._valid_publisher.publish.call_count, 2)
-        self._feed_distances(node, 0.5)
-        self.assertEqual(node._valid_publisher.publish.call_args.args[0].range, 0.5)
-        self._feed_distances(node, 4.1, 4.2)
-        self.assertEqual(node._valid_publisher.publish.call_count, 4)
-        self.assertEqual(node._valid_publisher.publish.call_args.args[0].range, 0.5)
-        self.assertEqual(node._publisher.publish.call_args.args[0].range, math.inf)
+    def test_selfcheck_rejects_duplicate_timestamps_on_range_topic(self) -> None:
+        first = Range(min_range=0.0, max_range=4.0, range=0.5)
+        first.header.stamp.sec = 1
+        second = Range(min_range=0.0, max_range=4.0, range=0.75)
+        second.header.stamp.sec = 2
+        check = SimpleNamespace(range_samples=[(9.8, first), (9.9, second)])
+        ok, detail = Selfcheck.range_status(check, 10.0)
+        self.assertTrue(ok)
+        self.assertIn("0.75 m", detail)
+        check.range_samples.append((10.0, second))
+        ok, detail = Selfcheck.range_status(check, 10.0)
+        self.assertFalse(ok)
+        self.assertIn("duplicate", detail)
 
-    def test_rangefinder_discards_old_history_after_long_gap(self) -> None:
-        node = self._rangefinder_node()
-        self._feed_distances(node, 0.05, 0.05, 0.05)
-        with patch("clover_peripherals.vl53l1x_node.time") as clock:
-            clock.monotonic.return_value = node._last_sample_at + 0.5
-            node._publish_range(clock.monotonic.return_value, -0.001)
-        node._valid_publisher.publish.assert_called_once()
-        self.assertTrue(math.isnan(node._publisher.publish.call_args.args[0].range))
+    def test_native_rangefinder_uses_reference_settings_and_fresh_st_sample(self) -> None:
+        library = Mock()
+        initialise_argtypes = [ct.c_uint8, ct.c_uint8]
+        library.initialise.argtypes = initialise_argtypes
+        library.VL53L1_SetPresetMode.return_value = 0
+        library.VL53L1_SetDistanceMode.return_value = 0
+        library.VL53L1_SetMeasurementTimingBudgetMicroSeconds.return_value = 0
+        library.VL53L1_SetLimitCheckValue.return_value = 0
+        library.VL53L1_SetInterMeasurementPeriodMilliSeconds.return_value = 0
+        library.VL53L1_StartMeasurement.side_effect = [-4, 0]
+        library.VL53L1_GetMeasurementDataReady.return_value = 0
+        library.VL53L1_ClearInterruptAndStartMeasurement.return_value = 0
+        api = _STApi(library)
+        self.assertIs(library.initialise.argtypes, initialise_argtypes)
+        self.assertIs(library.initialise.restype, ct.c_void_p)
+        self.assertEqual(library.stopRanging.argtypes, [ct.c_void_p])
+        api.start(42, 3, 100, 0.4)
+        library.VL53L1_SetPresetMode.assert_called_once_with(42, 3)
+        library.VL53L1_SetDistanceMode.assert_called_once_with(42, 3)
+        library.VL53L1_SetMeasurementTimingBudgetMicroSeconds.assert_called_once_with(42, 100000)
+        library.VL53L1_SetLimitCheckValue.assert_called_once_with(42, 1, 26214)
+        self.assertEqual([call.args for call in library.VL53L1_SetInterMeasurementPeriodMilliSeconds.call_args_list],
+                         [(42, 104), (42, 105)])
+        self.assertIsNone(api.read(42))
+        library.VL53L1_GetRangingMeasurementData.assert_not_called()
 
-    def test_rangefinder_rejects_unverified_zero_and_failed_st_status(self) -> None:
-        sensor = SimpleNamespace(get_distance=lambda: 0)
-        self.assertTrue(math.isnan(VL53L1XNode._read_distance(sensor)))
-        sensor.get_status = lambda: 0
-        sensor.get_range_status = lambda: 3
-        self.assertEqual(VL53L1XNode._read_distance(sensor), 0.0)
-        sensor.get_range_status = lambda: 2
-        sensor.get_distance = lambda: 1200
-        self.assertTrue(math.isnan(VL53L1XNode._read_distance(sensor)))
-        sensor.get_status = lambda: -1
-        with self.assertRaises(OSError):
-            VL53L1XNode._read_distance(sensor)
+        def ready(_device, result):
+            ct.cast(result, ct.POINTER(ct.c_uint8)).contents.value = 1
+            return 0
+
+        def read(_device, result):
+            sample = ct.cast(result, ct.POINTER(_RangingMeasurement)).contents
+            sample.distance_mm, sample.range_status = 1250, 7
+            return 0
+
+        library.VL53L1_GetMeasurementDataReady.side_effect = ready
+        library.VL53L1_GetRangingMeasurementData.side_effect = read
+        sample = api.read(42)
+        self.assertEqual((sample.distance_mm, sample.range_status), (1250, 7))
+        library.VL53L1_ClearInterruptAndStartMeasurement.assert_called_once_with(42)
+
+    def test_rangefinder_falls_back_when_st_api_is_unavailable(self) -> None:
+        wrapper = SimpleNamespace(_TOF_LIBRARY=object(), VL53L1X=Mock())
+        for error in (AttributeError("missing ST symbol"), OSError("ST API unavailable")):
+            with (
+                self.subTest(error=error),
+                patch.dict(sys.modules, {"VL53L1X": wrapper}),
+                patch("clover_peripherals.vl53l1x_node._STApi", side_effect=error),
+                patch.object(VL53L1XNode, "_read_loop") as read_loop,
+                patch.object(VL53L1XNode, "get_logger") as get_logger,
+            ):
+                node = VL53L1XNode()
+                node.destroy_node()
+                read_loop.assert_called_once_with(wrapper.VL53L1X, None)
+                self.assertIn(str(error), get_logger.return_value.warning.call_args.args[0])
 
     def test_rangefinder_blocking_read_leaves_ros_callbacks_free(self) -> None:
         reading = Event()
         release = Event()
-        sensor = Mock(spec=["open", "set_distance_mode", "set_timing", "start_ranging",
-                            "get_distance", "stop_ranging", "close"])
+        sensor = Mock(spec=["open", "set_timing", "start_ranging", "get_distance",
+                            "get_range_status", "stop_ranging", "close"])
 
         def blocking_distance():
             reading.set()
@@ -579,6 +605,7 @@ class PeripheralTests(unittest.TestCase):
             return 1200
 
         sensor.get_distance.side_effect = blocking_distance
+        sensor.get_range_status.return_value = 0
         with patch.dict(sys.modules, {"VL53L1X": SimpleNamespace(VL53L1X=lambda **_: sensor)}):
             node = VL53L1XNode()
         publisher = Mock()
@@ -586,14 +613,14 @@ class PeripheralTests(unittest.TestCase):
             self.assertTrue(reading.wait(1.0))
             self.assertFalse(release.is_set())
             with patch.object(node, "_publisher", publisher):
-                node._publish_if_stale()
-            self.assertTrue(math.isnan(publisher.publish.call_args.args[0].range))
+                node._publish_sample()
+            publisher.publish.assert_not_called()
             self.assertEqual(
-                [call[0] for call in sensor.method_calls[:5]],
-                ["open", "set_distance_mode", "set_timing", "start_ranging", "get_distance"],
+                [call[0] for call in sensor.method_calls[:4]],
+                ["open", "set_timing", "start_ranging", "get_distance"],
             )
-            sensor.set_timing.assert_called_once_with(50000, 66)
-            sensor.start_ranging.assert_called_once_with(0)
+            sensor.set_timing.assert_called_once_with(100000, 104)
+            sensor.start_ranging.assert_called_once_with(3)
         finally:
             release.set()
             node.destroy_node()
@@ -603,13 +630,14 @@ class PeripheralTests(unittest.TestCase):
     def test_rangefinder_exits_during_shutdown_without_retrying_publish(self) -> None:
         node = self._rangefinder_node()
         with patch.object(rclpy, "ok", return_value=False):
-            node._publish_range(100.0, 1.2)
+            node._queue_sample(time.monotonic(), 1.2, 0)
+        node._publish_sample()
         node._publisher.publish.assert_not_called()
+        node._queue_sample(time.monotonic(), 1.2, 0)
         node._publisher.publish.side_effect = rclpy_implementation.RCLError("context is invalid")
         with patch.object(rclpy, "ok", side_effect=[True, False]):
-            node._publish_messages(node._make_message(1.2), node._make_message(1.2))
+            node._publish_sample()
         node._publisher.publish.assert_called_once()
-        node._valid_publisher.publish.assert_not_called()
 
 
 if __name__ == "__main__":

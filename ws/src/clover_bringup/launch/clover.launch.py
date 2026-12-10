@@ -3,11 +3,34 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, LogInfo, OpaqueFunction, SetEnvironmentVariable
 from launch.launch_description_sources import AnyLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.actions import ComposableNodeContainer, Node, SetRemap
 from launch_ros.descriptions import ComposableNode
+
+
+GCS_BRIDGE_URLS = {
+    "udp-pb": "udp-pb://0.0.0.0:14555@:14550",
+    "udp-b": "udp-b://0.0.0.0:14555@:14550",
+    "udp": "udp://0.0.0.0:14550@",
+    "tcp": "tcp-l://0.0.0.0:5760",
+}
+
+
+def _resolve_gcs_url(config: dict) -> str:
+    value = config.get("gcs_url", config.get("gcs_bridge", "udp-pb"))
+    if value is False or value is None:
+        return ""
+    if isinstance(value, str):
+        value = value.strip()
+        if not value or value.lower() == "false":
+            return ""
+        if value.lower() in GCS_BRIDGE_URLS:
+            return GCS_BRIDGE_URLS[value.lower()]
+        if "://" in value:
+            return value
+    raise ValueError(f"Unknown MAVROS GCS bridge: {value!r}")
 
 
 def _resolve_map_path(map_name: str, bringup_share: Path) -> str:
@@ -105,19 +128,21 @@ def _launch_camera(context, *args, **kwargs):
         mavros_config = config.get("mavros", {}) or {}
         config_dir = Path(get_package_share_directory("clover_bringup")) / "config"
         mavros_launch = Path(get_package_share_directory("mavros")) / "launch" / "node.launch"
-        actions.append(
-            IncludeLaunchDescription(
-                AnyLaunchDescriptionSource(str(mavros_launch)),
-                launch_arguments={
-                    "pluginlists_yaml": str(config_dir / "mavros_plugins.yaml"),
-                    "config_yaml": str(config_dir / "mavros_px4.yaml"),
-                    "fcu_url": _resolve_fcu_url(mavros_config),
-                    "gcs_url": mavros_config.get("gcs_url", ""),
-                    "tgt_system": str(mavros_config.get("tgt_system", "1")),
-                    "tgt_component": str(mavros_config.get("tgt_component", "1")),
-                }.items(),
-            )
+        mavros = IncludeLaunchDescription(
+            AnyLaunchDescriptionSource(str(mavros_launch)),
+            launch_arguments={
+                "pluginlists_yaml": str(config_dir / "mavros_plugins.yaml"),
+                "config_yaml": str(config_dir / "mavros_px4.yaml"),
+                "fcu_url": _resolve_fcu_url(mavros_config),
+                "gcs_url": _resolve_gcs_url(mavros_config),
+                "tgt_system": str(mavros_config.get("tgt_system", "1")),
+                "tgt_component": str(mavros_config.get("tgt_component", "1")),
+            }.items(),
         )
+        range_topic = (config.get("rangefinder") or {}).get("topic", "/rangefinder/range")
+        if range_topic != "/rangefinder/range":
+            mavros = GroupAction([SetRemap(src="/rangefinder/range", dst=range_topic), mavros])
+        actions.append(mavros)
 
     if features.get("web", True):
         actions.append(Node(

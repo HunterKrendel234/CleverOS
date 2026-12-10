@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Publish VL53L1X time-of-flight readings as ROS 2 Range messages."""
+"""Publish fresh VL53L1X time-of-flight readings as ROS 2 Range messages."""
 
 from __future__ import annotations
 
+import ctypes as ct
 import math
 import time
-from collections import deque
-from statistics import median
 from threading import Event, Lock, Thread
 from typing import Any
 
@@ -18,10 +17,79 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Range
 
 
-# LPE excludes 1 cm at each limit after MAVROS truncates metres to centimetres.
-PX4_RANGE_MARGIN_M = 0.02
-MAX_HOLD_SEC = 0.2
-VALID_RANGE_STATUSES = {0, 3, 6, 11}
+class _RangingMeasurement(ct.Structure):
+    """VL53L1_RangingMeasurementData_t from the ST API bundled by Pimoroni."""
+
+    _fields_ = [
+        ("timestamp", ct.c_uint32),
+        ("stream_count", ct.c_uint8),
+        ("quality", ct.c_uint8),
+        ("signal_mcps", ct.c_uint32),
+        ("ambient_mcps", ct.c_uint32),
+        ("effective_spads", ct.c_uint16),
+        ("sigma_mm", ct.c_uint32),
+        ("distance_mm", ct.c_int16),
+        ("fractional_mm", ct.c_uint8),
+        ("range_status", ct.c_uint8),
+    ]
+
+
+class _STApi:
+    """Read the unfiltered ST result, including status 7 discarded by get_distance()."""
+
+    def __init__(self, library: ct.CDLL) -> None:
+        # Older Pimoroni wrappers leave ctypes' default int return type on
+        # initialise(), which would truncate the device pointer on arm64.
+        # The wrapper determines the argument count for its library build.
+        library.initialise.restype = ct.c_void_p
+        library.stopRanging.argtypes = [ct.c_void_p]
+        library.stopRanging.restype = None
+        for name, argument_types in (
+            ("SetPresetMode", [ct.c_uint8]),
+            ("SetDistanceMode", [ct.c_uint8]),
+            ("SetMeasurementTimingBudgetMicroSeconds", [ct.c_uint32]),
+            ("SetInterMeasurementPeriodMilliSeconds", [ct.c_uint32]),
+            ("SetLimitCheckValue", [ct.c_uint16, ct.c_uint32]),
+            ("StartMeasurement", []),
+            ("GetMeasurementDataReady", [ct.POINTER(ct.c_uint8)]),
+            ("GetRangingMeasurementData", [ct.POINTER(_RangingMeasurement)]),
+            ("ClearInterruptAndStartMeasurement", []),
+        ):
+            function = getattr(library, f"VL53L1_{name}")
+            function.argtypes = [ct.c_void_p, *argument_types]
+            function.restype = ct.c_int8
+            setattr(self, name, function)
+
+    @staticmethod
+    def _check(status: int, operation: str) -> None:
+        if status != 0:
+            raise OSError(f"{operation} failed with ST status {status}")
+
+    def start(self, device: int, mode: int, budget_ms: int, min_signal: float) -> None:
+        self._check(self.SetPresetMode(device, 3), "SetPresetMode (autonomous)")
+        if mode:
+            self._check(self.SetDistanceMode(device, mode), "SetDistanceMode")
+        self._check(self.SetMeasurementTimingBudgetMicroSeconds(device, budget_ms * 1000), "SetTimingBudget")
+        self._check(self.SetLimitCheckValue(device, 1, int(min_signal * 65536)), "SetSignalRateLimit")
+
+        # ST can demand a slightly longer period for the actual oscillator.
+        for period_ms in range(budget_ms + 4, budget_ms + 104):
+            self._check(self.SetInterMeasurementPeriodMilliSeconds(device, period_ms), "SetInterMeasurementPeriod")
+            status = self.StartMeasurement(device)
+            if status != -4:  # VL53L1_ERROR_INVALID_PARAMS
+                break
+        self._check(status, "StartMeasurement")
+
+    def read(self, device: int) -> _RangingMeasurement | None:
+        ready = ct.c_uint8()
+        self._check(self.GetMeasurementDataReady(device, ct.byref(ready)), "GetMeasurementDataReady")
+        if not ready.value:
+            return None
+        sample = _RangingMeasurement()
+        status = self.GetRangingMeasurementData(device, ct.byref(sample))
+        self._check(self.ClearInterruptAndStartMeasurement(device), "ClearInterruptAndStartMeasurement")
+        self._check(status, "GetRangingMeasurementData")
+        return sample
 
 
 class VL53L1XNode(Node):
@@ -30,76 +98,75 @@ class VL53L1XNode(Node):
         self._bus = int(self.declare_parameter("i2c_bus", 1).value)
         self._address = int(self.declare_parameter("i2c_address", 0x29).value)
         self._mode = int(self.declare_parameter("ranging_mode", 3).value)
-        self._hardware_enabled = bool(
-            self.declare_parameter("hardware_enabled", True).value
-        )
+        hardware_enabled = bool(self.declare_parameter("hardware_enabled", True).value)
         self._frame_id = str(self.declare_parameter("frame_id", "rangefinder").value)
-        self._topic = str(
-            self.declare_parameter("topic", "/rangefinder/range").value
-        )
-        self._rate_hz = float(self.declare_parameter("publish_rate", 15.0).value)
-        self._min_range = float(self.declare_parameter("min_range", 0.03).value)
+        topic = str(self.declare_parameter("topic", "/rangefinder/range").value)
+        self._budget_ms = int(self.declare_parameter("timing_budget_ms", 100).value)
+        self._min_signal = float(self.declare_parameter("min_signal", 0.4).value)
+        self._pass_statuses = set(self.declare_parameter("pass_statuses", [0, 6, 7, 11]).value)
+        self._min_range = float(self.declare_parameter("min_range", 0.0).value)
         self._max_range = float(self.declare_parameter("max_range", 4.0).value)
         self._fov = float(self.declare_parameter("field_of_view", 0.471239).value)
-        if self._rate_hz <= 0.0 or not math.isfinite(self._rate_hz):
-            raise ValueError("publish_rate must be finite and positive")
-        self._usable_min = self._min_range + PX4_RANGE_MARGIN_M
-        self._usable_max = self._max_range - PX4_RANGE_MARGIN_M
-        if not (math.isfinite(self._max_range) and 0.0 < self._min_range and self._usable_min < self._usable_max):
-            raise ValueError("range limits must leave at least 2 cm of margin at each end")
-        if not (0.0 < self._fov <= math.pi):
+        if not 20 <= self._budget_ms <= 1000:
+            raise ValueError("timing_budget_ms must be between 20 and 1000")
+        if not 0.0 <= self._min_signal < 65536.0:
+            raise ValueError("min_signal must be a nonnegative ST 16.16 value")
+        if not 0.0 <= self._min_range < self._max_range <= 655.35:
+            raise ValueError("range limits must fit in the MAVLink centimetre fields")
+        if not 0.0 < self._fov <= math.pi:
             raise ValueError("field_of_view must be positive and no greater than pi")
 
         self._sensor: Any | None = None
         self._last_error_log = 0.0
-        self._period = 1.0 / self._rate_hz
+        self._read_timeout = (self._budget_ms + 104) * 0.003
         self._stop = Event()
         self._sample_lock = Lock()
-        self._pending_sample: tuple[float, float] | None = None
-        self._last_sample_at: float | None = None
-        self._window: deque[float] = deque(maxlen=3)
-        self._last_good: Range | None = None
+        self._pending_sample = None
         self._worker: Thread | None = None
-        self._publisher = self.create_publisher(
-            Range, self._topic, qos_profile_sensor_data
-        )
-        self._valid_publisher = self.create_publisher(Range, "/rangefinder/valid", qos_profile_sensor_data)
+        self._publisher = self.create_publisher(Range, topic, qos_profile_sensor_data)
         self._sample_ready = self.create_guard_condition(self._publish_sample)
-        self._timer = self.create_timer(0.25, self._publish_if_stale)
-        if self._hardware_enabled:
-            try:
-                import VL53L1X
-            except (ImportError, OSError) as exc:
-                self._hardware_enabled = False
-                self.get_logger().warning(
-                    f"VL53L1X library unavailable; publishing NaN ranges ({exc})"
-                )
-            else:
-                self._worker = Thread(
-                    target=self._read_loop, args=(VL53L1X.VL53L1X,), name="vl53l1x-i2c", daemon=True
-                )
-                self._worker.start()
-        else:
-            self.get_logger().warning(
-                "VL53L1X hardware is disabled; publishing NaN ranges in software mode"
-            )
 
-    def _open_sensor(self, factory: Any) -> None:
+        if not hardware_enabled:
+            self.get_logger().warning("VL53L1X hardware is disabled")
+            return
         try:
-            self._sensor = factory(
-                i2c_bus=self._bus, i2c_address=self._address
-            )
+            import VL53L1X
+        except (ImportError, OSError) as exc:
+            self.get_logger().warning(f"VL53L1X library unavailable ({exc})")
+            return
+        library = getattr(VL53L1X, "_TOF_LIBRARY", None)
+        api = None
+        if library is not None:
+            try:
+                api = _STApi(library)
+            except (AttributeError, OSError) as exc:
+                self.get_logger().warning(f"VL53L1X native ST API unavailable ({exc}). Using the Pimoroni wrapper.")
+        self._worker = Thread(
+            target=self._read_loop, args=(VL53L1X.VL53L1X, api), name="vl53l1x-i2c", daemon=True
+        )
+        self._worker.start()
+
+    def _open_sensor(self, factory: Any, api: _STApi | None) -> None:
+        try:
+            self._sensor = factory(i2c_bus=self._bus, i2c_address=self._address)
             sensor = self._sensor
             sensor.open()
-            if self._mode:
-                sensor.set_distance_mode(self._mode)
-            # Configure the budget before starting, without resetting the mode.
-            sensor.set_timing(50000, max(50, int(1000 * self._period)))
-            sensor.start_ranging(0)
+            if api is not None:
+                if not sensor._dev:
+                    raise OSError("Pimoroni returned a null device")
+                api.start(sensor._dev, self._mode, self._budget_ms, self._min_signal)
+            else:
+                if not hasattr(sensor, "get_range_status"):
+                    raise OSError("VL53L1X library does not expose measurement status")
+                self.get_logger().warning("Using VL53L1X wrapper status and signal defaults")
+                mode = self._mode
+                if mode and hasattr(sensor, "set_distance_mode"):
+                    sensor.set_distance_mode(mode)
+                    mode = 0
+                sensor.set_timing(self._budget_ms * 1000, self._budget_ms + 4)
+                sensor.start_ranging(mode)
             if not self._stop.is_set() and rclpy.ok():
-                self.get_logger().info(
-                    f"VL53L1X ready on I2C bus {self._bus}, address 0x{self._address:02x}"
-                )
+                self.get_logger().info(f"VL53L1X ready on I2C bus {self._bus}, address 0x{self._address:02x}")
         except Exception as exc:  # hardware can appear after node startup
             self._close_sensor()
             detail = str(exc).replace("adddress", "address")
@@ -116,119 +183,81 @@ class VL53L1XNode(Node):
             self.get_logger().warning(message)
             self._last_error_log = now
 
-    @staticmethod
-    def _read_distance(sensor: Any) -> float:
-        millimetres = float(sensor.get_distance())
+    def _read_measurement(self, api: _STApi | None) -> tuple[float, int] | None:
+        sensor = self._sensor
+        if api is not None:
+            sample = api.read(sensor._dev)
+            if sample is None:
+                return None
+            return sample.distance_mm / 1000.0, sample.range_status
+        distance = sensor.get_distance()
         if hasattr(sensor, "get_status") and sensor.get_status() != 0:
             raise OSError("VL53L1X measurement API failed")
-        if hasattr(sensor, "get_range_status"):
-            if sensor.get_range_status() not in VALID_RANGE_STATUSES:
-                return math.nan
-        elif millimetres == 0.0:
-            # Older Pimoroni builds can return zero without checking ST status.
-            return math.nan
-        return millimetres / 1000.0
+        return distance / 1000.0, sensor.get_range_status()
 
-    def _read_loop(self, factory: Any) -> None:
-        failures = 0
+    def _read_loop(self, factory: Any, api: _STApi | None) -> None:
+        last_ready = time.monotonic()
         try:
             while not self._stop.is_set() and rclpy.ok():
                 if self._sensor is None:
-                    self._open_sensor(factory)
+                    self._open_sensor(factory, api)
                     if self._sensor is None:
                         self._stop.wait(3.0)
                         continue
-                    failures = 0
-                started = time.monotonic()
+                    last_ready = time.monotonic()
                 try:
-                    distance = self._read_distance(self._sensor)
-                    if time.monotonic() - started > max(MAX_HOLD_SEC, self._period * 2.5):
-                        raise TimeoutError("measurement arrived after the expected sensor cadence")
-                    failures = 0
-                except Exception as exc:
-                    distance = math.nan
-                    failures += 1
+                    sample = self._read_measurement(api)
+                    sampled_at = time.monotonic()
+                    if sample is None and sampled_at - last_ready > self._read_timeout:
+                        raise TimeoutError("VL53L1X measurement did not become ready")
+                except (OSError, RuntimeError, ValueError) as exc:
                     self._log_error(f"VL53L1X read failed: {exc}")
-                with self._sample_lock:
-                    if self._stop.is_set() or not rclpy.ok():
-                        return
-                    self._pending_sample = (time.monotonic(), distance)
-                    try:
-                        self._sample_ready.trigger()
-                    except rclpy_implementation.RCLError:
-                        if rclpy.ok():
-                            raise
-                        return
-                if failures >= 2:
                     self._close_sensor()
                     self._stop.wait(1.0)
-                else:
-                    self._stop.wait(max(0.0, self._period - (time.monotonic() - started)))
+                    continue
+                if sample is not None:
+                    last_ready = sampled_at
+                    self._queue_sample(sampled_at, *sample)
+                self._stop.wait(0.01)
         finally:
             self._close_sensor()
+
+    def _queue_sample(self, sampled_at: float, distance: float, range_status: int) -> None:
+        # MAVROS casts to unsigned centimetres. Publish only finite in-range values.
+        if range_status not in self._pass_statuses or not self._min_range <= distance <= self._max_range:
+            return
+        with self._sample_lock:
+            if self._stop.is_set() or not rclpy.ok():
+                return
+            stamp = self.get_clock().now().to_msg()
+            self._pending_sample = (sampled_at, distance, stamp)
+            try:
+                self._sample_ready.trigger()
+            except rclpy_implementation.RCLError:
+                if rclpy.ok():
+                    raise
 
     def _publish_sample(self) -> None:
         with self._sample_lock:
             sample, self._pending_sample = self._pending_sample, None
-        if sample is not None:
-            self._publish_range(*sample)
-
-    def _publish_if_stale(self) -> None:
-        if self._last_sample_at is None or time.monotonic() - self._last_sample_at > self._period * 2.5:
-            self._window.clear()
-            self._last_good = None
-            self._publish_messages(self._make_message(math.nan), None)
-
-    def _publish_range(self, sampled_at: float, distance: float) -> None:
-        if not rclpy.ok():
+        if sample is None or not rclpy.ok():
             return
-        previous_at, self._last_sample_at = self._last_sample_at, sampled_at
-        if previous_at is not None and sampled_at - previous_at > self._period * 2.5:
-            self._window.clear()
-            self._last_good = None
-        if time.monotonic() - sampled_at > self._period * 2.5:
-            self._publish_if_stale()
+        sampled_at, distance, stamp = sample
+        if time.monotonic() - sampled_at > self._read_timeout:
             return
-        invalid = math.inf if distance > self._max_range else math.nan
-        if math.isfinite(distance) and 0.0 <= distance <= self._max_range:
-            self._window.append(distance)
-            if len(self._window) == self._window.maxlen:
-                filtered = min(self._usable_max, max(self._usable_min, median(self._window)))
-                self._last_good = self._make_message(filtered)
-                self._publish_messages(self._last_good, self._last_good)
-                return
-        else:
-            hold = self._last_good
-            self._last_good = None
-            if hold is not None and previous_at is not None and sampled_at - previous_at <= MAX_HOLD_SEC:
-                # One rejected sample can reuse the last output with its original stamp.
-                self._publish_messages(self._make_message(invalid), hold)
-                return
-            self._window.clear()
-        self._publish_messages(self._make_message(invalid), None)
-
-    def _publish_messages(self, message: Range, valid: Range | None) -> None:
-        if not rclpy.ok():
-            return
-        try:
-            self._publisher.publish(message)
-            if valid is not None:
-                self._valid_publisher.publish(valid)
-        except rclpy_implementation.RCLError:
-            # SIGINT can invalidate the context between the check and publish.
-            if rclpy.ok():
-                raise
-
-    def _make_message(self, range_m: float) -> Range:
         message = Range()
-        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.stamp = stamp
         message.header.frame_id = self._frame_id
         message.radiation_type = Range.INFRARED
         message.field_of_view = self._fov
         message.min_range = self._min_range
         message.max_range = self._max_range
-        message.range = range_m
-        return message
+        message.range = distance
+        try:
+            self._publisher.publish(message)
+        except rclpy_implementation.RCLError:
+            if rclpy.ok():
+                raise
 
     def _close_sensor(self) -> None:
         sensor, self._sensor = self._sensor, None

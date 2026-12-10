@@ -25,6 +25,24 @@ def run(command: list[str], timeout: float = 20.0, check: bool = True) -> subpro
     return result
 
 
+def run_optional(command: list[str], warning: str) -> None:
+    try:
+        result = run(command, check=False)
+        if result.returncode == 0:
+            return
+        detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = str(exc)
+    LOG.warning("%s: %s", warning, detail)
+
+
+def configure_broadcast_route(interface: str) -> None:
+    run_optional(
+        ["ip", "route", "replace", "255.255.255.255/32", "dev", interface],
+        f"Could not configure limited broadcast route on {interface}",
+    )
+
+
 def ensure_config(config_path: Path, boot_config: Path, template: Path) -> Path:
     boot_config.parent.mkdir(parents=True, exist_ok=True)
     if not boot_config.exists():
@@ -113,7 +131,12 @@ def serial_suffix(interface: str) -> str:
 def start_ap(interface: str, ap_psk: str = "cloverwifi") -> None:
     suffix = serial_suffix(interface)
     ensure_ap_profile(interface, suffix, ap_psk)
+    run_optional(
+        ["nmcli", "connection", "modify", AP_PROFILE, "802-11-wireless.ap-isolation", "no"],
+        "Could not disable hotspot client isolation",
+    )
     run(["nmcli", "--wait", "20", "connection", "up", AP_PROFILE, "ifname", interface], timeout=23.0)
+    configure_broadcast_route(interface)
     LOG.info("Clover hotspot active as clover-%s at 192.168.11.1/24", suffix)
 
 
@@ -137,6 +160,7 @@ def start_client(interface: str, ssid: str, psk: str) -> bool:
         run(["nmcli", "--wait", "30", "connection", "up", CLIENT_PROFILE, "ifname", interface], timeout=30.0)
         active = run(["nmcli", "-t", "-f", "NAME,DEVICE", "connection", "show", "--active"]).stdout
         if any(line == f"{CLIENT_PROFILE}:{interface}" for line in active.splitlines()):
+            configure_broadcast_route(interface)
             return True
         LOG.warning("NetworkManager did not report the configured Wi-Fi profile as active")
         return False

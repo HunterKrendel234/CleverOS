@@ -1,9 +1,8 @@
 [Unit]
 Description=Clover ROS 2 Jazzy flight stack
-Wants=network-online.target
 Wants=clover-wifi.service
 Wants=clover-autocalib.service clover-led.service clover-growroot.service
-After=network-online.target clover-wifi.service clover-growroot.service
+After=clover-wifi.service clover-growroot.service
 
 [Service]
 Type=simple

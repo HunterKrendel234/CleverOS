@@ -61,12 +61,14 @@
   ros__parameters:
     config: |
       /mavros/distance_sensor/rangefinder:
+        # FCU -> ROS, e.g. a rangefinder connected directly to PX4 (Clover v0.25).
         id: 0
         frame_id: rangefinder
         field_of_view: 0.5
         orientation: PITCH_270
-      /rangefinder/valid:
+      /rangefinder/range:
+        # Pi VL53L1X -> FCU, via the same topic and sensor ID as Clover v0.25.
         subscriber: true
         id: 1
         orientation: PITCH_270
-        covariance: 1  # MAVLink cm² (1e-4 m²). Preserves PX4 LPE's LPE_LDR_Z fallback.
+        covariance: 1  # MAVLink cm² (1e-4 m²), as in v0.25. Below LPE's variance threshold.

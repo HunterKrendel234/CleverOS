@@ -36,7 +36,6 @@ ESTIMATOR_PARAMS = {
 EKF2_TUNING_PARAMS = ("EKF2_MIN_RNG", "EKF2_RNG_NOISE", "MPC_THR_HOVER")
 ESTIMATOR_GROUP = "SYS_MC_EST_GROUP"
 RANGE_TOPIC = "/rangefinder/range"
-VALID_RANGE_TOPIC = "/rangefinder/valid"
 VISION_POSE_TOPIC = "/mavros/vision_pose/pose"
 VISION_COV_TOPIC = "/mavros/vision_pose/pose_cov"
 VISION_TOPICS = (VISION_POSE_TOPIC, VISION_COV_TOPIC)
@@ -53,7 +52,7 @@ def report(ok: bool, name: str, detail: str, warn_only: bool = False) -> None:
 
 def _range_reading(message: Range) -> float | None:
     value = float(message.range)
-    if math.isfinite(value) and 0.0 < value and message.min_range <= value <= message.max_range:
+    if math.isfinite(value) and message.min_range <= value <= message.max_range:
         return value
     return None
 
@@ -90,7 +89,6 @@ class Selfcheck(Node):
         self.aruco_markers_count: int | None = None
         self.led_effect: str = ""
         self.range_samples: deque[tuple[float, Range]] = deque(maxlen=128)
-        self.valid_range_samples: deque[tuple[float, Range]] = deque(maxlen=128)
         self.rtt_samples: deque[tuple[float, float]] = deque(maxlen=64)
         self.local_pose: tuple[float, PoseStamped] | None = None
         self.vision_pose: tuple[float, PoseStamped | PoseWithCovarianceStamped] | None = None
@@ -113,7 +111,6 @@ class Selfcheck(Node):
         self.create_subscription(PoseStamped, VISION_POSE_TOPIC, self._vision_pose, qos_profile_sensor_data)
         self.create_subscription(PoseWithCovarianceStamped, VISION_COV_TOPIC, self._vision_pose, qos_profile_sensor_data)
         self.create_subscription(Range, RANGE_TOPIC, self._range, qos_profile_sensor_data)
-        self.create_subscription(Range, VALID_RANGE_TOPIC, self._valid_range, qos_profile_sensor_data)
         self.create_subscription(TimesyncStatus, "/mavros/timesync_status", self._timesync, qos_profile_sensor_data)
         self.create_subscription(StatusEvent, "/mavros/status_event", self._status_event, qos_profile_sensor_data)
         self.create_subscription(Image, "/main_camera/image_raw", self._camera, qos_profile_sensor_data)
@@ -143,27 +140,19 @@ class Selfcheck(Node):
     def _range(self, message: Range) -> None:
         self.range_samples.append((time.monotonic(), message))
 
-    def _valid_range(self, message: Range) -> None:
-        self.valid_range_samples.append((time.monotonic(), message))
-
     def range_status(self, now: float) -> tuple[bool, str]:
-        raw = _range_samples(self.range_samples, now)
-        valid = _range_samples(self.valid_range_samples, now)
-        raw_hz, valid_hz = _sample_rate(raw), _sample_rate(valid)
-        rates = f"{RANGE_TOPIC} {raw_hz:.2f} Hz, {VALID_RANGE_TOPIC} {valid_hz:.2f} Hz"
-        if self.range_samples and _range_reading(self.range_samples[-1][1]) is None:
-            return False, f"latest raw reading is invalid ({rates})"
-        if not raw_hz or not valid_hz:
-            return False, f"need two fresh stamped samples on each topic ({rates})"
-        if any(value is None for _, value in valid.values()):
-            return False, f"invalid reading on {VALID_RANGE_TOPIC} ({rates})"
-        common = raw.keys() & valid.keys()
-        if len(common) < 2:
-            return False, f"need two range samples with matching stamps ({rates})"
-        if any(raw[stamp][1] != valid[stamp][1] for stamp in common):
-            return False, f"range values disagree at matching stamps ({rates})"
-        latest = raw[max(common, key=lambda stamp: raw[stamp][0])][1]
-        return True, f"{latest:.2f} m, {len(common)} matching samples ({rates})"
+        samples = _range_samples(self.range_samples, now)
+        rate = _sample_rate(samples)
+        detail = f"{RANGE_TOPIC} {rate:.2f} Hz"
+        fresh_count = sum(now - received_at <= SAMPLE_WINDOW_SEC for received_at, _ in self.range_samples)
+        if fresh_count != len(samples):
+            return False, f"duplicate or missing measurement timestamp ({detail})"
+        if not rate:
+            return False, f"need two fresh stamped samples ({detail})"
+        if any(value is None for _, value in samples.values()):
+            return False, f"invalid reading ({detail})"
+        latest = next(reversed(samples.values()))[1]
+        return True, f"{latest:.2f} m, {len(samples)} samples ({detail})"
 
     def _timesync(self, message: TimesyncStatus) -> None:
         rtt = float(message.round_trip_time_ms)

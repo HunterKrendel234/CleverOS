@@ -138,8 +138,10 @@ rangefinder:
   ranging_mode: 3  # Long mode supports the configured 4 m maximum.
   frame_id: rangefinder
   topic: /rangefinder/range
-  publish_rate: 15.0
-  min_range: 0.03
+  timing_budget_ms: 100
+  min_signal: 0.4  # MCPS
+  pass_statuses: [0, 6, 7, 11]
+  min_range: 0.0
   max_range: 4.0
   field_of_view: 0.471239
 
@@ -171,7 +173,10 @@ mavros:
   fcu_conn: auto  # auto, usb, or uart
   fcu_url: ""  # An explicit MAVROS URL overrides fcu_conn.
   fcu_baud: 921600
-  gcs_url: ""
+  # Permanent UDP broadcast to QGroundControl on 14550, with replies on 14555.
+  # Other modes: udp-b (until first reply), udp (manual), tcp (5760), false.
+  gcs_bridge: tcp
+  # gcs_url: "udp://0.0.0.0:14555@192.168.11.2:14550"  # Optional explicit override.
   tgt_system: "1"
   tgt_component: "1"
 
@@ -179,7 +184,6 @@ clover_web:
   host: 127.0.0.1
   port: 8000
   status_rate_hz: 2.0
-  telemetry_rate_hz: 30.0
   stale_timeout_sec: 3.0
 
 simple_offboard:

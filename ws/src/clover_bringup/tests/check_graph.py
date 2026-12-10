@@ -40,6 +40,7 @@ def stop_component(child):
 
 def check_mavros_parameters(node):
     expected = {
+        "/mavros_node": {"gcs_url": "tcp-l://0.0.0.0:5760"},
         "time": {"timesync_mode": "MAVLINK", "timesync_rate": 10.0, "system_time_rate": 1.0,
                  "convergence_window": 100, "max_rtt_sample": 10},
         "imu": {"frame_id": "base_link", "angular_velocity_stdev": 0.00034906585039886593},
@@ -48,7 +49,8 @@ def check_mavros_parameters(node):
         "setpoint_raw": {"thrust_scaling": 1.0},
     }
     for plugin, params in expected.items():
-        client = node.create_client(GetParameters, f"/mavros/{plugin}/get_parameters")
+        node_path = plugin if plugin.startswith("/") else f"/mavros/{plugin}"
+        client = node.create_client(GetParameters, f"{node_path}/get_parameters")
         try:
             assert client.wait_for_service(timeout_sec=5.0), plugin
             future = client.call_async(GetParameters.Request(names=list(params)))
@@ -140,9 +142,11 @@ def main():
                 peer.bind(("127.0.0.1", 0))
                 peer_port = peer.getsockname()[1]
                 config = Path(cleanup.enter_context(TemporaryDirectory())) / "graph.yaml"
+                mavros = yaml.safe_load((share / "config/clover.yaml").read_text(encoding="utf-8"))["mavros"]
+                mavros["fcu_url"] = f"udp://127.0.0.1:14550@127.0.0.1:{peer_port}"
                 config.write_text(yaml.safe_dump({
                     "features": {"camera": False, "mavros": True, "web": True, "aruco_vpe": False},
-                    "mavros": {"fcu_url": f"udp://127.0.0.1:14550@127.0.0.1:{peer_port}"},
+                    "mavros": mavros,
                 }), encoding="utf-8")
                 commands.append(["ros2", "launch", "clover_bringup", "clover.launch.py",
                                  f"config_file:={config}"])
@@ -167,7 +171,7 @@ def main():
                     if topic == topics[0]:
                         assert offer.qos_profile.durability == DurabilityPolicy.TRANSIENT_LOCAL
             if args.mavros:
-                mavros_inputs = (*topics[1:], inactive, "/rangefinder/valid",
+                mavros_inputs = (*topics[1:], inactive, "/rangefinder/range",
                                  "/mavros/setpoint_attitude/attitude")
                 while not all(node.count_subscribers(topic) for topic in mavros_inputs):
                     assert time.monotonic() < deadline, node.get_topic_names_and_types()
@@ -175,17 +179,25 @@ def main():
                     rclpy.spin_once(node, timeout_sec=0.1)
                 check_mavros_parameters(node)
                 check_mavros_flow(node, peer, reliable)
-                range_pub = node.create_publisher(Range, "/rangefinder/valid", qos_profile_sensor_data)
+                range_pub = node.create_publisher(Range, "/rangefinder/range", qos_profile_sensor_data)
                 try:
-                    while (not range_pub.get_subscription_count() or
-                           not node.get_publishers_info_by_topic("/rangefinder/valid")):
+                    while not range_pub.get_subscription_count():
                         assert time.monotonic() < deadline, "Rangefinder endpoint did not match MAVROS"
                         rclpy.spin_once(node, timeout_sec=0.1)
-                    range_offer = node.get_publishers_info_by_topic("/rangefinder/valid")[0]
-                    for sub_info in node.get_subscriptions_info_by_topic("/rangefinder/valid"):
-                        compatibility, reason = qos_check_compatible(range_offer.qos_profile,
-                                                                     sub_info.qos_profile)
+                    for sub_info in node.get_subscriptions_info_by_topic("/rangefinder/range"):
+                        compatibility, reason = qos_check_compatible(qos_profile_sensor_data, sub_info.qos_profile)
                         assert compatibility.name != "ERROR", reason
+                    sample = Range()
+                    sample.header.stamp = node.get_clock().now().to_msg()
+                    sample.radiation_type = Range.INFRARED
+                    sample.field_of_view = 0.471239
+                    sample.min_range = 0.0
+                    sample.max_range = 4.0
+                    sample.range = 1.25
+                    range_pub.publish(sample)
+                    _, *fields = read_mavlink(peer, 132, "<IHHHBBBB", time.monotonic() + 5.0)
+                    # Metres to cm, LASER, Pi sensor ID, PITCH_270, covariance in cm².
+                    assert fields == [0, 400, 125, 0, 1, 25, 1], fields
                 finally:
                     node.destroy_publisher(range_pub)
                 with urlopen("http://127.0.0.1:8080/", timeout=5) as response:

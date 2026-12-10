@@ -17,14 +17,14 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
 - **Core flight node (`simple_offboard`, C++):**
   - Port exact math, TF2 transforms (`map` -> `aruco_map` -> `odom` -> `base_link` -> `main_camera_optical`, `body`, `navigate_target`, `terrain`), `NaN` argument handling, and PX4 OFFBOARD setpoint streaming from `reference/clover/clover/src/simple_offboard.cpp`.
   - Services: `get_telemetry`, `navigate`, `navigate_global`, `set_position`, `set_velocity`, `set_attitude`, `set_rates`, `land`, `release`.
-  - **Telemetry extension for 3D UI:** Publish active navigation target on `/simple_offboard/target` (`clover_msgs/msg/NavTarget`: `bool active`, `string frame_id`, `int32 marker_id` [`-1` if not targeting a specific `aruco_<id>` frame], `geometry_msgs/Point position_in_map`) whenever `navigate` / `set_position` is active, and set `active: false` on `land` / `release` / disarm.
+  - **Navigation target telemetry:** Publish active navigation target on `/simple_offboard/target` (`clover_msgs/msg/NavTarget`: `bool active`, `string frame_id`, `int32 marker_id` [`-1` if not targeting a specific `aruco_<id>` frame], `geometry_msgs/Point position_in_map`) whenever `navigate` / `set_position` is active, and set `active: false` on `land` / `release` / disarm.
 - **Vision nodes (C++ Composable Nodes, OpenCV 4.x modern API):**
   - `aruco_detect` & `aruco_map` (ported from `reference/clover/aruco_pose`, updated to modern `cv::aruco::ArucoDetector` / `cv::aruco::Board` API).
   - `optical_flow` & `vpe_publisher` (ported from `reference/clover/clover/src/`).
 - **Peripherals (clean ROS 2 rewrite, Python 3.12):**
   - `vl53l1x` publishing `sensor_msgs/msg/Range` on `/rangefinder/range`.
   - `led` (WS281x) providing `/led/set_effect` (`fill`, `blink`, `blink_fast`, `fade`, `wipe`, `flash`, `rainbow`, `rainbow_fill`).
-    - **Required LED state topic:** `led_node` MUST publish its current active color and effect on `/led/state` (`clover_msgs/msg/LedState`: `string effect`, `uint8 r`, `uint8 g`, `uint8 b`, `bool active`) using `TransientLocal` QoS (on every change + 2 Hz heartbeat) so the Web 3D viewer always reflects the live LED color.
+    - **Required LED state topic:** `led_node` MUST publish its current active color and effect on `/led/state` (`clover_msgs/msg/LedState`: `string effect`, `uint8 r`, `uint8 g`, `uint8 b`, `bool active`) using `TransientLocal` QoS (on every change + 2 Hz heartbeat).
   - `selfcheck.py` adapted for ROS 2 Jazzy.
 
 ## 3. Custom Improvements & Features
@@ -62,8 +62,8 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
 
 ### 3.3. Web Dashboard (Port 80)
 - **Tech Stack:** Ultra-lightweight and **100% offline-capable** (zero external CDN links, since the Pi often runs in Hotspot AP mode without internet):
-  - Static HTML5/CSS3/Vanilla JS + locally bundled `three.min.js` & `OrbitControls.js` served by `nginx`.
-  - Lightweight Python 3.12 (`aiohttp` + `rclpy`) daemon (`clover_web_backend`) serving REST APIs, a 2 Hz status WebSocket (`/api/ws/status`), and a smooth 15–20 Hz 3D telemetry WebSocket (`/api/ws/3d`).
+  - Static HTML5/CSS3/Vanilla JS served by `nginx`.
+  - Lightweight Python 3.12 (`aiohttp` + `rclpy`) daemon (`clover_web_backend`) serving REST APIs and a 2 Hz status WebSocket (`/api/ws/status`).
   - `web_video_server` (C++, port 8080, proxied under `/stream/`).
   - `ttyd` (lightweight C web terminal, proxied under `/terminal/`).
 - **UI Design:** Clean, modern, dark-themed minimalist dashboard.
@@ -71,12 +71,11 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
   1. `Обзор` (Overview)
   2. `Топики` (Topics)
   3. `Изображения` (Images)
-  4. `3D визуализация` (3D Visualization)
-  5. `Калибровка` (Calibration — live attitude, autocalibration status, and controls)
-  6. `Терминал` (Terminal — embedded `ttyd` iframe)
+  4. `Калибровка` (Calibration — live attitude, autocalibration status, and controls)
+  5. `Терминал` (Terminal — embedded `ttyd` iframe)
   - *Lower sidebar section, below the main navigation:*
-  7. `Документация` (Documentation — opens the offline HonKit build of upstream Clover `v0.25` and served locally at `/docs/`).
-  8. `Логи` (Logs — on-demand system and ROS log viewer).
+  6. `Документация` (Documentation — opens the offline HonKit build of upstream Clover `v0.25` and served locally at `/docs/`).
+  7. `Логи` (Logs — on-demand system and ROS log viewer).
 - **Tab: Обзор (Overview):**
   - **Top selector bar (3 switches):** `main` (`/main_camera/image_raw`), `HD` (`/main_camera/image_raw_throttled`), `aruco detect debug` (`/aruco_detect/debug`).
   - **Main workspace (2 columns, right of sidebar):**
@@ -95,30 +94,8 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
 - **Tab: Изображения (Images):**
   - **Streams:** `main`, `HD` (720p throttled), `aruco detect debug`, `optical flow` (`/optical_flow/debug`).
   - Large stream viewport + button directly below: **"Открыть в новой вкладке"**.
-- **Tab: 3D визуализация (3D Visualization — Three.js, offline bundled):**
-  - Interactive 3D scene with smooth orbit/pan/zoom camera controls and a subtle ground grid.
-  - **ArUco Map in 3D World:** When `aruco_detect` / `aruco_map` is enabled, fetch the parsed active map JSON (`/api/aruco_map.json`) and render every marker at its exact `(x, y, z, yaw, pitch, roll)` pose and physical `length` as a **crisp wireframe square** (lines) with its **numeric marker ID label** (crisp canvas sprite/text) displayed on/at the marker.
-  - **Coordinate Axes (3 direction branches — X Red, Y Green, Z Blue):**
-    - Render a 3-axis triad at the **world origin** (`0, 0, 0` of `aruco_map` / `map`).
-    - Render a 3-axis triad attached directly to the **drone body**, rotating with the drone.
-  - **Drone Model & Pose:**
-    - Render a clean lightweight quadcopter mesh positioned relative to the ArUco map (`x, y` from `aruco_map` -> `base_link` TF or `/mavros/local_position/pose`).
-    - **Orientation (Roll, Pitch, Yaw):** Driven by the flight controller orientation topic (`/mavros/local_position/pose` or `/mavros/imu/data`, aligned to the map frame).
-    - **Altitude (`Z`):** Driven by the laser rangefinder topic (`/rangefinder/range`, with safe fallback to pose `Z` only when rangefinder data is missing/invalid).
-  - **LED Halo Ring Under the Drone:**
-    - Render a **thin circular ring** (subtle lightweight stroke/torus) horizontally just beneath the drone frame, following its position and tilt.
-    - Dynamically color the ring using the live RGB values from `/led/state` (including blinking/effect updates when active; dim neutral gray when LEDs are off).
-  - **Target Marker & Target Coordinate Highlighting:**
-    - Consumes `/simple_offboard/target` (and `navigate_target` TF fallback).
-    - If targeting an ArUco marker (matching `marker_id` or target coordinate coinciding with a map marker): highlight that marker's wireframe square with a **bright red outline** (красная обводка метки).
-    - If targeting a coordinate in the `aruco_map` world: render a **bright red target dot/marker** at the target `(x, y, z)` coordinates (and a subtle vertical drop line to the map plane for depth perception).
-  - **Ground Projection & Velocity Vector:**
-    - Directly underneath the drone on the map plane (`Z = 0`): render an **orange dot** at `(drone.x, drone.y, 0)` (optionally linked to the drone with a faint vertical dashed altitude line).
-    - When the drone is moving (horizontal speed > `0.05 м/с`, computed from `/mavros/local_position/velocity_local` transformed to `aruco_map` or smoothed TF velocity): draw a **velocity vector arrow** originating from the orange ground dot along the movement direction `(vx, vy)`, proportional in length to speed, with a live floating label showing the speed in **`0.00 м/с`** (e.g., `0.85 м/с`).
-
 - **Tab: Калибровка (Calibration):**
-  - Show a lightweight Three.js viewport with only the quadcopter, its body X/Y/Z axes, and a subtle level horizon reference ring. Keep the renderer stopped while another dashboard tab is active. Rotate the model smoothly from live roll, pitch, and yaw on `/api/ws/3d`.
-  - Show roll, pitch, and yaw in degrees to one decimal place, the FCU connection badge, and the `ARMED` / `DISARMED` state.
+  - Show live IMU roll, pitch, and yaw in degrees to one decimal place, the FCU connection badge, and the `ARMED` / `DISARMED` state.
   - Show the automatic calibration state and `MM:SS` countdown; display pause, active calibration, and armed states explicitly. Include the last result and buttons to start a calibration or pause/resume automatic calibration.
   - The UI calls `POST /api/calibration/trigger` and `POST /api/calibration/pause`. The backend subscribes to `/autocalib/status` and includes its parsed object in `/api/ws/status`.
 - **Tab: Логи (Logs):**
@@ -154,7 +131,7 @@ Create `.github/workflows/build-image.yml` and modular scripts under `image_buil
   3. Purge `snapd`, `ModemManager`, and unused packages; configure `systemd-zram-generator` for 50% of RAM with zstd.
   4. Install ROS 2 Jazzy base, MAVROS and GeographicLib datasets, `camera_ros`, `web_video_server`, `rmw_cyclonedds_cpp`, nginx, ttyd, NetworkManager, chrony, Python 3.12 dependencies, and every package in `system/peripherals-apt.txt`, `system/peripherals-pip.txt`, and `ws/src/clover_peripherals/requirements-hardware.txt`.
   5. Copy `ws/` to `/home/clover/clover_ws`, resolve `rosdep` dependencies, and build with `colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release`; remove `build/` and `log/` after preserving `install/`.
-  6. Fetch documentation directly from `https://github.com/CopterExpress/clover` at tag `v0.25` (`docs/`), build the multilingual GitBook with pinned HonKit and Node.js on the runner host, verify both offline search indexes and the local links, and install the static site at `/var/www/clover/docs` for offline `/docs/` access. Do not use the gitignored `reference/` directory in the image build. Install the offline Web UI and its locally bundled Three.js assets under `/var/www/clover`.
+  6. Fetch documentation directly from `https://github.com/CopterExpress/clover` at tag `v0.25` (`docs/`), build the multilingual GitBook with pinned HonKit and Node.js on the runner host, verify both offline search indexes and the local links, and install the static site at `/var/www/clover/docs` for offline `/docs/` access. Do not use the gitignored `reference/` directory in the image build. Install the offline Web UI under `/var/www/clover`.
   7. Install `/boot/firmware/clover-wifi.ini` with `/etc/clover/wifi.ini` symlink, `/etc/clover/autocalib.yaml`, `/usr/local/bin/clover-show`, `/home/clover/clever-show/client.ini`, nginx configuration, and the Clover systemd units. Enable `clover-wifi`, `clover`, `clover-web-backend`, `clover-web`, `clover-ttyd`, and `clover-autocalib`; install `clover-show.service` disabled by default.
   8. Create user `clover` with password `clover`, passwordless sudo, and `dialout,i2c,spi,gpio,video,systemd-journal,adm` groups so the dashboard can read journald and kernel logs without sudo.
   9. Clean apt caches, shrink the image with `pishrink.sh`, compress using `xz -T0 -6`, and create a `.sha256` checksum. Create or update a GitHub Release with only the image and checksum attached.
@@ -170,7 +147,7 @@ Create `.github/workflows/build-image.yml` and modular scripts under `image_buil
 │   ├── aruco_pose/            # aruco_detect, aruco_map (C++ composable, OpenCV 4.x)
 │   ├── clover_peripherals/    # vl53l1x, ws281x led (+ /led/state), selfcheck, autocalib node (Python 3.12)
 │   ├── clover_bringup/        # ROS 2 launch files, CycloneDDS config, default params, aruco maps
-│   └── clover_web/            # Static Web UI (offline Three.js) + lightweight Python backend
+│   └── clover_web/            # Static offline Web UI + lightweight Python backend
 ├── system/                    # systemd units, nginx config, wifi manager script, config.txt
 ├── image_builder/             # Modular chroot build scripts for RPi 4B image
 └── .github/workflows/
@@ -183,5 +160,5 @@ Create `.github/workflows/build-image.yml` and modular scripts under `image_buil
 - For `ament_python` packages, never add `<buildtool_depend>ament_python</buildtool_depend>` in `package.xml` — only `<export><build_type>ament_python</build_type></export>`.
 - Always verify C++ compilation with `colcon build` and Python syntax/tests before marking a task complete.
 - Never use external CDN URLs in the Web UI; bundle all JS/CSS assets locally for offline AP operation.
-- Never leave placeholder stubs or `TODO`s in critical flight, Wi-Fi, 3D visualization, or image-builder scripts.
+- Never leave placeholder stubs or `TODO`s in critical flight, Wi-Fi, or image-builder scripts.
 - Keep launch files cleanly parameterized so ArUco, optical flow, LEDs, rangefinder, and web services can be toggled in one config file (`clover_bringup/config/clover.yaml`).

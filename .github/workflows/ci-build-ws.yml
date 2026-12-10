@@ -82,6 +82,7 @@ jobs:
           source install/setup.bash
           colcon test --return-code-on-test-failure --event-handlers console_direct+
           colcon test-result --verbose
+          python3 -m unittest discover -s src/clover_bringup/tests
           export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
           export CYCLONEDDS_URI="file://$PWD/install/clover_bringup/share/clover_bringup/config/cyclonedds.xml"
           python3 src/clover_bringup/tests/check_graph.py
