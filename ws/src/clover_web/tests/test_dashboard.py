@@ -14,11 +14,21 @@ from unittest.mock import AsyncMock, patch
 import threading
 
 from aiohttp.test_utils import TestClient, TestServer
-from geometry_msgs.msg import PoseStamped, TransformStamped
-import rclpy
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Imu
-from tf2_msgs.msg import TFMessage
+
+try:
+    import rclpy
+except ModuleNotFoundError as exc:
+    if exc.name != "rclpy":
+        raise
+    rclpy = None
+
+if rclpy is not None:
+    from geometry_msgs.msg import PoseStamped, TransformStamped
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import Imu, Range
+    from tf2_msgs.msg import TFMessage
+
+    from clover_web.ros_node import DashboardNode
 
 from clover_web.backend import build_status_payload, create_app, critical_alerts
 from clover_web.critical import (
@@ -28,11 +38,11 @@ from clover_web.critical import (
     sensor_timeout_alerts,
 )
 from clover_web.map_data import apply_live_markers, compute_map_image_bounds, load_map_info, parse_map_text, render_map_svg
-from clover_web.ros_node import DashboardNode
-from clover_web.telemetry import range_reading_status, status_payload, telemetry_3d_payload
-from clover_web.transforms import FrameTransforms
+from clover_web.telemetry import range_reading_status, status_payload
+from clover_web.transforms import FrameTransforms, quaternion_to_euler
 
 
+@unittest.skipIf(rclpy is None, "ROS 2 Jazzy required")
 class AttitudeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.now = 10.0
@@ -53,17 +63,17 @@ class AttitudeTests(unittest.TestCase):
         self.node._on_imu(imu)
 
     def telemetry(self) -> dict:
-        return telemetry_3d_payload(self.node.snapshot(include_topics=False))
+        return self.node.pose_snapshot(aruco_map_enabled=False)
 
     def assert_imu_attitude(self, telemetry: dict) -> None:
-        for axis in ("roll", "pitch", "yaw"):
-            self.assertAlmostEqual(telemetry[axis], math.pi / 6)
+        for angle in quaternion_to_euler(telemetry["quaternion"]):
+            self.assertAlmostEqual(angle, math.pi / 6)
 
     def test_imu_supplies_attitude_without_local_pose(self) -> None:
         self.publish_imu_attitude()
         telemetry = self.telemetry()
         self.assert_imu_attitude(telemetry)
-        self.assertEqual(telemetry["position"], {"x": 0.0, "y": 0.0, "z": 0.0})
+        self.assertEqual(telemetry["position"], (0.0, 0.0, 0.0))
 
     def test_live_fcu_armed_updates_calibration_snapshot(self) -> None:
         self.node._on_fcu_state(SimpleNamespace(connected=True, armed=True))
@@ -79,33 +89,31 @@ class AttitudeTests(unittest.TestCase):
         self.assertFalse(snap["calibration"]["armed"])
         self.assertEqual(snap["calibration"]["state"], "idle")
 
-    def test_fresh_pose_takes_precedence_and_stale_pose_keeps_position(self) -> None:
+    def test_imu_takes_precedence_and_stale_range_falls_back_to_pose_z(self) -> None:
         pose = PoseStamped()
-        pose.pose.position.x = 2.0
+        pose.pose.position.x = 20.0
+        pose.pose.position.z = 1.5
         pose.pose.orientation.w = 1.0
         self.node._on_pose(pose)
-        self.now += 1.0
+        self.assertEqual(self.telemetry()["quaternion"], (0.0, 0.0, 0.0, 1.0))
+        self.node._on_range(Range(range=0.75, min_range=0.0, max_range=4.0))
         self.publish_imu_attitude()
-        telemetry = self.telemetry()
-        self.assertEqual([telemetry[axis] for axis in ("roll", "pitch", "yaw")], [0.0, 0.0, 0.0])
+        self.assert_imu_attitude(self.telemetry())
+        self.assertEqual(self.telemetry()["position"], (0.0, 0.0, 0.75))
 
-        self.now += 2.1
-        telemetry = self.telemetry()
-        self.assert_imu_attitude(telemetry)
-        self.assertEqual(telemetry["position"]["x"], 2.0)
-
-        self.now += 1.0
+        self.now += 3.1
+        self.assertEqual(self.telemetry()["position"], (0.0, 0.0, 1.5))
         unavailable = Imu()
         unavailable.orientation.w = 1.0
         unavailable.orientation_covariance[0] = -1.0
         last_attitude = self.node._imu_attitude
         self.node._on_imu(unavailable)
         self.assertIs(self.node._imu_attitude, last_attitude)
-        self.assertEqual(self.telemetry()["roll"], 0.0)
+        self.assertIsNone(self.telemetry()["quaternion"])
 
 
 class RangefinderTests(unittest.TestCase):
-    def test_out_of_range_readings_have_a_label_and_use_pose_altitude(self) -> None:
+    def test_out_of_range_readings_have_a_label(self) -> None:
         for reading, status, label in [
             (-math.inf, "too_close", "< 0.03 м"),
             (math.inf, "too_far", "> 4.00 м"),
@@ -121,14 +129,10 @@ class RangefinderTests(unittest.TestCase):
                         "min_range": 0.03,
                         "max_range": 4.0,
                     },
-                    "pose": {"z": 1.5},
                 }
                 payload = status_payload(snapshot, wifi={}, aruco_map={}, cpu={}, critical_errors=[])
                 self.assertEqual(payload["rangefinder"]["formatted"], label)
                 self.assertIsNone(payload["rangefinder"]["range_m"])
-                telemetry = telemetry_3d_payload(snapshot)
-                self.assertFalse(telemetry["range_valid"])
-                self.assertEqual(telemetry["position"]["z"], 1.5)
 
     def test_timeout_distinguishes_silence_from_invalid_readings(self) -> None:
         self.assertEqual(range_reading_status(math.nan, 0.03, 4.0), "invalid")
@@ -197,6 +201,7 @@ class MapTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_map_info({"aruco_map": {"map_file": "../secret.txt"}}, Path("."))
 
+    @unittest.skipIf(rclpy is None, "ROS 2 Jazzy required")
     def test_graph_refresh_drops_markers_when_publisher_disappears(self) -> None:
         node = SimpleNamespace(
             _lock=threading.Lock(),
@@ -306,24 +311,6 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(payload["critical_errors"][0]["code"], "camera_lost")
         self.assertEqual(payload["calibration"]["seconds_until_next"], 87)
 
-    def test_3d_payload_uses_range_then_pose_altitude_and_formats_speed(self) -> None:
-        snapshot = {
-            "timestamp": 5.0,
-            "pose": {"frame_id": "aruco_map", "x": 1.0, "y": 2.0, "z": 3.5, "roll": 0.1, "pitch": -0.2, "yaw": 0.3},
-            "rangefinder": {"valid": True, "range_m": 1.25},
-            "velocity": {"vx": 0.3, "vy": 0.4},
-            "led": {"effect": "fill", "r": 255, "g": 30, "b": 10, "active": True},
-            "target": {"active": True, "marker_id": 9, "frame_id": "aruco_9", "position_in_map": {"x": 4.0, "y": 5.0, "z": 1.0}},
-        }
-        payload = telemetry_3d_payload(snapshot)
-        self.assertEqual(payload["position"]["z"], 1.25)
-        self.assertAlmostEqual(payload["speed_m_s"], 0.5)
-        self.assertEqual(payload["target"]["marker_id"], 9)
-        self.assertEqual(payload["led"]["r"], 255)
-        snapshot["rangefinder"]["valid"] = False
-        self.assertEqual(telemetry_3d_payload(snapshot)["position"]["z"], 3.5)
-
-
     def test_status_payload_includes_feature_flags(self) -> None:
         payload = build_status_payload(
             {"fcu": {"connected": True, "armed": False}, "battery": {}, "rangefinder": {}, "topics": []},
@@ -345,6 +332,7 @@ class TransformTests(unittest.TestCase):
         inverse = transforms.transform_point("aruco_map", "map", point)
         self.assertEqual(inverse, (1.0, 3.0, 0.0))
 
+    @unittest.skipIf(rclpy is None, "ROS 2 Jazzy required")
     def test_late_joining_dashboard_receives_all_retained_static_transforms(self) -> None:
         rclpy.init(args=["--ros-args", "-r", "/tf_static:=/dashboard_test/tf_static"])
         self.addCleanup(rclpy.shutdown)
@@ -377,12 +365,11 @@ class TransformTests(unittest.TestCase):
         deadline = time.monotonic() + 5.0
         while True:
             rclpy.spin_once(dashboard, timeout_sec=0.1)
-            snapshot, revision = dashboard.pose_snapshot(None)
-            received = {(parent, child) for parent, child, *_ in snapshot["static_tf"]}
+            received = {(parent, child) for parent, child, *_ in dashboard._static_tf.values()}
             if received == expected or time.monotonic() >= deadline:
                 break
         self.assertEqual(received, expected)
-        self.assertNotIn("static_tf", dashboard.pose_snapshot(revision)[0])
+        self.assertEqual(dashboard.pose_snapshot(aruco_map_enabled=True)["mode"], "flow")
 
 
 class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
@@ -391,7 +378,7 @@ class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
         self.node.topics = [{"name": "/aruco_map/map", "type": "clover_msgs/msg/MarkerArray"}]
         app = create_app(
             self.node,
-            {"features": {"aruco": True, "aruco_map": True}},
+            {"features": {"aruco": True, "aruco_map": True}, "clover_web": {"telemetry_rate_hz": 60}},
             {"enabled": True, "filename": "", "markers": []},
             cpu_metrics=_FakeReader({"temperature_c": 50.0, "load_pct": 10.0}),
             wifi_reader=_FakeReader({"mode": "ap", "clients": []}),
@@ -419,28 +406,29 @@ class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pose_websocket_waits_for_delayed_ack_then_sends_latest_sample(self) -> None:
         sample = 1
-        revisions = []
+        enabled_flags = []
 
-        def pose_snapshot(revision):
-            revisions.append(revision)
-            return {"sample_time": sample}, 0
+        def pose_snapshot(*, aruco_map_enabled):
+            enabled_flags.append(aruco_map_enabled)
+            return {"sample_time": sample}
 
         self.node.pose_snapshot = pose_snapshot
         async with self.client.ws_connect("/api/ws/3d") as socket:
             first = await socket.receive_json(timeout=2.0)
             self.assertEqual(first["sequence"], 1)
             self.assertEqual(first["sample_time"], 1)
+            self.assertEqual(first["interval_ms"], 50.0)
             sample = 2
             with self.assertRaises(asyncio.TimeoutError):
                 await socket.receive(timeout=0.4)
-            self.assertEqual(revisions, [None])
+            self.assertEqual(enabled_flags, [True])
 
             sample = 3
             await socket.send_str(str(first["sequence"]))
             latest = await socket.receive_json(timeout=2.0)
             self.assertEqual(latest["sequence"], 2)
             self.assertEqual(latest["sample_time"], 3)
-            self.assertEqual(revisions, [None, 0])
+            self.assertEqual(enabled_flags, [True, True])
 
     async def test_map_route_uses_ros_pixels_and_returns_404_when_missing(self):
         self.node.map_image = lambda: None
@@ -570,6 +558,18 @@ class MapReloadTests(unittest.IsolatedAsyncioTestCase):
         map_info = await response.json()
         self.assertFalse(map_info["enabled"])
         self.assertEqual(map_info["markers"], [])
+
+    async def test_pose_websocket_reloads_aruco_flag_without_status_client(self) -> None:
+        self.node.pose_snapshot = lambda *, aruco_map_enabled: {"mode": "aruco" if aruco_map_enabled else "flow"}
+        async with self.client.ws_connect("/api/ws/3d") as socket:
+            sample = await socket.receive_json(timeout=2.0)
+            self.assertEqual(sample["mode"], "aruco")
+            self.config_path.write_text("features: {aruco: true, aruco_map: false}\n", encoding="utf-8")
+            async with asyncio.timeout(2.0):
+                while sample["mode"] == "aruco":
+                    await socket.send_str(str(sample["sequence"]))
+                    sample = await socket.receive_json()
+            self.assertEqual(sample["mode"], "flow")
 
     async def test_file_reload_and_loss_of_map_publisher(self) -> None:
         first_status = await (await self.client.get("/api/status")).json()

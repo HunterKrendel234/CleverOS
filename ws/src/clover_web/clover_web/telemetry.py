@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .transforms import FrameTransforms, quaternion_normalize, transform_point
+
 
 FCU_TITLE = "Нет связи с полётным контроллером"
 CAMERA_TITLE = "Нет сигнала с камеры"
@@ -33,7 +35,7 @@ def battery_is_critical(voltage: float, percentage: float, cells: list[float] | 
 
 
 def range_is_valid(value: Any, minimum: float, maximum: float) -> bool:
-    return is_finite_number(value) and minimum <= float(value) <= maximum
+    return is_finite_number(value) and minimum <= float(value) <= maximum and float(value) >= 0.0
 
 
 def range_text(value: Any, valid: bool) -> str:
@@ -122,50 +124,92 @@ def status_payload(
     }
 
 
-def telemetry_3d_payload(snapshot: dict[str, Any]) -> dict[str, Any]:
-    pose = snapshot.get("pose") or {}
-    range_data = snapshot.get("rangefinder") or {}
-    velocity = snapshot.get("velocity") or {}
-    led = snapshot.get("led") or {"effect": "off", "r": 96, "g": 104, "b": 120, "active": False}
-    target = snapshot.get("target") or {"active": False, "marker_id": -1, "position_in_map": None}
-    pose_z = float(pose.get("z", 0.0)) if is_finite_number(pose.get("z")) else 0.0
-    range_valid = bool(range_data.get("valid")) and is_finite_number(range_data.get("range_m"))
-    altitude = float(range_data["range_m"]) if range_valid else pose_z
-    vx = float(velocity.get("vx", 0.0)) if is_finite_number(velocity.get("vx")) else 0.0
-    vy = float(velocity.get("vy", 0.0)) if is_finite_number(velocity.get("vy")) else 0.0
-    raw_target_point = target.get("position_in_map")
-    target_point = None
-    if isinstance(raw_target_point, dict):
-        target_point = {
-            key: float(raw_target_point[key]) if is_finite_number(raw_target_point.get(key)) else 0.0
-            for key in ("x", "y", "z")
-        }
+def _recent(received_at: float | None, now: float, timeout: float = 0.5) -> bool:
+    return received_at is not None and 0.0 <= now - received_at <= timeout
+
+
+def telemetry_3d_payload(
+    snapshot: dict[str, Any], *, aruco_map_enabled: bool, range_timeout_sec: float,
+) -> dict[str, Any]:
+    """Resolve one scene sample in ROS coordinates for the browser and calibration view."""
+    now = snapshot["sample_time"]
+    pose = snapshot["pose"]
+    imu = snapshot["imu"]
+    local_attitude = None
+    if imu and _recent(imu["received_at"], now):
+        local_attitude = quaternion_normalize(imu["quaternion"])
+    elif pose and pose["quaternion"] is not None and _recent(pose["received_at"], now):
+        local_attitude = quaternion_normalize(pose["quaternion"])
+
+    range_data = snapshot["rangefinder"]
+    range_m = range_data["range_m"] if (
+        range_data["enabled"] and range_data["valid"]
+        and _recent(range_data["last_received"], now, range_timeout_sec)
+    ) else None
+    local_frame = pose["frame_id"] if pose else "map"
+    velocity = snapshot["velocity"]
+    velocity = velocity if velocity and _recent(velocity["received_at"], now) else None
+    transforms = FrameTransforms()
+    if aruco_map_enabled or (velocity and velocity["frame_id"] != local_frame):
+        edges = {edge[1]: edge for edge in snapshot["tf"] if edge[4] is None or _recent(edge[4], now)}
+        for parent, child, translation, rotation, received_at in edges.values():
+            transforms.update(parent, child, translation, rotation, live=received_at is not None)
+
+    observation = None
+    scene_frame = local_frame
+    if aruco_map_enabled:
+        # VPE publishes a static offset separately from the live camera-to-board TF.
+        # aruco_map_detected uses the original marker coordinates of the same board.
+        for map_frame in ("aruco_map_detected", "aruco_map"):
+            observation = transforms.lookup("base_link", map_frame, live_anchor=True)
+            if observation is not None:
+                scene_frame = map_frame
+                break
+
+    range_ray = target = None
+    if observation is None:
+        z = range_m if range_m is not None else (pose["z"] if pose else 0.0)
+        position, quaternion = (0.0, 0.0, max(0.0, z)), local_attitude
+    else:
+        position, quaternion = observation
+        quaternion = quaternion_normalize(quaternion)
+        if range_m is not None:
+            sensor = transforms.lookup(range_data["frame_id"], "base_link")
+            if sensor is None:
+                origin, hit = (0.0, 0.0, 0.0), (0.0, 0.0, -range_m)
+            else:
+                origin = sensor[0]
+                hit = transform_point(sensor, (range_m, 0.0, 0.0))
+            range_ray = transform_point(observation, origin), transform_point(observation, hit)
+
+        goal = snapshot["target"]
+        if goal and goal["active"] and goal["position_in_map"] is not None:
+            point = goal["position_in_map"]
+            point = transforms.transform_point("map", scene_frame, (point["x"], point["y"], point["z"]))
+            if point is not None:
+                target = {"position": point, "marker_id": goal["marker_id"]}
+        elif goal is None and snapshot["armed"]:
+            target_tf = transforms.lookup("navigate_target", scene_frame)
+            if target_tf is not None:
+                target = {"position": target_tf[0], "marker_id": -1}
+
+    scene_velocity = None
+    if velocity:
+        vector = velocity["vx"], velocity["vy"], velocity["vz"]
+        scene_velocity = vector if velocity["frame_id"] == scene_frame else transforms.transform_vector(
+            velocity["frame_id"], scene_frame, vector,
+        )
+
     return {
-        "timestamp": snapshot.get("timestamp"),
-        "frame_id": pose.get("frame_id", ""),
-        "position": {
-            "x": float(pose.get("x", 0.0)) if is_finite_number(pose.get("x")) else 0.0,
-            "y": float(pose.get("y", 0.0)) if is_finite_number(pose.get("y")) else 0.0,
-            "z": altitude,
-        },
-        "pose_z": pose_z,
-        "range_valid": range_valid,
-        "roll": float(pose["roll"]) if is_finite_number(pose.get("roll")) else 0.0,
-        "pitch": float(pose["pitch"]) if is_finite_number(pose.get("pitch")) else 0.0,
-        "yaw": float(pose["yaw"]) if is_finite_number(pose.get("yaw")) else 0.0,
-        "velocity": {"vx": vx, "vy": vy},
-        "speed_m_s": math.hypot(vx, vy),
-        "led": {
-            "effect": led.get("effect", "off"),
-            "r": int(led.get("r", 96)),
-            "g": int(led.get("g", 104)),
-            "b": int(led.get("b", 120)),
-            "active": bool(led.get("active", False)),
-        },
-        "target": {
-            "active": bool(target.get("active", False)),
-            "marker_id": int(target.get("marker_id", -1)),
-            "frame_id": target.get("frame_id", ""),
-            "position_in_map": target_point,
-        },
+        "sample_time": now,
+        "mode": "flow" if observation is None else "aruco",
+        "frame_id": scene_frame,
+        "position": position,
+        "quaternion": quaternion,
+        "local_attitude": local_attitude,
+        "velocity": scene_velocity,
+        "range_m": range_m,
+        "range_ray": range_ray,
+        "led": snapshot["led"],
+        "target": target,
     }

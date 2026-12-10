@@ -700,8 +700,10 @@ body {
 .scene-hud {
   position: absolute;
   left: 14px;
+  right: 14px;
   bottom: 14px;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   pointer-events: none;
 }
@@ -731,6 +733,7 @@ body {
 
 .legend {
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
   color: var(--text-secondary);
   font-size: 11px;
@@ -738,7 +741,8 @@ body {
 
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.legend-drone { background: var(--accent); }
+.legend-drone { background: #67e8f9; }
+.legend-velocity { background: #4ade80; }
 .legend-target { background: #ef4444; }
 .legend-ground { background: #fbbf24; }
 

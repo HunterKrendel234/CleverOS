@@ -62,8 +62,8 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
 
 ### 3.3. Web Dashboard (Port 80)
 - **Tech Stack:** Ultra-lightweight and **100% offline-capable** (zero external CDN links, since the Pi often runs in Hotspot AP mode without internet):
-  - Static HTML5/CSS3/Vanilla JS served by `nginx`.
-  - Lightweight Python 3.12 (`aiohttp` + `rclpy`) daemon (`clover_web_backend`) serving REST APIs and a 2 Hz status WebSocket (`/api/ws/status`).
+  - Static HTML5, CSS3, vanilla JS, and bundled Three.js and OrbitControls served by `nginx`.
+  - The Python 3.12 daemon (`clover_web_backend`) uses `aiohttp` and `rclpy` to serve REST APIs, 2 Hz status (`/api/ws/status`), and up to 20 Hz 3D telemetry (`/api/ws/3d`).
   - `web_video_server` (C++, port 8080, proxied under `/stream/`).
   - `ttyd` (lightweight C web terminal, proxied under `/terminal/`).
 - **UI Design:** Clean, modern, dark-themed minimalist dashboard.
@@ -71,11 +71,12 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
   1. `Обзор` (Overview)
   2. `Топики` (Topics)
   3. `Изображения` (Images)
-  4. `Калибровка` (Calibration — live attitude, autocalibration status, and controls)
-  5. `Терминал` (Terminal — embedded `ttyd` iframe)
+  4. `3D визуализация` (3D Visualization)
+  5. `Калибровка` (Calibration — live attitude, autocalibration status, and controls)
+  6. `Терминал` (Terminal — embedded `ttyd` iframe)
   - *Lower sidebar section, below the main navigation:*
-  6. `Документация` (Documentation — opens the offline HonKit build of upstream Clover `v0.25` and served locally at `/docs/`).
-  7. `Логи` (Logs — on-demand system and ROS log viewer).
+  7. `Документация` (Documentation — opens the offline HonKit build of upstream Clover `v0.25` and served locally at `/docs/`).
+  8. `Логи` (Logs — on-demand system and ROS log viewer).
 - **Tab: Обзор (Overview):**
   - **Top selector bar (3 switches):** `main` (`/main_camera/image_raw`), `HD` (`/main_camera/image_raw_throttled`), `aruco detect debug` (`/aruco_detect/debug`).
   - **Main workspace (2 columns, right of sidebar):**
@@ -94,6 +95,10 @@ User-facing API must remain compatible with Clover 0.25 flight scripts (adapted 
 - **Tab: Изображения (Images):**
   - **Streams:** `main`, `HD` (720p throttled), `aruco detect debug`, `optical flow` (`/optical_flow/debug`).
   - Large stream viewport + button directly below: **"Открыть в новой вкладке"**.
+- **Tab: 3D визуализация (3D Visualization)**
+  - Optical Flow holds X and Y at zero. It uses rangefinder height with local pose Z as a fallback and displays MAVROS attitude and velocity.
+  - ArUco Map uses a fresh board observation for the full pose, displays markers at their map poses, and shows the measured rangefinder ray and active navigation target.
+  - Both modes show the nose direction, body axes, and LED state. A single right-handed rotation maps ROS `(X, Y, Z)` to Three.js `(X, Z, -Y)`. Hidden views stop rendering.
 - **Tab: Калибровка (Calibration):**
   - Show live IMU roll, pitch, and yaw in degrees to one decimal place, the FCU connection badge, and the `ARMED` / `DISARMED` state.
   - Show the automatic calibration state and `MM:SS` countdown; display pause, active calibration, and armed states explicitly. Include the last result and buttons to start a calibration or pause/resume automatic calibration.

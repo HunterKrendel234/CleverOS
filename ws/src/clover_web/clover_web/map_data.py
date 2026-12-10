@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .transforms import quaternion_to_euler
+from .transforms import Quaternion, quaternion_normalize, quaternion_to_euler
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,7 @@ class Marker:
     yaw: float
     pitch: float
     roll: float
+    quaternion: Quaternion | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -32,6 +33,7 @@ class Marker:
             "yaw": self.yaw,
             "pitch": self.pitch,
             "roll": self.roll,
+            "quaternion": self.quaternion,
             "position": {"x": self.x, "y": self.y, "z": self.z},
             "orientation": {"yaw": self.yaw, "pitch": self.pitch, "roll": self.roll},
         }
@@ -72,20 +74,25 @@ def markers_from_ros_msg(marker_array: Any) -> list[Marker]:
     for item in getattr(marker_array, "markers", []) or []:
         pos = item.pose.position
         ori = item.pose.orientation
-        roll, pitch, yaw = quaternion_to_euler((float(ori.x), float(ori.y), float(ori.z), float(ori.w)))
+        point = (float(pos.x), float(pos.y), float(pos.z))
+        rotation = (float(ori.x), float(ori.y), float(ori.z), float(ori.w))
         length = float(item.length)
-        if not (math.isfinite(length) and length > 0.0):
+        if not (length > 0.0 and all(map(math.isfinite, (*point, length)))
+                and 1e-12 <= math.hypot(*rotation) < math.inf):
             continue
+        rotation = quaternion_normalize(rotation)
+        roll, pitch, yaw = quaternion_to_euler(rotation)
         markers.append(
             Marker(
                 marker_id=int(item.id),
                 length=length,
-                x=float(pos.x),
-                y=float(pos.y),
-                z=float(pos.z),
+                x=point[0],
+                y=point[1],
+                z=point[2],
                 yaw=yaw,
                 pitch=pitch,
                 roll=roll,
+                quaternion=rotation,
             )
         )
     return markers

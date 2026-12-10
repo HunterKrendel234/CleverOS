@@ -10,13 +10,11 @@ import math
 import os
 from pathlib import Path
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import WSMsgType, web
 import cv2
 import numpy as np
-import rclpy
-from rclpy.executors import SingleThreadedExecutor
 import yaml
 
 from .critical import hardware_alert
@@ -28,7 +26,6 @@ from .logs import (
     validate_log_source,
 )
 from .map_data import apply_live_markers, load_map_info, render_map_svg, resolve_map_path
-from .ros_node import DashboardNode
 from .system_info import CpuMetrics, WifiStatusReader, read_image_version
 from .telemetry import (
     BATTERY_TITLE,
@@ -37,6 +34,9 @@ from .telemetry import (
     is_finite_number,
     status_payload,
 )
+
+if TYPE_CHECKING:
+    from .ros_node import DashboardNode
 
 
 LOG = logging.getLogger("clover_web_backend")
@@ -239,12 +239,11 @@ async def stream_latest_pose(request, snapshot, period):
     socket = web.WebSocketResponse(heartbeat=10.0, timeout=1.0, max_msg_size=64)
     await socket.prepare(request)
     clock = asyncio.get_running_loop().time
-    revision = None
     sequence = 0
     try:
         while not socket.closed:
             sequence += 1
-            payload, revision = snapshot(revision)
+            payload = await snapshot()
             payload["sequence"] = sequence
             payload["interval_ms"] = period * 1000
             deadline = clock() + period
@@ -301,7 +300,7 @@ def create_app(
     app["wifi_reader"] = wifi_reader or WifiStatusReader()
     web_config = config.get("clover_web", {}) or {}
     status_period = 1.0 / max(0.1, min(10.0, float(web_config.get("status_rate_hz", 2.0))))
-    telemetry_period = 1.0 / max(1.0, min(30.0, float(web_config.get("telemetry_rate_hz", 20.0))))
+    telemetry_period = 1.0 / max(1.0, min(20.0, float(web_config.get("telemetry_rate_hz", 20.0))))
 
     async def health(_request: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})
@@ -619,7 +618,17 @@ def create_app(
         return await stream_periodic(request, payload, status_period)
 
     async def telemetry_ws(request: web.Request) -> web.WebSocketResponse:
-        return await stream_latest_pose(request, node.pose_snapshot, telemetry_period)
+        clock = asyncio.get_running_loop().time
+        refresh_at = 0.0
+
+        async def snapshot():
+            nonlocal refresh_at
+            if config_path is not None and clock() >= refresh_at:
+                await asyncio.to_thread(current_configuration)
+                refresh_at = clock() + 0.5
+            return node.pose_snapshot(aruco_map_enabled=features["aruco_map"])
+
+        return await stream_latest_pose(request, snapshot, telemetry_period)
 
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/status", status)
@@ -643,6 +652,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", help="HTTP bind address (defaults to clover.yaml)")
     parser.add_argument("--port", type=int, help="HTTP port (defaults to clover.yaml)")
     args = parser.parse_args(argv)
+
+    import rclpy
+    from rclpy.executors import SingleThreadedExecutor
+
+    from .ros_node import DashboardNode
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     try:

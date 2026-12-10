@@ -30,19 +30,13 @@ from tf2_msgs.msg import TFMessage
 
 from .critical import CriticalErrorStore, sensor_timeout_alerts
 from .map_data import Marker, markers_from_ros_msg
-from .telemetry import range_reading_status
-from .transforms import FrameTransforms, quaternion_to_euler
+from .telemetry import range_reading_status, telemetry_3d_payload
 
 
 _POSE_FRAMES = {
     "map", "odom", "base_link", "body", "main_camera_optical", "rangefinder",
     "aruco_map", "aruco_map_detected", "navigate_target",
 }
-
-
-def _stamp(message) -> tuple[int, int]:
-    stamp = message.header.stamp
-    return stamp.sec, stamp.nanosec
 
 
 class DashboardNode(Node):
@@ -62,11 +56,11 @@ class DashboardNode(Node):
         self._critical_errors = CriticalErrorStore()
         self._tf: dict[str, tuple] = {}
         self._static_tf: dict[str, tuple] = {}
-        self._static_tf_revision = 0
         self._fcu: dict[str, Any] = {"connected": False, "armed": False, "last_received": None}
         self._battery: dict[str, Any] = {"available": False, "percentage": None, "voltage": None, "cell_voltage": []}
         self._rangefinder: dict[str, Any] = {
             "enabled": rangefinder_enabled,
+            "frame_id": "rangefinder",
             "valid": False,
             "range_m": None,
             "min_range": 0.0,
@@ -106,13 +100,14 @@ class DashboardNode(Node):
         self._next_topic_refresh = 0.0
 
         latest_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
-        self.create_subscription(State, "/mavros/state", self._on_fcu_state, latest_qos)
+        self.create_subscription(State, "/mavros/state", self._on_fcu_state, qos_profile_sensor_data)
         self.create_subscription(StatusText, "/mavros/statustext/recv", self._on_statustext, qos_profile_sensor_data)
-        self.create_subscription(BatteryState, "/mavros/battery", self._on_battery, latest_qos)
-        self.create_subscription(PoseStamped, "/mavros/local_position/pose", self._on_pose, latest_qos)
-        self.create_subscription(Imu, "/mavros/imu/data", self._on_imu, latest_qos)
-        self.create_subscription(TwistStamped, "/mavros/local_position/velocity_local", self._on_velocity, latest_qos)
-        self.create_subscription(Range, "/rangefinder/range", self._on_range, latest_qos)
+        self.create_subscription(BatteryState, "/mavros/battery", self._on_battery, qos_profile_sensor_data)
+        self.create_subscription(PoseStamped, "/mavros/local_position/pose", self._on_pose, qos_profile_sensor_data)
+        self.create_subscription(Imu, "/mavros/imu/data", self._on_imu, qos_profile_sensor_data)
+        self.create_subscription(TwistStamped, "/mavros/local_position/velocity_local", self._on_velocity,
+                                 qos_profile_sensor_data)
+        self.create_subscription(Range, "/rangefinder/range", self._on_range, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, "/main_camera/camera_info", self._on_camera, latest_qos)
         led_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -197,6 +192,7 @@ class DashboardNode(Node):
         with self._lock:
             self._rangefinder.update(
                 {
+                    "frame_id": message.header.frame_id.lstrip("/") or "rangefinder",
                     "valid": status == "valid",
                     "status": status,
                     "range_m": value if status == "valid" else None,
@@ -215,22 +211,20 @@ class DashboardNode(Node):
             return
         with self._lock:
             self._imu_attitude = {
-                "quaternion": quaternion, "stamp": _stamp(message), "received_at": time.monotonic(),
+                "quaternion": quaternion, "received_at": time.monotonic(),
             }
 
     def _on_pose(self, message: PoseStamped) -> None:
         p = message.pose.position
         q = message.pose.orientation
-        if not all(map(math.isfinite, (p.x, p.y, p.z, q.x, q.y, q.z, q.w))):
+        if not all(map(math.isfinite, (p.x, p.y, p.z))):
             return
+        quaternion = (q.x, q.y, q.z, q.w)
         with self._lock:
             self._pose = {
                 "frame_id": message.header.frame_id.lstrip("/") or "map",
-                "x": float(p.x),
-                "y": float(p.y),
                 "z": float(p.z),
-                "quaternion": (float(q.x), float(q.y), float(q.z), float(q.w)),
-                "stamp": _stamp(message),
+                "quaternion": quaternion if 1e-12 <= math.hypot(*quaternion) < math.inf else None,
                 "received_at": time.monotonic(),
             }
 
@@ -244,7 +238,6 @@ class DashboardNode(Node):
                 "vx": float(vector.x),
                 "vy": float(vector.y),
                 "vz": float(vector.z),
-                "stamp": _stamp(message),
                 "received_at": time.monotonic(),
             }
 
@@ -333,21 +326,18 @@ class DashboardNode(Node):
         updates = {}
         for transform in message.transforms:
             child, parent = transform.child_frame_id.lstrip("/"), transform.header.frame_id.lstrip("/")
-            if child not in _POSE_FRAMES or not parent or parent == child:
+            if not parent or parent == child or not child:
+                continue
+            if child not in _POSE_FRAMES and not (static and parent in {"base_link", "body"}):
                 continue
             p, q = transform.transform.translation, transform.transform.rotation
             translation, rotation = (p.x, p.y, p.z), (q.x, q.y, q.z, q.w)
-            if all(map(math.isfinite, (*translation, *rotation))):
-                updates[child] = (parent, child, translation, rotation, _stamp(transform), received_at)
+            if all(map(math.isfinite, translation)) and 1e-12 <= math.hypot(*rotation) < math.inf:
+                updates[child] = (parent, child, translation, rotation, received_at)
         if not updates:
             return
         with self._lock:
-            if static:
-                if any(self._static_tf.get(child) != edge for child, edge in updates.items()):
-                    self._static_tf.update(updates)
-                    self._static_tf_revision += 1
-            else:
-                self._tf.update(updates)
+            (self._static_tf if static else self._tf).update(updates)
 
     def _refresh_topics(self) -> None:
         try:
@@ -484,45 +474,37 @@ class DashboardNode(Node):
         with self._lock:
             return self._critical_errors.dismiss(code)
 
-    def pose_snapshot(self, static_revision: int | None) -> tuple[dict[str, Any], int]:
-        """Copy the bounded latest slots. All entries except range are replaced on receipt."""
+    def pose_snapshot(self, *, aruco_map_enabled: bool) -> dict[str, Any]:
+        """Copy the latest samples and resolve the scene outside the ROS callback lock."""
         with self._lock:
             now = time.monotonic()
-            rangefinder = self._rangefinder
             fcu = self._fcu
-            pose = {
+            sample = {
                 "sample_time": now,
                 "pose": self._pose,
                 "imu": self._imu_attitude,
                 "velocity": self._velocity,
-                "range": (rangefinder["range_m"], rangefinder["last_received"]),
+                "rangefinder": dict(self._rangefinder),
                 "led": self._led,
                 "target": self._target if self._target_received else None,
                 "armed": fcu["armed"] and now - (fcu["last_received"] or 0) <= self._stale_timeout_sec,
-                "tf": tuple(self._tf.values()),
+                "tf": (*self._static_tf.values(), *self._tf.values()),
             }
-            if static_revision != self._static_tf_revision:
-                pose["static_tf"] = tuple(self._static_tf.values())
-            return pose, self._static_tf_revision
+        return telemetry_3d_payload(
+            sample, aruco_map_enabled=aruco_map_enabled, range_timeout_sec=self._stale_timeout_sec,
+        )
 
     def status_snapshot(self, *, include_topics: bool = True) -> dict[str, Any]:
         if include_topics:
             self._refresh_topics_if_due()
-        return self.snapshot(include_topics=include_topics, include_motion=False)
+        return self.snapshot(include_topics=include_topics)
 
-    def snapshot(self, *, include_topics: bool = True, include_motion: bool = True) -> dict[str, Any]:
+    def snapshot(self, *, include_topics: bool = True) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:
             fcu = dict(self._fcu)
             battery = {**self._battery, "cell_voltage": list(self._battery.get("cell_voltage", ()))}
             rangefinder = dict(self._rangefinder)
-            if include_motion:
-                pose, imu_attitude, velocity = self._pose, self._imu_attitude, self._velocity
-                led, target = self._led, dict(self._target)
-                if target.get("position_in_map") is not None:
-                    target["position_in_map"] = dict(target["position_in_map"])
-                target_received = self._target_received
-                edges = tuple({**self._static_tf, **self._tf}.values())
             calibration = dict(self._calibration)
             last_camera = self._last_camera_frame
             topics = [dict(item) for item in self._topics] if include_topics else []
@@ -559,7 +541,7 @@ class DashboardNode(Node):
             elif not fcu_armed and calibration.get("state") == "armed":
                 calibration["state"] = "idle" if fcu_connected else "disconnected"
 
-        result = {
+        return {
             "timestamp": time.time(),
             "fcu": {
                 "connected": fcu_connected,
@@ -575,59 +557,3 @@ class DashboardNode(Node):
             "persistent_errors": persistent,
             "transient_errors": px4_alerts,
         }
-
-        if include_motion:
-            result.update(self._legacy_motion(
-                pose, imu_attitude, velocity, target, target_received, fcu["armed"], fcu_fresh, now, edges,
-            ), led=dict(led))
-        return result
-
-    def _legacy_motion(self, pose, imu_attitude, velocity, target, target_received,
-                       armed, fcu_fresh, now, edges):
-        """Keep the internal formatted snapshot available to existing Python callers."""
-        transforms = FrameTransforms()
-        for parent, child, translation, rotation, _stamp, _received in edges:
-            transforms.update(parent, child, translation, rotation)
-        position = {"frame_id": "aruco_map", "x": 0.0, "y": 0.0, "z": 0.0}
-        quaternion = (0.0, 0.0, 0.0, 1.0)
-        if imu_attitude is not None and now - imu_attitude["received_at"] <= self._stale_timeout_sec:
-            quaternion = imu_attitude["quaternion"]
-        if pose is not None:
-            source_frame = pose["frame_id"]
-            raw_point = (pose["x"], pose["y"], pose["z"])
-            point = transforms.transform_point(source_frame, "aruco_map", raw_point)
-            aligned_frame = "aruco_map" if point is not None else source_frame
-            point = point or raw_point
-            position.update(
-                frame_id=aligned_frame, x=point[0], y=point[1], z=point[2], received_at=pose["received_at"]
-            )
-            if now - pose["received_at"] <= self._stale_timeout_sec:
-                orientation = transforms.transform_quaternion(source_frame, "aruco_map", pose["quaternion"])
-                quaternion = orientation or pose["quaternion"]
-        roll, pitch, yaw = quaternion_to_euler(quaternion)
-        position.update(roll=roll, pitch=pitch, yaw=yaw)
-
-        velocity_data = {"vx": 0.0, "vy": 0.0}
-        if velocity is not None:
-            raw_vector = (velocity["vx"], velocity["vy"], velocity["vz"])
-            vector = transforms.transform_vector(velocity["frame_id"], "aruco_map", raw_vector)
-            if vector is None:
-                vector = raw_vector
-            velocity_data = {"vx": vector[0], "vy": vector[1]}
-
-        if target["active"] and target.get("position_in_map") is not None:
-            goal = target["position_in_map"]
-            transformed_goal = transforms.transform_point(
-                "map", "aruco_map", (goal["x"], goal["y"], goal["z"])
-            )
-            if transformed_goal is not None:
-                target["position_in_map"] = dict(zip(("x", "y", "z"), transformed_goal))
-        elif not target_received and armed and fcu_fresh:
-            target_origin = transforms.transform_point("navigate_target", "aruco_map", (0.0, 0.0, 0.0))
-            if target_origin is not None:
-                target["active"] = True
-                target["frame_id"] = "navigate_target"
-                target["marker_id"] = -1
-                target["position_in_map"] = dict(zip(("x", "y", "z"), target_origin))
-
-        return {"pose": position, "velocity": velocity_data, "target": target}

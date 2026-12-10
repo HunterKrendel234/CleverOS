@@ -33,8 +33,9 @@
     mapTextureRequest: null,
     logs: { socket: null, paused: false, records: [], reconnectTimer: null },
   };
-  const poseStream = { socket: null, pending: null, staticTf: [], reconnect: 0, animation: 0, page: null };
-  const calibrationReadout = window.THREE ? new THREE.Euler(0, 0, 0, "ZYX") : null;
+  const poseStream = { socket: null, pending: null, reconnect: 0, animation: 0, page: null };
+  const attitudeReadout = window.THREE ? new THREE.Euler(0, 0, 0, "ZYX") : null;
+  const readoutQuaternion = window.THREE ? new THREE.Quaternion() : null;
 
   const themeKey = "clover-docs-theme";
   const themeRoot = document.documentElement;
@@ -226,20 +227,7 @@
     byId("map-enabled-badge").classList.toggle("on", Boolean(map.enabled));
     byId("map-title").textContent = map.filename || "Карта меток";
     refreshMap(map.enabled ? map.image_revision : null);
-    const signature = JSON.stringify([
-      Boolean(map.enabled), map.filename, map.marker_count, map.image_revision, map.marker_revision,
-    ]);
-    if (signature !== state.mapStatusSignature) {
-      state.mapStatusSignature = signature;
-      state.mapRequest = null;
-      if (map.enabled && state.three) {
-        fetchMap3d();
-      } else {
-        renderMap3d({ enabled: false, markers: [] });
-      }
-    } else if (map.enabled) {
-      loadFloorMapTexture(map.image_revision);
-    }
+    if (activePosePage() === "visualization") refreshSceneMap(map);
     const markerSize = Number(map.marker_size_m || 0);
     const metaText = map.enabled
       ? `${map.marker_count || 0} меток · ${markerSize.toFixed(2)} м · словарь ${map.dictionary ?? "—"}`
@@ -649,21 +637,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   });
 
   /* Minimalist 3D helpers */
-  function makeSpeedLabel(text, color = "#e4e4e7") {
-    const canvas = document.createElement("canvas");
-    canvas.width = 192;
-    canvas.height = 56;
-    const context = canvas.getContext("2d");
-    drawCleanText(context, 192, 56, text, color, 26);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.encoding = THREE.sRGBEncoding;
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
-    sprite.scale.set(0.56, 0.16, 1);
-    sprite.renderOrder = 20;
-    sprite.userData = { canvas, context, width: 192, height: 56, fontSize: 26 };
-    return sprite;
-  }
-
   function makeMarkerLabel(text, color = "#f4f4f5") {
     const canvas = document.createElement("canvas");
     canvas.width = 96;
@@ -707,6 +680,15 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     const result = new THREE.Line(geometry, material);
     if (dashed) result.computeLineDistances();
     return result;
+  }
+
+  function rosSceneRoot(scene) {
+    // All children use ROS ENU/FLU coordinates. This proper rotation maps
+    // (X, Y, Z) to (X, Z, -Y) for the Y-up camera, including child orientations.
+    const root = new THREE.Group();
+    root.rotation.x = -Math.PI / 2;
+    scene.add(root);
+    return root;
   }
 
   function buildDroneModel({ scale = 1.0, showAxes = true } = {}) {
@@ -789,7 +771,19 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     group.add(halo);
 
     if (showAxes) {
-      group.add(new THREE.AxesHelper(0.36));
+      group.add(new THREE.AxesHelper(0.38));
+      const nose = new THREE.ArrowHelper(
+        new THREE.Vector3(1, 0, 0), new THREE.Vector3(0.12, 0, 0.07), 0.34, 0x67e8f9, 0.09, 0.06,
+      );
+      nose.name = "nose";
+      group.add(nose);
+      for (const [axis, point, color] of [
+        ["X", [0.43, 0, 0], "#fca5a5"], ["Y", [0, 0.43, 0], "#86efac"], ["Z", [0, 0, 0.43], "#93c5fd"],
+      ]) {
+        const label = makeMarkerLabel(axis, color);
+        label.position.set(...point);
+        group.add(label);
+      }
     }
     group.scale.setScalar(scale);
     return { group, halo };
@@ -836,6 +830,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   function loadFloorMapTexture(revision) {
     if (!revision || !state.three || !state.mapBounds || state.mapTextureRevision === revision ||
         state.mapTextureRequest?.revision === revision) return;
+    // The retained 2D image is a yaw-only floor projection.
+    if (state.mapMarkers.some(({ z, roll, pitch }) => Math.abs(z) + Math.abs(roll) + Math.abs(pitch) > 1e-5)) return;
     const { floorMapGroup, renderer } = state.three;
     const request = { revision };
     state.mapTextureRequest = request;
@@ -882,9 +878,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     }
     const scene = new THREE.Scene();
     scene.background = new THREE.Color();
+    const root = rosSceneRoot(scene);
     const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 250);
-    camera.up.set(0, 0, 1);
-    camera.position.set(3.2, -4.2, 3.6);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "low-power" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.outputEncoding = THREE.sRGBEncoding;
@@ -892,12 +887,11 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     const controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.target.set(0.5, 0.5, 0.25);
     controls.maxPolarAngle = Math.PI * 0.495;
 
     scene.add(new THREE.HemisphereLight(0xf4f4f5, 0x27272a, 1.5));
     const key = new THREE.DirectionalLight(0xffffff, 1.0);
-    key.position.set(-4, -5, 9);
+    key.position.set(-4, 9, 5);
     scene.add(key);
 
     const gridDivisions = 32;
@@ -906,42 +900,42 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     grid.position.z = -0.008;
     grid.material.transparent = true;
     grid.material.opacity = 0.55;
-    scene.add(grid);
+    root.add(grid);
 
     const originAxes = new THREE.AxesHelper(0.6);
     originAxes.position.z = 0.002;
-    scene.add(originAxes);
+    root.add(originAxes);
 
     const floorMapGroup = new THREE.Group();
-    scene.add(floorMapGroup);
+    floorMapGroup.visible = false;
+    root.add(floorMapGroup);
 
     const markerGroup = new THREE.Group();
-    scene.add(markerGroup);
+    markerGroup.visible = false;
+    root.add(markerGroup);
 
     const { group: drone, halo } = buildDroneModel({ scale: 1.0, showAxes: true });
-    scene.add(drone);
+    drone.visible = false;
+    root.add(drone);
 
-    const groundDot = new THREE.Mesh(
-      new THREE.RingGeometry(0.03, 0.055, 24),
-      new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide }),
-    );
-    scene.add(groundDot);
+    const rangeRay = line([[0, 0, 0], [0, 0, 1]], 0xfbbf24);
+    rangeRay.visible = false;
+    rangeRay.frustumCulled = false;
+    root.add(rangeRay);
 
-    const altitudeLine = line([[0, 0, 0], [0, 0, 1]], 0x71717a, true, 0.65);
-    scene.add(altitudeLine);
-
-    const velocityArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 1, 0xfbbf24, 0.14, 0.09);
-    scene.add(velocityArrow);
-    const speedLabel = makeSpeedLabel("0.00 м/с", "#fde68a");
-    scene.add(speedLabel);
+    const velocityArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 1, 0x4ade80);
+    velocityArrow.visible = false;
+    root.add(velocityArrow);
 
     const targetDot = new THREE.Mesh(
       new THREE.SphereGeometry(0.075, 18, 14),
       new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x450a0a, roughness: 0.35 }),
     );
-    scene.add(targetDot);
+    targetDot.visible = false;
+    root.add(targetDot);
     const targetDrop = line([[0, 0, 0], [0, 0, 1]], 0xef4444, true, 0.65);
-    scene.add(targetDrop);
+    targetDrop.visible = false;
+    root.add(targetDrop);
 
     state.three = {
       scene,
@@ -952,15 +946,16 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       controls,
       drone,
       halo,
-      groundDot,
-      altitudeLine,
+      rangeRay,
       velocityArrow,
-      speedLabel,
+      velocityDirection: new THREE.Vector3(),
       targetDot,
       targetDrop,
       markerGroup,
       floorMapGroup,
+      mode: "flow",
     };
+    frameSceneCamera("flow");
 
     window.addEventListener("resize", () => {
       resizeScene();
@@ -988,9 +983,9 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     }
     const scene = new THREE.Scene();
     scene.background = new THREE.Color();
+    const root = rosSceneRoot(scene);
     const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 40);
-    camera.up.set(0, 0, 1);
-    camera.position.set(1.35, -1.65, 1.15);
+    camera.position.set(1.35, 1.15, 1.65);
     camera.lookAt(0, 0, 0);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "low-power" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -999,7 +994,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
 
     scene.add(new THREE.HemisphereLight(0xf4f4f5, 0x27272a, 1.5));
     const key = new THREE.DirectionalLight(0xffffff, 1.0);
-    key.position.set(-3, -4, 7);
+    key.position.set(-3, 7, 4);
     scene.add(key);
 
     const horizon = new THREE.Mesh(
@@ -1007,10 +1002,10 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, opacity: 0.7 }),
     );
     horizon.position.z = -0.12;
-    scene.add(horizon);
+    root.add(horizon);
 
     const { group: drone } = buildDroneModel({ scale: 1.45, showAxes: true });
-    scene.add(drone);
+    root.add(drone);
 
     state.calibrationThree = {
       scene,
@@ -1033,6 +1028,33 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     renderer.setSize(box.width, box.height, false);
   }
 
+  function refreshSceneMap(map) {
+    if (!state.three || !map) return;
+    const signature = JSON.stringify([Boolean(map.enabled), map.filename, map.marker_revision]);
+    if (signature !== state.mapStatusSignature) {
+      state.mapStatusSignature = signature;
+      state.mapRequest = null;
+      if (map.enabled) fetchMap3d();
+      else renderMap3d({ enabled: false, markers: [] });
+    } else if (map.enabled) {
+      loadFloorMapTexture(map.image_revision);
+    }
+  }
+
+  function frameSceneCamera(mode) {
+    const { controls, camera } = state.three;
+    if (mode === "aruco" && state.mapBounds) {
+      const { center_x, center_y, world_size } = state.mapBounds;
+      const dist = Math.max(2.6, world_size * 1.45);
+      controls.target.set(center_x, 0.2, -center_y);
+      camera.position.set(center_x + dist * 0.75, dist * 0.85, -center_y + dist * 0.95);
+    } else {
+      controls.target.set(0, 0.35, 0);
+      camera.position.set(2.6, 2.8, 3.1);
+    }
+    controls.update();
+  }
+
   async function fetchMap3d() {
     const request = Symbol();
     state.mapRequest = request;
@@ -1044,8 +1066,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     } catch (_error) {
       if (state.mapRequest !== request) return;
       state.mapStatusSignature = null;
-      byId("scene-message").textContent = "Карта меток пока недоступна";
-      byId("scene-message").classList.remove("hidden");
     }
   }
 
@@ -1057,13 +1077,12 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     if (!state.three) return;
     if (state.mapGeometrySignature === signature) {
       loadFloorMapTexture(revision);
-      if (map.enabled) byId("scene-message").classList.add("hidden");
       return;
     }
     state.mapGeometrySignature = signature;
     const firstBounds = state.mapBounds === null;
     clearFloorMapTexture();
-    const { markerGroup, controls, camera } = state.three;
+    const { markerGroup } = state.three;
     while (markerGroup.children.length) {
       const child = markerGroup.children[0];
       markerGroup.remove(child);
@@ -1079,17 +1098,11 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     state.mapMarkers = markers;
     state.mapBounds = markers.length ? (map.image_bounds || computeFallbackBounds(markers)) : null;
 
-    if (!map.enabled) {
-      byId("scene-message").textContent = "Карта ArUco отключена";
-      byId("scene-message").classList.remove("hidden");
-      return;
-    }
-
     for (const marker of state.mapMarkers) {
       const group = new THREE.Group();
-      group.position.set(marker.x, marker.y, marker.z + 0.004);
-      group.rotation.order = "ZYX";
-      group.rotation.set(marker.roll, marker.pitch, marker.yaw);
+      group.position.set(marker.x, marker.y, marker.z);
+      if (marker.quaternion) group.quaternion.fromArray(marker.quaternion);
+      else group.rotation.set(marker.roll, marker.pitch, marker.yaw, "ZYX");
       const half = marker.length / 2;
       const corners = [[-half, -half, 0], [half, -half, 0], [half, half, 0], [-half, half, 0], [-half, -half, 0]];
       const square = line(corners, 0x71717a, false, 0.72);
@@ -1103,16 +1116,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       markerGroup.add(group);
     }
 
-    if (state.mapBounds && firstBounds) {
-      const { center_x, center_y, world_size } = state.mapBounds;
-      controls.target.set(center_x, center_y, 0.2);
-      const dist = Math.max(2.6, world_size * 1.45);
-      camera.position.set(center_x + dist * 0.75, center_y - dist * 0.95, dist * 0.85);
-      controls.update();
-    }
+    if (state.mapBounds && firstBounds && state.three.mode === "aruco") frameSceneCamera("aruco");
     loadFloorMapTexture(revision);
-
-    byId("scene-message").classList.add("hidden");
   }
 
   function activePosePage() {
@@ -1123,7 +1128,8 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   }
 
   function syncPoseView() {
-    if (!activePosePage()) {
+    const page = activePosePage();
+    if (!page) {
       clearTimeout(poseStream.reconnect);
       cancelAnimationFrame(poseStream.animation);
       poseStream.animation = poseStream.reconnect = 0;
@@ -1132,6 +1138,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       socket?.close();
       return;
     }
+    if (page === "visualization") refreshSceneMap(state.status?.aruco_map);
     if (!poseStream.animation) poseStream.animation = requestAnimationFrame(drawPoseView);
     if (!poseStream.socket && !poseStream.reconnect) connectPoseSocket();
   }
@@ -1140,7 +1147,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const socket = new WebSocket(`${scheme}://${location.host}/api/ws/3d`);
     poseStream.socket = socket;
-    poseStream.staticTf = [];
     state.telemetry = null;
     let lastSequence = 0;
     const acknowledge = (sequence) => {
@@ -1157,12 +1163,17 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
         return;
       }
       lastSequence = data.sequence;
-      if (data.static_tf) poseStream.staticTf = data.static_tf;
       poseStream.pending = { data, acknowledge };
     });
     socket.addEventListener("close", () => {
       if (poseStream.socket !== socket) return;
       poseStream.socket = poseStream.pending = null;
+      state.telemetry = null;
+      if (state.three) {
+        const message = byId("scene-message");
+        message.textContent = "Переподключение к 3D телеметрии…";
+        message.classList.remove("hidden");
+      }
       if (activePosePage()) {
         poseStream.reconnect = setTimeout(() => {
           poseStream.reconnect = 0;
@@ -1197,107 +1208,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     poseStream.animation = requestAnimationFrame(drawPoseView);
   }
 
-  function recent(receivedAt, sampleTime) {
-    return Number.isFinite(receivedAt) && sampleTime - receivedAt <= 0.5;
-  }
-
-  function sceneQuaternion(value) {
-    // The scene is Z-up and the model has +X forward and +Y left. ROS ENU/FLU
-    // and this Three.js scene share a right-handed basis.
-    return new THREE.Quaternion(...value).normalize();
-  }
-
-  function scenePosition(point) {
-    return new THREE.Vector3(point.x, point.y, point.z);
-  }
-
-  function poseTransforms(staticTf, dynamicTf, sampleTime) {
-    const edges = new Map(staticTf.map((edge) => [edge[1], edge]));
-    for (const edge of dynamicTf) {
-      if (recent(edge[5], sampleTime)) edges.set(edge[1], edge);
-    }
-    const graph = new Map();
-    function add(from, to, position, rotation) {
-      if (!graph.has(from)) graph.set(from, []);
-      graph.get(from).push({ to, position, rotation });
-    }
-    for (const [parent, child, translation, quaternion] of edges.values()) {
-      // TF gives the child's pose in its parent frame.
-      const position = new THREE.Vector3(...translation);
-      const rotation = sceneQuaternion(quaternion);
-      add(child, parent, position, rotation);
-      const inverse = rotation.clone().invert();
-      add(parent, child, position.clone().negate().applyQuaternion(inverse), inverse);
-    }
-    return (source, target) => {
-      const pending = [{ to: source, position: new THREE.Vector3(), rotation: new THREE.Quaternion() }];
-      const seen = new Set([source]);
-      for (const transform of pending) {
-        if (transform.to === target) return transform;
-        for (const edge of graph.get(transform.to) || []) {
-          if (seen.has(edge.to)) continue;
-          seen.add(edge.to);
-          pending.push({
-            to: edge.to,
-            position: transform.position.clone().applyQuaternion(edge.rotation).add(edge.position),
-            rotation: edge.rotation.clone().multiply(transform.rotation),
-          });
-        }
-      }
-      return null;
-    };
-  }
-
-  function liveAttitude(data) {
-    // Use the higher-rate FCU attitude for both views. The local pose supplies
-    // translation and can also supply attitude when the IMU stream is absent.
-    if (recent(data.imu?.received_at, data.sample_time)) {
-      return { frame: "map", rotation: sceneQuaternion(data.imu.quaternion) };
-    }
-    if (recent(data.pose?.received_at, data.sample_time)) {
-      return { frame: data.pose.frame_id, rotation: sceneQuaternion(data.pose.quaternion) };
-    }
-    return null;
-  }
-
-  function resolveScenePose(data, staticTf) {
-    const transform = poseTransforms(staticTf, data.tf, data.sample_time);
-    const localFrame = data.pose?.frame_id || "map";
-    const mapTransform = data.pose && transform(localFrame, "aruco_map");
-    const localFresh = recent(data.pose?.received_at, data.sample_time);
-    const observed = (!mapTransform || !localFresh) &&
-      (transform("base_link", "aruco_map") || transform("base_link", "aruco_map_detected"));
-    const frame = observed ? observed.to : (mapTransform ? "aruco_map" : localFrame);
-    const position = observed ? observed.position : (data.pose ? scenePosition(data.pose) : new THREE.Vector3());
-    // Keep Z in the same frame as X and Y, including when range samples go stale.
-    if (!observed && mapTransform) position.applyQuaternion(mapTransform.rotation).add(mapTransform.position);
-
-    const attitude = liveAttitude(data);
-    const orientationTf = attitude && transform(attitude.frame, frame);
-    let rotation = observed?.rotation;
-    if (orientationTf) rotation = attitude.rotation.premultiply(orientationTf.rotation).normalize();
-    else if (localFresh && localFrame === frame) rotation = sceneQuaternion(data.pose.quaternion);
-
-    const velocity = new THREE.Vector3();
-    if (recent(data.velocity?.received_at, data.sample_time)) {
-      const { vx, vy, vz, frame_id } = data.velocity;
-      velocity.set(vx, vy, vz);
-      const velocityTf = transform(frame_id, frame);
-      if (velocityTf) velocity.applyQuaternion(velocityTf.rotation);
-    }
-
-    const target = data.target;
-    let point = null;
-    if (target?.active && target.position_in_map) {
-      point = scenePosition(target.position_in_map);
-      const targetTf = transform("map", frame);
-      if (targetTf) point.applyQuaternion(targetTf.rotation).add(targetTf.position);
-    } else if (!target && data.armed) {
-      point = transform("navigate_target", frame)?.position || null;
-    }
-    return { position, rotation, frame, velocity, point, target };
-  }
-
   function setVerticalLine(line, point) {
     line.position.set(point.x, point.y, 0.015);
     line.scale.z = point.z - 0.015;
@@ -1307,56 +1217,79 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   }
 
   function updateScene(data, page) {
+    const degrees = (angle) => `${THREE.MathUtils.radToDeg(angle).toFixed(1)}°`;
     if (page === "calibration") {
-      const attitude = liveAttitude(data);
-      if (!attitude) return;
-      state.calibrationThree?.drone.quaternion.copy(attitude.rotation);
-      const readout = calibrationReadout.setFromQuaternion(attitude.rotation);
-      byId("calibration-roll").textContent = `${THREE.MathUtils.radToDeg(readout.x).toFixed(1)}°`;
-      byId("calibration-pitch").textContent = `${THREE.MathUtils.radToDeg(readout.y).toFixed(1)}°`;
-      byId("calibration-yaw").textContent = `${THREE.MathUtils.radToDeg(readout.z).toFixed(1)}°`;
+      const drone = state.calibrationThree?.drone;
+      if (drone) drone.visible = Boolean(data.local_attitude);
+      if (data.local_attitude) {
+        attitudeReadout.setFromQuaternion(readoutQuaternion.fromArray(data.local_attitude));
+        drone?.quaternion.copy(readoutQuaternion);
+      }
+      byId("calibration-roll").textContent = data.local_attitude ? degrees(attitudeReadout.x) : "—";
+      byId("calibration-pitch").textContent = data.local_attitude ? degrees(attitudeReadout.y) : "—";
+      byId("calibration-yaw").textContent = data.local_attitude ? degrees(attitudeReadout.z) : "—";
       return;
     }
 
-    const { position, rotation, frame, velocity, point, target } = resolveScenePose(data, poseStream.staticTf);
-    const speed = Math.hypot(velocity.x, velocity.y);
-    byId("scene-altitude").textContent = `${position.z.toFixed(2)} м`;
-    byId("scene-speed").textContent = `${speed.toFixed(2)} м/с`;
-    byId("scene-frame").textContent = data.pose || rotation ? frame : "ожидание";
+    const { mode, position, quaternion, velocity, range_m, range_ray, target, led } = data;
+    const aruco = mode === "aruco";
+    byId("scene-mode").textContent = aruco ? "ArUco Map" : "Optical Flow (XY зафиксирован)";
+    byId("scene-position").textContent = position.map((value) => value.toFixed(2)).join(" / ");
+    byId("scene-range").textContent = range_m === null ? "—" : `${range_m.toFixed(2)} м`;
+    byId("scene-velocity").textContent = velocity ? `${velocity[0].toFixed(2)} / ${velocity[1].toFixed(2)}` : "—";
+    if (quaternion) attitudeReadout.setFromQuaternion(readoutQuaternion.fromArray(quaternion));
+    byId("scene-rpy").textContent = quaternion
+      ? `${degrees(attitudeReadout.x)} / ${degrees(attitudeReadout.y)} / ${degrees(attitudeReadout.z)}` : "—";
     if (!state.three) return;
-    const { drone, halo, groundDot, altitudeLine, velocityArrow, speedLabel, targetDot, targetDrop, markerGroup } = state.three;
-    drone.position.copy(position);
-    if (rotation) drone.quaternion.copy(rotation);
-    groundDot.position.set(position.x, position.y, 0.012);
-    setVerticalLine(altitudeLine, position);
+    byId("scene-message").classList.add("hidden");
+    const { drone, halo, rangeRay, velocityArrow, velocityDirection, targetDot, targetDrop,
+      markerGroup, floorMapGroup } = state.three;
+    if (state.three.mode !== mode) {
+      state.three.mode = mode;
+      frameSceneCamera(mode);
+    }
+    markerGroup.visible = floorMapGroup.visible = aruco;
+    drone.visible = true;
+    drone.position.fromArray(position);
+    if (quaternion) drone.quaternion.copy(readoutQuaternion);
+    else drone.quaternion.identity();
 
-    const led = data.led;
     if (led.active) halo.material.color.setRGB(led.r / 255, led.g / 255, led.b / 255);
     else halo.material.color.set(0x52525b);
     halo.material.opacity = led.active ? 0.95 : 0.4;
 
+    const speed = velocity ? Math.hypot(...velocity) : 0;
     velocityArrow.visible = speed > 0.05;
-    speedLabel.visible = velocityArrow.visible;
     if (velocityArrow.visible) {
-      const length = Math.max(0.25, Math.min(2.6, speed * 1.4));
-      velocityArrow.position.set(position.x, position.y, 0.04);
-      velocity.set(velocity.x / speed, velocity.y / speed, 0);
-      velocityArrow.setDirection(velocity);
+      const length = Math.min(2.6, speed * 1.4);
+      velocityArrow.position.copy(drone.position);
+      velocityArrow.setDirection(velocityDirection.fromArray(velocity).divideScalar(speed));
       velocityArrow.setLength(length, Math.min(0.18, length * 0.22), Math.min(0.11, length * 0.14));
-      speedLabel.position.set(position.x + velocity.x * length, position.y + velocity.y * length, 0.22);
-      updateCleanText(speedLabel, `${speed.toFixed(2)} м/с`, "#fde68a");
     }
 
+    rangeRay.visible = Boolean(range_ray);
+    if (range_ray) {
+      const points = rangeRay.geometry.getAttribute("position");
+      points.setXYZ(0, ...range_ray[0]);
+      points.setXYZ(1, ...range_ray[1]);
+      points.needsUpdate = true;
+    }
+
+    if (!aruco) {
+      targetDot.visible = targetDrop.visible = false;
+      return;
+    }
+    const point = target?.position;
     targetDot.visible = targetDrop.visible = Boolean(point);
     if (point) {
-      targetDot.position.copy(point);
-      setVerticalLine(targetDrop, point);
+      targetDot.position.fromArray(point);
+      setVerticalLine(targetDrop, targetDot.position);
     }
-    const markerId = target?.active ? target.marker_id : -1;
+    const markerId = target?.marker_id;
     for (const markerObject of markerGroup.children) {
       const marker = markerObject.userData.marker;
       const isActive = marker.id === markerId || Boolean(point &&
-        Math.hypot(marker.x - point.x, marker.y - point.y, marker.z - point.z) < 0.12);
+        Math.hypot(marker.x - point[0], marker.y - point[1], marker.z - point[2]) < 0.12);
       if (markerObject.userData.highlighted === isActive) continue;
       markerObject.userData.highlighted = isActive;
       const [outline, label] = markerObject.children;

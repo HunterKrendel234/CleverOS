@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0c0c0e">
   <title>v1.0.0</title>
-  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/app.css?v=2">
   <link rel="stylesheet" href="/assets/layout.css">
   <script defer src="/vendor/three.min.js"></script>
   <script defer src="/vendor/OrbitControls.js"></script>
-  <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/app.js?v=2"></script>
 </head>
 <body>
   <div class="shell">
@@ -180,17 +180,20 @@
         <div class="page-intro">
           <h2>3D визуализация</h2>
           <div class="legend">
-            <span><i class="legend-drone"></i>Аппарат</span>
+            <span><i class="legend-drone"></i>Нос аппарата</span>
+            <span><i class="legend-velocity"></i>Скорость</span>
             <span><i class="legend-target"></i>Цель</span>
-            <span><i class="legend-ground"></i>Проекция</span>
+            <span><i class="legend-ground"></i>Луч дальномера</span>
           </div>
         </div>
         <div class="panel scene-panel">
           <div id="scene-container"><div class="scene-loading" id="scene-message">Загрузка 3D сцены…</div></div>
           <div class="scene-hud">
-            <span><b id="scene-altitude">0.00 м</b><small>ВЫСОТА</small></span>
-            <span><b id="scene-speed">0.00 м/с</b><small>СКОРОСТЬ</small></span>
-            <span><b id="scene-frame">—</b><small>ФРЕЙМ</small></span>
+            <span><b id="scene-mode">—</b><small>РЕЖИМ</small></span>
+            <span><b id="scene-position">—</b><small>X / Y / Z, м</small></span>
+            <span><b id="scene-rpy">—</b><small>ROLL / PITCH / YAW</small></span>
+            <span><b id="scene-range">—</b><small>ДАЛЬНОМЕР</small></span>
+            <span><b id="scene-velocity">—</b><small>Vx / Vy, м/с</small></span>
           </div>
         </div>
       </section>
