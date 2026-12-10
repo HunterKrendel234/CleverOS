@@ -63,6 +63,8 @@ optical_flow:
   enabled: true
   roi: 128
   roi_rad: 0.8
+  min_stddev: 2.0
+  allow_tf_gyro_fallback: false
   calc_flow_gyro: true   # PX4 v1.13 LPE gyro compensation requires finite samples.
   disable_on_vpe: true
   local_frame: map
@@ -140,8 +142,8 @@ rangefinder:
   topic: /rangefinder/range
   timing_budget_ms: 100
   min_signal: 0.4  # MCPS
-  pass_statuses: [0, 6, 7, 11]
-  min_range: 0.0
+  pass_statuses: [0, 6, 11]
+  min_range: 0.05
   max_range: 4.0
   field_of_view: 0.471239
 
@@ -190,7 +192,6 @@ simple_offboard:
   local_frame: map
   fcu_frame: base_link
   terrain_frame_mode: range
-  range_topic: /rangefinder/range
   reference_frames:
     - main_camera_optical=map
     - body=map

@@ -65,7 +65,7 @@ class _STApi:
         if status != 0:
             raise OSError(f"{operation} failed with ST status {status}")
 
-    def start(self, device: int, mode: int, budget_ms: int, min_signal: float) -> None:
+    def start(self, device: int, mode: int, budget_ms: int, min_signal: float) -> int:
         self._check(self.SetPresetMode(device, 3), "SetPresetMode (autonomous)")
         if mode:
             self._check(self.SetDistanceMode(device, mode), "SetDistanceMode")
@@ -79,6 +79,7 @@ class _STApi:
             if status != -4:  # VL53L1_ERROR_INVALID_PARAMS
                 break
         self._check(status, "StartMeasurement")
+        return period_ms
 
     def read(self, device: int) -> _RangingMeasurement | None:
         ready = ct.c_uint8()
@@ -103,21 +104,23 @@ class VL53L1XNode(Node):
         topic = str(self.declare_parameter("topic", "/rangefinder/range").value)
         self._budget_ms = int(self.declare_parameter("timing_budget_ms", 100).value)
         self._min_signal = float(self.declare_parameter("min_signal", 0.4).value)
-        self._pass_statuses = set(self.declare_parameter("pass_statuses", [0, 6, 7, 11]).value)
-        self._min_range = float(self.declare_parameter("min_range", 0.0).value)
+        self._pass_statuses = set(self.declare_parameter("pass_statuses", [0, 6, 11]).value)
+        configured_min_range = float(self.declare_parameter("min_range", 0.05).value)
+        self._min_range = max(configured_min_range, 0.05)
         self._max_range = float(self.declare_parameter("max_range", 4.0).value)
         self._fov = float(self.declare_parameter("field_of_view", 0.471239).value)
         if not 20 <= self._budget_ms <= 1000:
             raise ValueError("timing_budget_ms must be between 20 and 1000")
         if not 0.0 <= self._min_signal < 65536.0:
             raise ValueError("min_signal must be a nonnegative ST 16.16 value")
-        if not 0.0 <= self._min_range < self._max_range <= 655.35:
+        if not 0.0 <= configured_min_range <= self._min_range < self._max_range <= 655.35:
             raise ValueError("range limits must fit in the MAVLink centimetre fields")
         if not 0.0 < self._fov <= math.pi:
             raise ValueError("field_of_view must be positive and no greater than pi")
 
         self._sensor: Any | None = None
         self._last_error_log = 0.0
+        self._measurement_period_ms = self._budget_ms + 4
         self._read_timeout = (self._budget_ms + 104) * 0.003
         self._stop = Event()
         self._sample_lock = Lock()
@@ -154,7 +157,9 @@ class VL53L1XNode(Node):
             if api is not None:
                 if not sensor._dev:
                     raise OSError("Pimoroni returned a null device")
-                api.start(sensor._dev, self._mode, self._budget_ms, self._min_signal)
+                self._measurement_period_ms = api.start(
+                    sensor._dev, self._mode, self._budget_ms, self._min_signal
+                )
             else:
                 if not hasattr(sensor, "get_range_status"):
                     raise OSError("VL53L1X library does not expose measurement status")
@@ -163,7 +168,8 @@ class VL53L1XNode(Node):
                 if mode and hasattr(sensor, "set_distance_mode"):
                     sensor.set_distance_mode(mode)
                     mode = 0
-                sensor.set_timing(self._budget_ms * 1000, self._budget_ms + 4)
+                self._measurement_period_ms = self._budget_ms + 4
+                sensor.set_timing(self._budget_ms * 1000, self._measurement_period_ms)
                 sensor.start_ranging(mode)
             if not self._stop.is_set() and rclpy.ok():
                 self.get_logger().info(f"VL53L1X ready on I2C bus {self._bus}, address 0x{self._address:02x}")
@@ -224,7 +230,11 @@ class VL53L1XNode(Node):
 
     def _queue_sample(self, sampled_at: float, distance: float, range_status: int) -> None:
         # MAVROS casts to unsigned centimetres. Publish only finite in-range values.
-        if range_status not in self._pass_statuses or not self._min_range <= distance <= self._max_range:
+        if (
+            range_status == 7  # VL53L1_RANGESTATUS_WRAP_TARGET_FAIL
+            or range_status not in self._pass_statuses
+            or not self._min_range <= distance <= self._max_range
+        ):
             return
         with self._sample_lock:
             if self._stop.is_set() or not rclpy.ok():
@@ -243,7 +253,8 @@ class VL53L1XNode(Node):
         if sample is None or not rclpy.ok():
             return
         sampled_at, distance, stamp = sample
-        if time.monotonic() - sampled_at > self._read_timeout:
+        max_age = self._measurement_period_ms / 1000.0 + 0.01  # One polling interval.
+        if time.monotonic() - sampled_at > max_age:
             return
         message = Range()
         message.header.stamp = stamp

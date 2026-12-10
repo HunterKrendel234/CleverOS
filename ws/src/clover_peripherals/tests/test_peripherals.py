@@ -56,10 +56,28 @@ class PeripheralTests(unittest.TestCase):
         node._on_state(State(connected=True, system_status=3))
         return node, clock
 
+    def _feed_stationary(self, node, clock, duration: float, distance: float = 0.1):
+        start = clock.monotonic.return_value
+        message = Imu()
+        message.linear_acceleration.z = GRAVITY_M_S2
+        for index in range(round(duration * 10) + 1):
+            clock.monotonic.return_value = start + index / 10.0
+            node._on_state(State(connected=True, system_status=3))
+            node._on_range(Range(range=distance))
+            node._on_imu(message)
+
+    def _request_manual_calibration(self, node, clock, distance: float = 0.1):
+        node._on_range(Range(range=distance))
+        self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
+        self.assertEqual(node._phase, "prechecking")
+        node._command_client.call_async.assert_not_called()
+        self._feed_stationary(node, clock, 2.1, distance)
+        node._tick()
+        self.assertEqual(node._phase, "starting_led")
+
     def _start_calibration(self):
         node, clock = self._calibration_node()
-        node._on_range(Range(range=0.1))
-        self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
+        self._request_manual_calibration(node, clock)
         node._tick()
         return node, clock
 
@@ -78,8 +96,7 @@ class PeripheralTests(unittest.TestCase):
             node._command_client.call_async.call_args.args[0], (1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         )
         node._on_status(StatusText(text="[cal] calibration done: gyro"))
-        clock.monotonic.return_value = 11.1
-        node._on_range(Range(range=0.1))
+        self._feed_stationary(node, clock, 1.1)
         node._tick()
         node._command_client.call_async.assert_called_once()
 
@@ -94,8 +111,7 @@ class PeripheralTests(unittest.TestCase):
         node._future.set_result(CommandLong.Response(success=True, result=0))
         node._tick()
         node._on_status(StatusText(text="calibration complete"))
-        clock.monotonic.return_value = 12.2
-        node._on_range(Range(range=0.1))
+        self._feed_stationary(node, clock, 1.1)
         node._tick()
         self.assertEqual(node._last_result, "gyro and level horizon calibration completed")
 
@@ -105,15 +121,13 @@ class PeripheralTests(unittest.TestCase):
             node._future.set_result(CommandLong.Response(success=True, result=0))
             node._tick()
             node._on_state(State(connected=True, system_status=3))
-            clock.monotonic.return_value += 1.1
-            node._on_range(Range(range=0.1))
+            self._feed_stationary(node, clock, 1.1)
             node._tick()
             self.assertEqual(node._command_client.call_async.call_count, stage + 1)
             self.assertEqual(node._last_result, "")
             node._on_state(State(connected=True, system_status=2))
             node._on_state(State(connected=True, system_status=3))
-            clock.monotonic.return_value += 1.1
-            node._on_range(Range(range=0.1))
+            self._feed_stationary(node, clock, 1.1)
             node._tick()
         self.assertEqual(node._command_client.call_async.call_count, 2)
         self.assertEqual(node._last_result, "gyro and level horizon calibration completed")
@@ -136,10 +150,8 @@ class PeripheralTests(unittest.TestCase):
     def test_autocalib_starts_for_finite_and_below_minimum_ground_range(self) -> None:
         for distance, expected_baseline in ((0.25, 0.25), (-math.inf, 0.0)):
             with self.subTest(distance=distance):
-                node, _ = self._calibration_node()
-                node._on_range(Range(range=distance))
-                self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
-                self.assertEqual(node._phase, "starting_led")
+                node, clock = self._calibration_node()
+                self._request_manual_calibration(node, clock, distance)
                 self.assertEqual(node._range_baseline, expected_baseline)
                 node._tick()
                 node._command_client.call_async.assert_called_once()
@@ -182,6 +194,27 @@ class PeripheralTests(unittest.TestCase):
             node._on_range(Range(range=range_m))
             if imu:
                 node._on_imu(message)
+
+    def test_manual_calibration_rejects_moving_or_armed_vehicle_before_command(self) -> None:
+        for armed in (False, True):
+            with self.subTest(armed=armed):
+                node, clock = self._calibration_node()
+                node._on_range(Range(range=0.1))
+                self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
+                if armed:
+                    node._on_state(State(connected=True, armed=True, system_status=4))
+                else:
+                    end = node._deadline + 0.1
+                    self._advance_with_fcu_heartbeat(node, clock, end)
+                    node._on_range(Range(range=0.1))
+                    moving = Imu()
+                    moving.linear_acceleration.z = GRAVITY_M_S2
+                    moving.angular_velocity.x = 0.1
+                    node._on_imu(moving)
+                node._tick()
+                self.assertEqual(node._phase, "waiting")
+                node._led_client.call_async.assert_not_called()
+                node._command_client.call_async.assert_not_called()
 
     def test_periodic_calibration_requires_finite_ground_range_and_stationary_level_imu(self) -> None:
         for readings in (
@@ -268,8 +301,7 @@ class PeripheralTests(unittest.TestCase):
             with self.subTest(phase=phase, distance=distance):
                 node, clock = self._calibration_node()
                 node._on_led_state(LedState(effect="fill", r=12, g=34, b=56, active=True))
-                node._on_range(Range(range=0.24))
-                self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
+                self._request_manual_calibration(node, clock, 0.24)
                 if phase != "starting_led":
                     node._tick()
                 if phase in {"waiting_status", "settling"}:
@@ -494,17 +526,17 @@ class PeripheralTests(unittest.TestCase):
 
     def test_rangefinder_publishes_first_and_following_samples_without_clamping(self) -> None:
         node = self._rangefinder_node()
-        for status, distance in ((0, 0.02), (6, 1.25), (7, 3.99), (11, 4.0)):
+        for status, distance in ((0, 0.05), (6, 1.25), (11, 4.0)):
             node._queue_sample(time.monotonic(), distance, status)
             node._publish_sample()
         messages = [call.args[0] for call in node._publisher.publish.call_args_list]
-        self.assertEqual(len(messages), 4)
-        for message, distance in zip(messages, (0.02, 1.25, 3.99, 4.0)):
+        self.assertEqual(len(messages), 3)
+        for message, distance in zip(messages, (0.05, 1.25, 4.0)):
             self.assertAlmostEqual(message.range, distance, places=6)
             self.assertEqual(message.header.frame_id, "rangefinder")
             self.assertEqual(message.radiation_type, Range.INFRARED)
             self.assertAlmostEqual(message.field_of_view, 0.471239)
-            self.assertEqual((message.min_range, message.max_range), (0.0, 4.0))
+            self.assertEqual((message.min_range, message.max_range), (0.05, 4.0))
         stamps = [(msg.header.stamp.sec, msg.header.stamp.nanosec) for msg in messages]
         self.assertEqual(stamps, sorted(set(stamps)))
 
@@ -512,10 +544,13 @@ class PeripheralTests(unittest.TestCase):
         node = self._rangefinder_node()
         node._queue_sample(time.monotonic(), 1.2, 0)
         node._publish_sample()
-        for distance, status in ((1.2, 3), (1.2, 2), (math.nan, 0), (math.inf, 0), (-0.001, 0), (4.1, 0)):
+        node._pass_statuses.add(7)  # Older YAML files may still request wrap failures.
+        for distance, status in (
+            (1.2, 3), (1.2, 2), (1.2, 7), (math.nan, 0), (math.inf, 0), (0.04, 0), (4.1, 0)
+        ):
             node._queue_sample(time.monotonic(), distance, status)
             node._publish_sample()
-        node._queue_sample(time.monotonic() - node._read_timeout - 0.01, 1.3, 0)
+        node._queue_sample(time.monotonic() - node._measurement_period_ms / 1000.0 - 0.02, 1.3, 0)
         node._publish_sample()
         node._publisher.publish.assert_called_once()
         node._queue_sample(time.monotonic(), 0.5, 0)

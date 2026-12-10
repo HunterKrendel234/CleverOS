@@ -6,6 +6,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,6 +48,11 @@ public:
     enabled_ = declare_parameter<bool>("enabled", true);
     roi_px_ = declare_parameter<int>("roi", 128);
     roi_rad_ = declare_parameter<double>("roi_rad", 0.0);
+    min_stddev_ = declare_parameter<double>("min_stddev", 2.0);
+    if (!std::isfinite(min_stddev_) || min_stddev_ < 0.0) {
+      throw std::invalid_argument("min_stddev must be finite and nonnegative");
+    }
+    allow_tf_gyro_fallback_ = declare_parameter<bool>("allow_tf_gyro_fallback", false);
     calc_flow_gyro_ = declare_parameter<bool>("calc_flow_gyro", false);
     flow_gyro_default_ = declare_parameter<double>("flow_gyro_default", NAN);
     disable_on_vpe_ = declare_parameter<bool>("disable_on_vpe", false);
@@ -143,10 +149,18 @@ private:
     const auto & rate = message.angular_velocity;
     const tf2::Vector3 vector(rate.x, rate.y, rate.z);
     const rclcpp::Time stamp(message.header.stamp, get_clock()->get_clock_type());
-    if (!std::isfinite(vector.length2()) || stamp.nanoseconds() <= 0 ||
-      (!rates_.empty() && stamp <= rates_.back().stamp))
-    {
+    const auto age = (now() - stamp).seconds();
+    if (!std::isfinite(vector.length2()) || stamp.nanoseconds() <= 0 || age < -0.05 || age > 0.3) {
       return;
+    }
+    if (!rates_.empty() && stamp <= rates_.back().stamp) {
+      if ((rates_.back().stamp - now()).seconds() <= 0.05 &&
+        (rates_.back().stamp - stamp).seconds() <= 0.1)
+      {
+        return;
+      }
+      rates_.clear();
+      previous_stamp_.reset();
     }
     rates_.push_back({stamp, vector});
     if (rates_.size() > 32) {
@@ -160,6 +174,9 @@ private:
     const auto rate_at = [&](const rclcpp::Time & stamp) -> std::optional<tf2::Vector3> {
         const auto next = std::lower_bound(rates_.begin(), rates_.end(), stamp,
           [](const AngularRate & sample, const rclcpp::Time & time) {return sample.stamp < time;});
+        if (next != rates_.end() && next->stamp == stamp) {
+          return next->rate;
+        }
         if (next == rates_.begin()) {
           if (next == rates_.end() || (next->stamp - stamp).seconds() > max_gap_sec) {
             return std::nullopt;
@@ -175,7 +192,7 @@ private:
           return previous.rate;
         }
         const auto gap = (next->stamp - previous.stamp).seconds();
-        if (gap > 2.0 * max_gap_sec) {
+        if (gap > max_gap_sec) {
           return std::nullopt;
         }
         return previous.rate.lerp(next->rate, elapsed / gap);
@@ -189,18 +206,30 @@ private:
     tf2::Vector3 rotation(0.0, 0.0, 0.0);
     for (const auto & sample : rates_) {
       if (sample.stamp > start && sample.stamp < end) {
-        rotation += (*previous + sample.rate) * (0.5 * (sample.stamp - previous_stamp).seconds());
+        const auto gap = (sample.stamp - previous_stamp).seconds();
+        if (gap > max_gap_sec) {
+          return std::nullopt;
+        }
+        rotation += (*previous + sample.rate) * (0.5 * gap);
         previous = sample.rate;
         previous_stamp = sample.stamp;
       }
     }
-    return rotation + (*previous + *last) * (0.5 * (end - previous_stamp).seconds());
+    const auto gap = (end - previous_stamp).seconds();
+    if (gap > max_gap_sec) {
+      return std::nullopt;
+    }
+    return rotation + (*previous + *last) * (0.5 * gap);
   }
 
   std::optional<tf2::Vector3> flow_rotation(
     const std::string & camera_frame, const rclcpp::Time & stamp,
     const geometry_msgs::msg::TransformStamped & camera_to_fcu) const
   {
+    const auto imu = imu_rotation(*previous_stamp_, stamp);
+    if (imu || !allow_tf_gyro_fallback_) {
+      return imu;
+    }
     try {
       const auto previous = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, *previous_stamp_);
       const auto current = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, stamp);
@@ -214,8 +243,7 @@ private:
       const double scale = delta.w() < 0.0 ? 2.0 : -2.0;
       return tf2::quatRotate(fcu_rotation, tf2::Vector3(delta.x(), delta.y(), delta.z()) * scale);
     } catch (const tf2::TransformException &) {
-      // MAVROS can deliver angular rates before it has a local position transform.
-      return imu_rotation(*previous_stamp_, stamp);
+      return std::nullopt;
     }
   }
 
@@ -380,6 +408,14 @@ private:
         view = cv_bridge::cvtColor(std::make_shared<cv_bridge::CvImage>(
             message->header, shared_image->encoding, view), sensor_msgs::image_encodings::MONO8)->image;
       }
+      if (min_stddev_ > 0.0) {
+        cv::Scalar mean, stddev;
+        cv::meanStdDev(view, mean, stddev);
+        if (stddev[0] < min_stddev_) {
+          previous_stamp_.reset();
+          return;
+        }
+      }
       if (hann_.size() != view.size()) {
         cv::createHanningWindow(hann_, view.size(), CV_32F);
         dft_bias_ = cv::Point2d(0.5 * (cv::getOptimalDFTSize(view.cols) % 2),
@@ -479,9 +515,10 @@ private:
     flow_.integration_time_us = static_cast<uint32_t>(integration.nanoseconds() / 1000);
     flow_.integrated_x = static_cast<float>(flow_fcu.vector.x);
     flow_.integrated_y = static_cast<float>(flow_fcu.vector.y);
-    flow_.integrated_xgyro = static_cast<float>(flow_gyro_default_);
-    flow_.integrated_ygyro = static_cast<float>(flow_gyro_default_);
-    flow_.integrated_zgyro = static_cast<float>(flow_gyro_default_);
+    const auto gyro_default = calc_flow_gyro_ ? NAN : static_cast<float>(flow_gyro_default_);
+    flow_.integrated_xgyro = gyro_default;
+    flow_.integrated_ygyro = gyro_default;
+    flow_.integrated_zgyro = gyro_default;
     flow_.quality = static_cast<uint8_t>(std::clamp(response * 255.0, 0.0, 255.0));
     if (calc_flow_gyro_) {
       const auto gyro = flow_rotation(header.frame_id, stamp, camera_to_fcu);
@@ -492,7 +529,7 @@ private:
       }
     }
     if (!calc_flow_gyro_ || (std::isfinite(flow_.integrated_xgyro) &&
-      std::isfinite(flow_.integrated_ygyro) && std::isfinite(flow_.integrated_zgyro)))
+      std::isfinite(flow_.integrated_ygyro)))
     {
       flow_pub_->publish(flow_);
     } else {
@@ -504,10 +541,12 @@ private:
 
   bool enabled_{true};
   bool calc_flow_gyro_{false};
+  bool allow_tf_gyro_fallback_{false};
   bool disable_on_vpe_{false};
   bool roi_initialized_{false};
   int roi_px_{128};
   double roi_rad_{0.0};
+  double min_stddev_{2.0};
   double flow_gyro_default_{NAN};
   std::string local_frame_id_, fcu_frame_id_, image_topic_, camera_info_topic_;
   cv::Rect roi_;

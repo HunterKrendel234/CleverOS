@@ -1,12 +1,14 @@
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, LogInfo, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, RegisterEventHandler, SetEnvironmentVariable
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import AnyLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import ComposableNodeContainer, Node, SetRemap
+from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
 
 
@@ -83,6 +85,27 @@ def _resolve_fcu_url(config: dict) -> str:
     return f"serial://{device}:{int(config.get('fcu_baud', 921600))}"
 
 
+def _mavros_config_for_range_topic(path: Path, range_topic: str, actions: list) -> Path:
+    if range_topic == "/rangefinder/range":
+        return path
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    parameters = config["/**/distance_sensor"]["ros__parameters"]
+    sensors = yaml.safe_load(parameters["config"])
+    if range_topic in sensors:
+        raise ValueError(f"Rangefinder input conflicts with MAVROS output: {range_topic}")
+    sensors[range_topic] = sensors.pop("/rangefinder/range")
+    parameters["config"] = yaml.safe_dump(sensors)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".yaml", delete=False) as stream:
+        yaml.safe_dump(config, stream)
+        generated = Path(stream.name)
+
+    def cleanup(_context):
+        generated.unlink(missing_ok=True)
+
+    actions.append(RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=cleanup)])))
+    return generated
+
+
 def _launch_camera(context, *args, **kwargs):
     del args, kwargs
     config_path = Path(LaunchConfiguration("config_file").perform(context))
@@ -124,24 +147,23 @@ def _launch_camera(context, *args, **kwargs):
     if led_mode == "inline":
         actions.extend(led_nodes)
 
+    range_topic = (config.get("rangefinder") or {}).get("topic", "/rangefinder/range")
     if features.get("mavros", True):
         mavros_config = config.get("mavros", {}) or {}
         config_dir = Path(get_package_share_directory("clover_bringup")) / "config"
         mavros_launch = Path(get_package_share_directory("mavros")) / "launch" / "node.launch"
+        config_file = _mavros_config_for_range_topic(config_dir / "mavros_px4.yaml", range_topic, actions)
         mavros = IncludeLaunchDescription(
             AnyLaunchDescriptionSource(str(mavros_launch)),
             launch_arguments={
                 "pluginlists_yaml": str(config_dir / "mavros_plugins.yaml"),
-                "config_yaml": str(config_dir / "mavros_px4.yaml"),
+                "config_yaml": str(config_file),
                 "fcu_url": _resolve_fcu_url(mavros_config),
                 "gcs_url": _resolve_gcs_url(mavros_config),
                 "tgt_system": str(mavros_config.get("tgt_system", "1")),
                 "tgt_component": str(mavros_config.get("tgt_component", "1")),
             }.items(),
         )
-        range_topic = (config.get("rangefinder") or {}).get("topic", "/rangefinder/range")
-        if range_topic != "/rangefinder/range":
-            mavros = GroupAction([SetRemap(src="/rangefinder/range", dst=range_topic), mavros])
         actions.append(mavros)
 
     if features.get("web", True):
@@ -257,6 +279,8 @@ def _launch_camera(context, *args, **kwargs):
                 aruco_detect["known_vertical"] = str(aruco_common["known_vertical"])
             if placement == "unknown":
                 aruco_detect["known_vertical"] = ""
+            if ceiling_flip:
+                aruco_detect["flip_vertical"] = True
             aruco_detect["use_map_markers"] = bool(aruco_map_enabled)
             components.append(
                 ComposableNode(
@@ -348,13 +372,15 @@ def _launch_camera(context, *args, **kwargs):
     elif not camera_enabled:
         actions.append(LogInfo(msg=f"Camera pipeline disabled by {config_path}"))
 
+    offboard = dict(config.get("simple_offboard") or {})
+    offboard.setdefault("range_topic", range_topic)
     actions.append(
         Node(
             package="clover_core",
             executable="simple_offboard",
             name="simple_offboard",
             output="screen",
-            parameters=[config.get("simple_offboard", {})],
+            parameters=[offboard],
         )
     )
     return actions

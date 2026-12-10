@@ -354,6 +354,22 @@ _SENSOR_DATA_PREFIXES = (
 )
 
 
+_FLIGHT_SENSOR_TOPICS = {
+    "/rangefinder/range",
+    "/aruco_detect/markers",
+    "/aruco_map/pose",
+    "/mavros/altitude",
+    "/mavros/battery",
+    "/mavros/global_position/global",
+    "/mavros/imu/data",
+    "/mavros/imu/data_raw",
+    "/mavros/local_position/pose",
+    "/mavros/local_position/velocity_body",
+    "/mavros/local_position/velocity_local",
+    "/mavros/statustext/recv",
+}
+
+
 def _normalize_topic(name: str) -> str:
     normalized = "/" + str(name).lstrip("/")
     return _TOPIC_REMAPS.get(normalized, normalized)
@@ -379,6 +395,12 @@ def _qos_for_subscriber(node: Any, topic: str, queue_size: int | None):
     from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 
     depth = max(1, int(queue_size or 10))
+    if topic in _FLIGHT_SENSOR_TOPICS:
+        return QoSProfile(
+            depth=depth if queue_size else qos_profile_sensor_data.depth,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+        )
     try:
         pubs = node.get_publishers_info_by_topic(topic)
         if pubs:

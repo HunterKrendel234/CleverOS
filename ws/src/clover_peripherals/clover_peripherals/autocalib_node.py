@@ -207,9 +207,7 @@ class AutoCalibNode(Node):
         else:
             error = self._begin_calibration(now, manual=True)
             response.success = error is None
-            if response.success:
-                self._schedule.manual_trigger(now)
-            response.message = error or "Калибровка запущена; таймер автокалибровки сброшен"
+            response.message = error or "Запрос принят. Проверяется неподвижность дрона"
         self._publish_status()
         return response
 
@@ -245,8 +243,9 @@ class AutoCalibNode(Node):
             self._abort_if_range_changed(now)
         self._range = message.range
         self._range_received_at = now
+        ground = self._ground_range(now, manual=self._manual_calibration)
         if self._stationary_range is not None and (
-            self._ground_range(now) is None or abs(self._range - self._stationary_range) > self._max_range_delta
+            ground is None or abs(ground - self._stationary_range) > self._max_range_delta
         ):
             self._reset_stationary()
         self._abort_if_range_changed(now)
@@ -275,10 +274,11 @@ class AutoCalibNode(Node):
     def _sync_imu_subscription(self, now: float) -> None:
         due = self._schedule.next_due
         needed = (
-            self._state_is_fresh(now) and not self._armed and not self._schedule.paused
+            self._state_is_fresh(now) and not self._armed
             and (
-                (self._phase == "waiting" and due is not None and due - now <= IMU_PRECHECK_SEC)
-                or (self._range_baseline is not None and not self._manual_calibration)
+                self._phase in {"prechecking", "starting_led", "command_pending", "waiting_status"}
+                or (self._phase == "waiting" and not self._schedule.paused
+                    and due is not None and due - now <= IMU_PRECHECK_SEC)
             )
         )
         if needed and self._imu_sub is None:
@@ -297,13 +297,18 @@ class AutoCalibNode(Node):
 
     def _on_imu(self, message: Imu) -> None:
         now = time.monotonic()
-        ground = self._ground_range(now)
+        ground = self._ground_range(now, manual=self._manual_calibration)
+        requires_range = not self._manual_calibration or self._require_ground_rangefinder
+        has_fresh_ground = (
+            ground is not None and self._range_received_at is not None
+            and now - self._range_received_at <= GROUND_DATA_TIMEOUT_SEC
+        )
         accel = message.linear_acceleration
         gyro = message.angular_velocity
         vector = (accel.x, accel.y, accel.z)
         magnitude = math.hypot(*vector)
         if not (
-            ground is not None
+            (has_fresh_ground or not requires_range)
             and abs(magnitude - GRAVITY_M_S2) <= MAX_GRAVITY_ERROR_M_S2
             and accel.z >= magnitude * MIN_LEVEL_COSINE
             and math.hypot(gyro.x, gyro.y, gyro.z) <= MAX_ANGULAR_SPEED_RAD_S
@@ -389,7 +394,15 @@ class AutoCalibNode(Node):
         if self._armed and self._phase not in {"restore_indicator", "restoring_led"}:
             self._finish(False, "vehicle became armed during calibration")
             return
-        if self._range_baseline is not None and not self._manual_calibration and not self._is_stationary(now):
+        if self._phase == "prechecking":
+            if self._system_status != MAV_STATE_STANDBY or now >= self._deadline:
+                self._finish(False, "PX4 is not in standby or the stationary precheck timed out")
+            elif self._is_stationary(now):
+                error = self._begin_calibration(now, manual=True)
+                if error:
+                    self._finish(False, error)
+            return
+        if self._phase in {"starting_led", "command_pending", "waiting_status"} and not self._is_stationary(now):
             self._finish(False, "IMU no longer confirms the vehicle is stationary and level")
             return
 
@@ -450,10 +463,7 @@ class AutoCalibNode(Node):
         if requires_range and baseline is None:
             self.get_logger().warning("Calibration skipped: no fresh rangefinder reading confirms the vehicle is on the ground")
             return "Калибровка невозможна: дальномер не подтверждает, что дрон на земле"
-        if not manual and not self._is_stationary(now):
-            self.get_logger().warning("Calibration skipped: IMU does not confirm the vehicle is stationary and level")
-            return "Калибровка невозможна: дрон должен стоять неподвижно и ровно"
-        if not manual and self._system_status != MAV_STATE_STANDBY:
+        if self._system_status != MAV_STATE_STANDBY:
             self.get_logger().warning("Calibration skipped: PX4 is not in standby")
             return "Калибровка невозможна: полётный контроллер не в режиме ожидания"
         if not self._command_client.service_is_ready():
@@ -462,6 +472,19 @@ class AutoCalibNode(Node):
         if not self._led_client.service_is_ready():
             self.get_logger().warning("Calibration skipped: /led/set_effect is unavailable")
             return "Не удалось запустить калибровку: сервис светодиодов недоступен"
+        if manual and self._phase == "waiting":
+            self._manual_calibration = True
+            self._reset_stationary()
+            self._phase = "prechecking"
+            self._deadline = now + IMU_PRECHECK_SEC
+            self._sync_imu_subscription(now)
+            self._timer.reset()
+            return None
+        if not self._is_stationary(now):
+            self.get_logger().warning("Calibration skipped: IMU does not confirm the vehicle is stationary and level")
+            return "Калибровка невозможна: дрон должен стоять неподвижно и ровно"
+        if manual:
+            self._schedule.manual_trigger(now)
         self._stage = 0
         self._stage_confirmed_at = None
         self._range_baseline = baseline
@@ -494,9 +517,7 @@ class AutoCalibNode(Node):
         if self._system_status == MAV_STATE_CALIBRATING:
             self._finish(False, "PX4 is already calibrating")
             return
-        if not self._manual_calibration and (
-            self._system_status != MAV_STATE_STANDBY or not self._is_stationary(now)
-        ):
+        if self._system_status != MAV_STATE_STANDBY or not self._is_stationary(now):
             self._finish(False, "PX4 is not in standby or IMU no longer confirms the vehicle is stationary and level")
             return
         if not self._command_client.service_is_ready():
@@ -540,9 +561,8 @@ class AutoCalibNode(Node):
         self._last_result = reason
         self._last_completed_ts = time.time()
         self._stop_status_subscription()
-        self._sync_imu_subscription(time.monotonic())
         self.get_logger().info(reason) if success else self.get_logger().error(reason)
-        if not self._led_client.service_is_ready():
+        if self._phase == "prechecking" or not self._led_client.service_is_ready():
             self._enter_waiting()
             return
         indicator = (0, 64, 0) if success else (255, 0, 0)
@@ -579,10 +599,12 @@ class AutoCalibNode(Node):
             self._status_sub = None
 
     def _enter_waiting(self) -> None:
+        self._manual_calibration = False
         self._phase = "waiting"
         self._future = None
         self._restore_led_snapshot = None
         self._timer.cancel()
+        self._sync_imu_subscription(time.monotonic())
         self._publish_status()
 
     def _public_state(self, now: float) -> str:

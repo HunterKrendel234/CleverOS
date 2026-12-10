@@ -24,7 +24,7 @@ class LaunchTests(unittest.TestCase):
             return SimpleNamespace(args=args, **kwargs)
 
         launch_actions = SimpleNamespace(
-            DeclareLaunchArgument=capture, GroupAction=capture, IncludeLaunchDescription=capture,
+            DeclareLaunchArgument=capture, IncludeLaunchDescription=capture, RegisterEventHandler=capture,
             LogInfo=capture, OpaqueFunction=capture, SetEnvironmentVariable=capture,
         )
         modules = {
@@ -32,26 +32,31 @@ class LaunchTests(unittest.TestCase):
             "ament_index_python.packages": packages,
             "launch": SimpleNamespace(LaunchDescription=capture),
             "launch.actions": launch_actions,
+            "launch.event_handlers": SimpleNamespace(OnShutdown=capture),
             "launch.launch_description_sources": SimpleNamespace(AnyLaunchDescriptionSource=capture),
             "launch.substitutions": SimpleNamespace(
                 LaunchConfiguration=lambda name: SimpleNamespace(perform=lambda context: context[name]),
             ),
             "launch_ros": SimpleNamespace(),
-            "launch_ros.actions": SimpleNamespace(ComposableNodeContainer=capture, Node=capture, SetRemap=capture),
+            "launch_ros.actions": SimpleNamespace(ComposableNodeContainer=capture, Node=capture),
             "launch_ros.descriptions": SimpleNamespace(ComposableNode=capture),
         }
         with patch.dict(sys.modules, modules):
             self.launch = runpy.run_path(str(BRINGUP / "launch/clover.launch.py"))["_launch_camera"]
 
-    def mavros_arguments(self, settings, range_topic="/rangefinder/range"):
+    def flight_actions(self, settings, range_topic="/rangefinder/range", offboard=None):
         with TemporaryDirectory() as directory:
             config = Path(directory) / "clover.yaml"
             config.write_text(yaml.safe_dump({
                 "features": {"camera": False, "web": False},
                 "mavros": settings,
                 "rangefinder": {"topic": range_topic},
+                "simple_offboard": offboard or {},
             }), encoding="utf-8")
-            return self.launch({"config_file": str(config), "led_mode": "inline"})[0]
+            return self.launch({"config_file": str(config), "led_mode": "inline"})
+
+    def mavros_arguments(self, settings):
+        return self.flight_actions(settings)[0]
 
     def test_shipped_config_defaults_to_tcp(self):
         shipped = yaml.safe_load((BRINGUP / "config/clover.yaml").read_text(encoding="utf-8"))
@@ -76,10 +81,22 @@ class LaunchTests(unittest.TestCase):
                 include = self.mavros_arguments(settings)
                 self.assertEqual(dict(include.launch_arguments)["gcs_url"], expected)
 
-    def test_custom_rangefinder_topic_is_remapped_inside_mavros(self):
-        remap, mavros = self.mavros_arguments({}, "/custom/range").args[0]
-        self.assertEqual((remap.src, remap.dst), ("/rangefinder/range", "/custom/range"))
-        self.assertIn("gcs_url", dict(mavros.launch_arguments))
+    def test_custom_rangefinder_topic_is_configured_on_mavros_plugin_and_offboard(self):
+        for override in (None, {"range_topic": "/other/range"}):
+            with self.subTest(override=override):
+                cleanup, mavros, *_, offboard = self.flight_actions({}, "/custom/range", override)
+                path = Path(dict(mavros.launch_arguments)["config_yaml"])
+                self.addCleanup(path.unlink, missing_ok=True)
+                parameters = yaml.safe_load(path.read_text(encoding="utf-8"))
+                sensors = yaml.safe_load(parameters["/**/distance_sensor"]["ros__parameters"]["config"])
+                self.assertNotIn("/rangefinder/range", sensors)
+                self.assertTrue(sensors["/custom/range"]["subscriber"])
+                self.assertEqual(sensors["/custom/range"]["id"], 1)
+                self.assertEqual(sensors["/mavros/distance_sensor/rangefinder"]["id"], 0)
+                self.assertEqual(offboard.parameters[0]["range_topic"],
+                                 override["range_topic"] if override else "/custom/range")
+                cleanup.args[0].on_shutdown[0].function(None)
+                self.assertFalse(path.exists())
 
 
 class WifiManagerTests(unittest.TestCase):

@@ -159,6 +159,7 @@ public:
     camera_frame_ = declare_parameter<std::string>("camera_frame", "main_camera_optical");
     fcu_frame_ = declare_parameter<std::string>("fcu_frame", "base_link");
     known_vertical_ = declare_parameter<std::string>("known_vertical", "");
+    flip_vertical_ = declare_parameter<bool>("flip_vertical", false);
     auto_flip_ = declare_parameter<bool>("auto_flip", false);
     transform_timeout_ = std::chrono::duration<double>(
       declare_parameter<double>("transform_timeout", 0.1));
@@ -471,7 +472,7 @@ private:
           marker.pose.orientation = quaternion_from_rvec(rotation);
           if (!vertical.header.frame_id.empty()) {
             marker.pose.orientation = align_to_vertical(
-              marker.pose.orientation, vertical.transform.rotation, false, auto_flip_);
+              marker.pose.orientation, vertical.transform.rotation, flip_vertical_, auto_flip_);
           }
           if (send_tf_ && !map_ids_.contains(ids[index])) {
             geometry_msgs::msg::TransformStamped transform;
@@ -512,7 +513,7 @@ private:
   }
 
   bool enabled_{true}, estimate_poses_{true}, send_tf_{true}, use_map_markers_{false};
-  bool auto_flip_{false};
+  bool flip_vertical_{false}, auto_flip_{false};
   bool waiting_for_map_{false};
   bool estimate_map_marker_poses_{false};
   std::chrono::duration<double> detection_period_{}, debug_period_{};

@@ -11,6 +11,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <mavros_msgs/msg/state.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -41,10 +42,17 @@ public:
       declare_parameter<double>("offset_timeout", 3.0));
     force_init_ = declare_parameter<bool>(
       "force_init", declare_parameter<bool>("publish_zero", false));
-    force_init_timeout_ = rclcpp::Duration::from_seconds(
-      declare_parameter<double>("force_init_timeout", 5.0));
-    force_init_duration_ = rclcpp::Duration::from_seconds(
-      declare_parameter<double>("force_init_duration", 5.0));
+    const auto timeout = declare_parameter<double>("force_init_timeout", 5.0);
+    const auto duration = declare_parameter<double>("force_init_duration", 5.0);
+    const auto state_timeout = declare_parameter<double>("force_init_state_timeout", 3.0);
+    if (!std::isfinite(timeout) || !std::isfinite(duration) || !std::isfinite(state_timeout) ||
+      timeout <= 0.0 || duration <= 0.0 || state_timeout <= 0.0)
+    {
+      throw std::invalid_argument("Force-init timeouts must be finite and positive");
+    }
+    force_init_window_ = std::chrono::duration_cast<SteadyClock::duration>(
+      std::chrono::duration<double>(std::min(timeout, duration)));
+    force_init_state_timeout_ = rclcpp::Duration::from_seconds(state_timeout);
     max_jump_m_ = declare_parameter<double>("max_jump_m", 1.5);
     if (!std::isfinite(max_jump_m_) || max_jump_m_ < 0.0) {
       throw std::invalid_argument("max_jump_m must be finite and nonnegative");
@@ -108,7 +116,7 @@ public:
         response->message = "VPE offset will be recalculated on the next pose";
       });
 
-    if (force_init_ || !offset_frame_id_.empty()) {
+    if (!offset_frame_id_.empty()) {
       local_position_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
         "/mavros/local_position/pose", qos,
         [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {
@@ -131,12 +139,22 @@ public:
         });
     }
     if (force_init_) {
+      state_sub_ = create_subscription<mavros_msgs::msg::State>(
+        "/mavros/state", rclcpp::SensorDataQoS(),
+        [this](mavros_msgs::msg::State::ConstSharedPtr message) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          fcu_state_ = *message;
+          if (message->armed) {
+            zero_timer_->cancel();
+          }
+        });
       zero_timer_ = create_wall_timer(100ms, [this]() { publish_zero_if_needed(); });
     }
     RCLCPP_INFO(get_logger(), "VPE publisher ready (source frame: '%s')", frame_id_.c_str());
   }
 
 private:
+  using SteadyClock = std::chrono::steady_clock;
   static constexpr double max_pose_age_sec = 0.3;
 
   struct OffsetCandidate
@@ -209,9 +227,9 @@ private:
         "Skipping VPE pose: timestamp outside acceptance window (age %.3f s)", age);
       return false;
     }
-    // Multiple inputs or a delayed callback can deliver an older sample. Leave the
-    // accepted pose and offset untouched, including when handing off from force-init.
-    return stamp > last_seen_stamp_ && stamp > last_output_stamp_;
+    // Only real measurements participate in pose ordering. A camera frame can
+    // predate the last synthetic zero while still being a fresh observation.
+    return stamp > last_seen_stamp_;
   }
 
   void publish_pose(
@@ -345,11 +363,13 @@ private:
       output.pose.position.y = vpe_transform.getOrigin().y();
       output.pose.position.z = vpe_transform.getOrigin().z();
       output.pose.orientation = tf2::toMsg(orientation);
+      if (zero_timer_) {
+        zero_timer_->cancel();
+      }
       publish_estimate(output);
       last_raw_position_ = raw_position;
       last_raw_rotation_ = raw_rotation;
       last_vpe_stamp_ = stamp;
-      last_output_stamp_ = stamp;
       have_vpe_ = true;
     } catch (const tf2::TransformException & error) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", error.what());
@@ -360,39 +380,33 @@ private:
   {
     const auto current = now();
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool local_fresh =
-      local_pose_ && (current - local_pose_stamp_) <= force_init_timeout_;
-    if (have_vpe_) {
+    const auto tick = SteadyClock::now();
+    if (have_vpe_ || fcu_state_.armed || (force_init_deadline_ && tick >= *force_init_deadline_)) {
       zero_timer_->cancel();
       return;
     }
-    if (current <= last_output_stamp_) {
+    const rclcpp::Time stamp(fcu_state_.header.stamp, get_clock()->get_clock_type());
+    if (!fcu_state_.connected || stamp.nanoseconds() == 0 || stamp > current ||
+      current - stamp > force_init_state_timeout_)
+    {
       return;
     }
-    if (local_fresh) {
-      if (force_init_started_.nanoseconds() == 0) {
-        force_init_started_ = current;
-        RCLCPP_INFO(get_logger(), "got local position; publishing force-init zero pose");
-      }
-      if ((current - force_init_started_) >= force_init_duration_) {
-        zero_timer_->cancel();
-        return;
-      }
-    } else {
-      force_init_started_ = rclcpp::Time(0, 0, get_clock()->get_clock_type());
+    if (!force_init_deadline_) {
+      force_init_deadline_ = tick + force_init_window_;
     }
     geometry_msgs::msg::PoseStamped zero;
     zero.header.frame_id = local_frame_id_;
     zero.header.stamp = current;
     zero.pose.orientation.w = 1.0;
     publish_estimate(zero);
-    last_output_stamp_ = current;
   }
 
   std::string frame_id_, offset_frame_id_, local_frame_id_, child_frame_id_;
   rclcpp::Duration offset_timeout_{0, 0};
-  rclcpp::Duration force_init_timeout_{0, 0};
-  rclcpp::Duration force_init_duration_{0, 0};
+  SteadyClock::duration force_init_window_{};
+  std::optional<SteadyClock::time_point> force_init_deadline_;
+  rclcpp::Duration force_init_state_timeout_{0, 0};
+  mavros_msgs::msg::State fcu_state_;
   bool reset_offset_{true};
   bool offset_initialized_{false};
   bool have_vpe_{false};
@@ -404,8 +418,6 @@ private:
   tf2::Vector3 last_raw_position_{0.0, 0.0, 0.0};
   tf2::Quaternion last_raw_rotation_{0.0, 0.0, 0.0, 1.0};
   rclcpp::Time last_vpe_stamp_{0, 0, RCL_ROS_TIME};
-  rclcpp::Time last_output_stamp_{0, 0, RCL_ROS_TIME};
-  rclcpp::Time force_init_started_{0, 0, RCL_ROS_TIME};
   rclcpp::Time local_pose_stamp_{0, 0, RCL_ROS_TIME};
   tf2::Transform offset_{tf2::Transform::getIdentity()};
   std::optional<tf2::Transform> local_pose_;
@@ -419,6 +431,7 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr pose_sub_, local_position_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_cov_sub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
+  rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr state_sub_;
   rclcpp::TimerBase::SharedPtr zero_timer_;
 };
 
