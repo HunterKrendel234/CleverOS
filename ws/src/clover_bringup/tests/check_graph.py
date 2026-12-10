@@ -205,7 +205,7 @@ def check_flow_frames(node, reliable):
     spin_until(node, lambda: all(pub.get_subscription_count() for pub in (images, calibration, imu)),
                "Optical Flow sensor endpoints did not match")
     assert all(
-        qos_check_compatible(qos_profile_sensor_data, endpoint.qos_profile).compatibility.name != "ERROR"
+        qos_check_compatible(qos_profile_sensor_data, endpoint.qos_profile)[0].name != "ERROR"
         for pub in (images, calibration, imu)
         for endpoint in node.get_subscriptions_info_by_topic(pub.topic_name)
     )
