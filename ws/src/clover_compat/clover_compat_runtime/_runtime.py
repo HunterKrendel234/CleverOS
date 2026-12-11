@@ -8,6 +8,8 @@ import re
 import signal
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Callable
 
 
@@ -20,6 +22,7 @@ class _CompatRuntime:
         self._callback_group: Any = None
         self._shutdown_event = threading.Event()
         self._shutdown_hooks: list[Callable[[], None]] = []
+        self._shutdown_waiters: set[threading.Event] = set()
         self._signals_installed = False
         self._initialized_name: str | None = None
         self._params: dict[str, Any] = {}
@@ -140,6 +143,8 @@ class _CompatRuntime:
         with self._lock:
             if not self._shutdown_event.is_set():
                 self._shutdown_event.set()
+                for waiter in self._shutdown_waiters:
+                    waiter.set()
                 hooks = list(self._shutdown_hooks)
         for hook in hooks:
             try:
@@ -178,6 +183,18 @@ class _CompatRuntime:
 
     def wait_event(self, timeout_sec: float) -> bool:
         return self._shutdown_event.wait(max(0.0, float(timeout_sec)))
+
+    @contextmanager
+    def wake_on_shutdown(self, event: threading.Event) -> Iterator[None]:
+        with self._lock:
+            self._shutdown_waiters.add(event)
+            if self._shutdown_event.is_set():
+                event.set()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._shutdown_waiters.discard(event)
 
     def get_param(self, name: str, default: Any = ...):
         key = "/" + str(name).lstrip("/")

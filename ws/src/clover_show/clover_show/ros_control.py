@@ -55,32 +55,47 @@ class CloverControl:
     def call(self, key: str, request: Any, timeout: float = 5.0) -> Any | None:
         if self.stopping.is_set():
             return None
+        deadline = time.monotonic() + timeout
         client = self.clients[key]
-        if not client.service_is_ready() and not client.wait_for_service(timeout_sec=min(timeout, 0.5)):
-            self.node.get_logger().warning(f"Service {key} is unavailable")
-            return None
         try:
+            discovery_deadline = min(deadline, time.monotonic() + 0.5)
+            while not client.service_is_ready():
+                remaining = discovery_deadline - time.monotonic()
+                if remaining <= 0.0:
+                    self.node.get_logger().warning(f"Service {key} is unavailable")
+                    return None
+                if self.stopping.wait(min(remaining, 0.05)):
+                    return None
             if self.stopping.is_set():
+                return None
+            if time.monotonic() >= deadline:
+                self.node.get_logger().warning(f"Service {key} timed out")
                 return None
             future = client.call_async(request)
             finished = threading.Event()
             future.add_done_callback(lambda _future: finished.set())
-            deadline = time.monotonic() + timeout
-            while not finished.wait(min(max(0.0, deadline - time.monotonic()), 0.1)):
-                if self.stopping.is_set() or time.monotonic() >= deadline:
-                    future.cancel()
-                    if not self.stopping.is_set():
+            try:
+                while not future.done():
+                    if self.stopping.is_set():
+                        return None
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
                         self.node.get_logger().warning(f"Service {key} timed out")
-                    return None
-            return future.result()
+                        return None
+                    finished.wait(min(remaining, 0.1))
+                return future.result()
+            finally:
+                if not future.done():
+                    client.remove_pending_request(future)
+                    future.cancel()
         except Exception as exc:  # ROS reports transport/service exceptions through the future.
             self.node.get_logger().warning(f"Service {key} failed: {exc}")
             return None
 
-    def get_telemetry(self, frame_id: str = "map") -> Any | None:
+    def get_telemetry(self, frame_id: str = "map", *, timeout: float = 2.0) -> Any | None:
         request = GetTelemetry.Request()
         request.frame_id = frame_id
-        return self.call("get_telemetry", request, timeout=2.0)
+        return self.call("get_telemetry", request, timeout=timeout)
 
     def navigate(self, *, x: float = math.nan, y: float = math.nan, z: float = math.nan,
                  yaw: float = math.nan, speed: float = 1.0, frame_id: str = "map",

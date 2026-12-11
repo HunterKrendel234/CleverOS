@@ -581,27 +581,54 @@ class ServiceProxy:
             raise ROSException(f"timeout exceeded while waiting for service {self.resolved_name}")
 
     def _call_future(self, request: Any, timeout: float = 15.0) -> Any:
-        if not self._client.service_is_ready():
-            if not self._client.wait_for_service(timeout_sec=min(timeout, 5.0)):
+        client = self._client
+        deadline = _pytime.monotonic() + timeout
+        discovery_deadline = min(deadline, _pytime.monotonic() + 5.0)
+        while not is_shutdown() and not client.service_is_ready():
+            remaining = discovery_deadline - _pytime.monotonic()
+            if remaining <= 0.0:
                 raise ServiceException(f"service [{self.resolved_name}] unavailable")
-        future = self._client.call_async(request)
+            RUNTIME.wait_event(min(remaining, 0.05))
+        if is_shutdown():
+            raise ROSInterruptException(f"ROS shutdown before calling [{self.resolved_name}]")
+        if _pytime.monotonic() >= deadline:
+            raise ServiceException(f"service [{self.resolved_name}] call timed out")
+        future = client.call_async(request)
         done = threading.Event()
         future.add_done_callback(lambda _f: done.set())
-        if not done.wait(timeout):
-            raise ServiceException(f"service [{self.resolved_name}] call timed out")
+        try:
+            with RUNTIME.wake_on_shutdown(done):
+                while not future.done():
+                    if is_shutdown():
+                        raise ROSInterruptException(
+                            f"ROS shutdown while calling [{self.resolved_name}]")
+                    remaining = deadline - _pytime.monotonic()
+                    if remaining <= 0.0:
+                        raise ServiceException(f"service [{self.resolved_name}] call timed out")
+                    done.wait(min(remaining, 0.05))
+        finally:
+            if not future.done():
+                client.remove_pending_request(future)
+                future.cancel()
         exc = future.exception()
         if exc is not None:
             raise ServiceException(str(exc)) from exc
         return future.result()
 
     def call(self, *args: Any, **kwargs: Any) -> Any:
+        return self.call_with_timeout(15.0, *args, **kwargs)
+
+    def call_with_timeout(self, timeout_sec: float, /, *args: Any, **kwargs: Any) -> Any:
+        """Call a service within a monotonic time budget, including discovery."""
+        if not math.isfinite(timeout_sec) or timeout_sec <= 0.0:
+            raise ValueError("Service timeout must be finite and positive")
         if self._mode == "mavros_param_get":
             from rcl_interfaces.msg import ParameterType
             from rcl_interfaces.srv import GetParameters
 
             param_id = kwargs.get("param_id") or (args[0] if args else "")
             req = GetParameters.Request(names=[str(param_id)])
-            res = self._call_future(req)
+            res = self._call_future(req, timeout_sec)
             if not res.values:
                 return _CompatParamResponse(False)
             val = res.values[0]
@@ -631,7 +658,7 @@ class ServiceProxy:
             else:
                 req.value.type = ParameterType.PARAMETER_INTEGER
                 req.value.integer_value = int(raw_val or 0)
-            res = self._call_future(req)
+            res = self._call_future(req, timeout_sec)
             return _CompatParamResponse(
                 bool(res.success),
                 integer=int(getattr(res.value, "integer_value", 0)),
@@ -643,7 +670,7 @@ class ServiceProxy:
             request = args[0]
         else:
             request = populate_ros_message(req_cls(), *args, **kwargs)
-        return self._call_future(request)
+        return self._call_future(request, timeout_sec)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.call(*args, **kwargs)

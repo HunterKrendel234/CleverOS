@@ -16,7 +16,7 @@ import yaml
 
 from ament_index_python.packages import get_package_share_directory
 import cv2
-from clover_msgs.srv import SetVelocity
+from clover_msgs.srv import SetPosition, SetVelocity
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, TransformStamped
 from mavros_msgs.msg import OpticalFlowRad, PositionTarget, State, TimesyncStatus
 import numpy as np
@@ -29,6 +29,7 @@ from rclpy.qos import (DurabilityPolicy, LivelinessPolicy, QoSCompatibility, QoS
 from rcl_interfaces.srv import GetParameters
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, Range
+from tf2_msgs.msg import TFMessage
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
 
@@ -445,6 +446,30 @@ def check_offboard_stop(node, state_pub, reliable):
         assert len(received) == count, "Setpoints continued after pilot takeover or heartbeat loss"
         received.clear()
     node.destroy_client(client)
+
+    targets = []
+
+    def receive_tf(message):
+        targets.extend(t for t in message.transforms if t.child_frame_id == "navigate_target")
+
+    target_sub = node.create_subscription(TFMessage, "/tf", receive_tf, reliable)
+    position_client = node.create_client(SetPosition, "/set_position")
+    assert position_client.wait_for_service(timeout_sec=5.0)
+    for stamp, x in ((1020, 1.0), (1020, 2.0), (1015, 3.0)):
+        publish_clock(stamp)
+        spin_for(node, 0.1)
+        state_pub.publish(State(connected=True, armed=True, mode="OFFBOARD"))
+        spin_for(node, 0.1)
+        request = SetPosition.Request(x=x, y=0.0, z=1.0, yaw=0.0, frame_id="map")
+        future = position_client.call_async(request)
+        spin_until(node, future.done, "set_position did not respond")
+        assert future.result().success, future.result().message
+        spin_until(node, lambda: any(
+            target.header.stamp.sec == stamp and target.transform.translation.x == x
+            for target in targets), f"Goal x={x} was lost at ROS time {stamp}")
+
+    node.destroy_client(position_client)
+    node.destroy_subscription(target_sub)
     node.destroy_publisher(clock)
     node.destroy_subscription(sub)
 

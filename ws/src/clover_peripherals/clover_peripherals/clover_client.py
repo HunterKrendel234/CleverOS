@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from clover_msgs.srv import (
@@ -20,6 +21,7 @@ from clover_msgs.srv import (
     SetYawRate,
 )
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_srvs.srv import Trigger
 
@@ -32,19 +34,55 @@ class CloverClient(Node):
         self._clients: dict[str, Any] = {}
 
     def _call(self, service_name: str, service_type: Any, request: Any, timeout_sec: float = 5.0) -> Any:
+        deadline = time.monotonic() + timeout_sec
         client = self._clients.get(service_name)
         if client is None:
             client = self.create_client(service_type, service_name)
             self._clients[service_name] = client
-        if not client.wait_for_service(timeout_sec=timeout_sec):
-            raise TimeoutError(f"ROS 2 service '{service_name}' is not available")
+        while not client.service_is_ready():
+            if not rclpy.ok():
+                raise ExternalShutdownException()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError(f"ROS 2 service '{service_name}' is not available")
+            time.sleep(min(0.05, remaining))
+        if not rclpy.ok():
+            raise ExternalShutdownException()
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out before calling '{service_name}'")
         future = client.call_async(request)
+        try:
+            while not future.done():
+                if not rclpy.ok():
+                    raise ExternalShutdownException()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise TimeoutError(f"Timed out waiting for response from '{service_name}'")
+                rclpy.spin_once(self, timeout_sec=min(0.05, remaining))
+            return future.result()
+        finally:
+            if not future.done():
+                client.remove_pending_request(future)
+                future.cancel()
+
+    def _wait_telemetry(
+        self, frame_id: str, timeout_sec: float, timeout_message: str,
+    ) -> Iterator[GetTelemetry.Response]:
         deadline = time.monotonic() + timeout_sec
-        while rclpy.ok() and not future.done() and time.monotonic() < deadline:
-            rclpy.spin_once(self, timeout_sec=0.05)
-        if not future.done():
-            raise TimeoutError(f"Timed out waiting for response from '{service_name}'")
-        return future.result()
+        while rclpy.ok():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            telemetry = self.get_telemetry(frame_id=frame_id, timeout_sec=min(5.0, remaining))
+            if time.monotonic() >= deadline:
+                break
+            if not telemetry.connected:
+                raise RuntimeError("FCU telemetry is disconnected or stale")
+            yield telemetry
+            time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+        if not rclpy.ok():
+            raise ExternalShutdownException()
+        raise TimeoutError(timeout_message)
 
     def get_telemetry(self, frame_id: str = "map", timeout_sec: float = 5.0) -> GetTelemetry.Response:
         req = GetTelemetry.Request()
@@ -78,22 +116,25 @@ class CloverClient(Node):
         frame_id: str = "body",
         auto_arm: bool = False,
         tolerance: float = 0.2,
+        *,
+        timeout_sec: float = 60.0,
     ) -> Navigate.Response:
+        if not math.isfinite(timeout_sec) or timeout_sec <= 0.0:
+            raise ValueError("Arrival timeout must be finite and positive")
         res = self.navigate(x=x, y=y, z=z, yaw=yaw, speed=speed, frame_id=frame_id, auto_arm=auto_arm)
         if not res.success:
             raise RuntimeError(res.message or "navigate failed")
-        while rclpy.ok():
-            telem = self.get_telemetry(frame_id="navigate_target")
+        for telem in self._wait_telemetry(
+            "navigate_target", timeout_sec, f"Timed out reaching the waypoint in '{frame_id or 'map'}'",
+        ):
             if not telem.armed:
                 raise RuntimeError("Vehicle disarmed while navigating")
             if telem.mode != "OFFBOARD":
                 raise RuntimeError(f"Vehicle left OFFBOARD while navigating (mode: {telem.mode})")
             if not all(math.isfinite(value) for value in (telem.x, telem.y, telem.z)):
                 raise RuntimeError("Navigation target telemetry is unavailable")
-            if math.sqrt(telem.x ** 2 + telem.y ** 2 + telem.z ** 2) < tolerance:
-                break
-            time.sleep(0.2)
-        return res
+            if math.hypot(telem.x, telem.y, telem.z) < tolerance:
+                return res
 
     def navigate_global(
         self,
@@ -192,13 +233,17 @@ class CloverClient(Node):
     def land(self, timeout_sec: float = 5.0) -> Trigger.Response:
         return self._call("/land", Trigger, Trigger.Request(), timeout_sec=timeout_sec)
 
-    def land_wait(self) -> Trigger.Response:
+    def land_wait(self, *, timeout_sec: float = 30.0) -> Trigger.Response:
+        if not math.isfinite(timeout_sec) or timeout_sec <= 0.0:
+            raise ValueError("Landing timeout must be finite and positive")
         res = self.land()
         if not res.success:
             raise RuntimeError(res.message or "land failed")
-        while rclpy.ok() and self.get_telemetry().armed:
-            time.sleep(0.2)
-        return res
+        for telem in self._wait_telemetry("map", timeout_sec, "Timed out waiting for disarm after land"):
+            if not telem.armed:
+                return res
+            if telem.mode != "AUTO.LAND":
+                raise RuntimeError(f"Vehicle left AUTO.LAND while armed (mode: {telem.mode})")
 
     def release(self) -> Trigger.Response:
         return self._call("/simple_offboard/release", Trigger, Trigger.Request())

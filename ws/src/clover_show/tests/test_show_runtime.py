@@ -258,6 +258,33 @@ class RuntimeTests(unittest.TestCase):
         self.connect_fcu(armed=True, mode="POSCTL")
         self.assertTrue(self.node.runner.cancelled)
 
+    def test_waypoint_reports_rejection_and_requires_armed_offboard_telemetry(self):
+        self.connect_fcu(armed=True)
+        self.node.config.set("FLIGHT", "reach_first_point_time", 0.03)
+        control = self.node.control = Mock()
+        frame = Frame(0, 1.0, 2.0, 3.0, math.nan, 0, 0, 0, 0.1)
+        control.navigate.return_value = SimpleNamespace(success=False, message="Can't transform waypoint")
+        with self.assertRaisesRegex(RuntimeError, "Can't transform waypoint"):
+            self.node.reach_point(frame, "aruco_36")
+        control.get_telemetry.assert_not_called()
+
+        control.navigate.return_value = SimpleNamespace(success=True)
+        telemetry = SimpleNamespace(connected=True, armed=True, mode="POSCTL", x=1.0, y=2.0, z=3.0)
+        control.get_telemetry.return_value = telemetry
+        self.assertFalse(self.node.reach_point(frame, "aruco_36"))
+        telemetry.mode = "OFFBOARD"
+        self.assertTrue(self.node.reach_point(frame, "aruco_36"))
+
+    def test_landing_reports_rejection_and_disconnected_state(self):
+        self.connect_fcu(armed=True)
+        control = self.node.control = Mock()
+        control.trigger.return_value = SimpleNamespace(success=False, message="set_mode unavailable")
+        with self.assertRaisesRegex(RuntimeError, "set_mode unavailable"):
+            self.node.land(use_leds=False)
+        self.node._state_received -= 5
+        with self.assertRaisesRegex(RuntimeError, "disconnected or stale"):
+            self.node.land(use_leds=False)
+
     def test_animation_route_schedules_led_off_and_respects_land_indication(self):
         self.connect_fcu(armed=True)
         self.node.config.set("LED", "land_indication", False)

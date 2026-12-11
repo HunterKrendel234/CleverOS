@@ -11,6 +11,7 @@ import subprocess
 import struct
 import threading
 import time
+from collections.abc import Iterator
 from copy import copy
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
@@ -53,6 +54,13 @@ def _config_directory() -> Path:
 def _valid_position(telemetry: Any) -> bool:
     return bool(telemetry and telemetry.connected and all(
         math.isfinite(value) for value in (telemetry.x, telemetry.y, telemetry.z)))
+
+
+def _require_service_success(response: Any, action: str) -> None:
+    if response is None:
+        raise RuntimeError(f"{action} failed: no service response")
+    if not response.success:
+        raise RuntimeError(f"{action} failed: {response.message or 'request rejected'}")
 
 
 def _quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]:
@@ -467,16 +475,15 @@ class CloverShowNode(Node):
             self.takeoff(self.config.flight_takeoff_height, frame_id)
             return
         if frame.action in ("reach", "reach_arm"):
-            if not self.reach_point(frame, frame_id, auto_arm=frame.action == "reach_arm"):
+            if (not self.reach_point(frame, frame_id, auto_arm=frame.action == "reach_arm") and
+                    not self.runner.cancelled):
                 raise RuntimeError("Clover did not reach the requested point")
         elif frame.action in ("fly", "arm"):
             if not frame.pose_is_valid():
                 raise ValueError("Invalid animation pose")
             response = self.control.set_position(x=frame.x, y=frame.y, z=frame.z, yaw=frame.yaw,
                                                  frame_id=frame_id, auto_arm=frame.action == "arm")
-            if response is None or not response.success:
-                reason = response.message if response else "no service response"
-                raise RuntimeError(f"Animation set_position failed: {reason}")
+            _require_service_success(response, "Animation set_position")
         if use_leds and not self.runner.cancelled:
             self.control.set_led("fill", *frame.get_color())
 
@@ -492,17 +499,11 @@ class CloverShowNode(Node):
             if self.runner.cancelled:
                 return
             response = self.control.navigate(z=height, frame_id="body", auto_arm=True)
-            if response is None or not response.success:
-                raise RuntimeError("Clover rejected takeoff setpoint")
-            deadline = time.monotonic() + self.config.flight_takeoff_time
-            while not self.runner.cancelled and self.connected_state():
-                telemetry = self.control.get_telemetry(frame_id)
-                if _valid_position(telemetry) and telemetry.z - start.z >= height - 0.2:
+            _require_service_success(response, "Takeoff navigate")
+            for telemetry in self._offboard_positions(frame_id, self.config.flight_takeoff_time):
+                if telemetry.z - start.z >= height - 0.2:
                     climbed = True
                     return
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.025)
             if not self.runner.cancelled:
                 raise RuntimeError("Takeoff climb was not confirmed")
         finally:
@@ -514,19 +515,30 @@ class CloverShowNode(Node):
             return False
         response = self.control.navigate(x=frame.x, y=frame.y, z=frame.z, yaw=frame.yaw,
                                          frame_id=frame_id, auto_arm=auto_arm)
-        if response is None or not response.success:
-            return False
+        _require_service_success(response, "Waypoint navigate")
         timeout = self.config.flight_takeoff_time if auto_arm else self.config.flight_reach_first_point_time
-        deadline = time.monotonic() + timeout
-        while not self.runner.cancelled and self.connected_state():
-            telemetry = self.control.get_telemetry(frame_id)
-            if _valid_position(telemetry) and math.dist(
-                    (frame.x, frame.y, frame.z), (telemetry.x, telemetry.y, telemetry.z)) <= 0.2:
+        for telemetry in self._offboard_positions(frame_id, timeout):
+            if math.dist((frame.x, frame.y, frame.z), (telemetry.x, telemetry.y, telemetry.z)) <= 0.2:
                 return True
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(0.025)
         return False
+
+    def _offboard_positions(self, frame_id: str, timeout: float) -> Iterator[Any]:
+        deadline = time.monotonic() + timeout
+        while not self.runner.cancelled:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return
+            telemetry = self.control.get_telemetry(frame_id, timeout=min(2.0, remaining))
+            if self.runner.cancelled or time.monotonic() >= deadline:
+                return
+            state = self.connected_state()
+            if not state or (telemetry is not None and not telemetry.connected):
+                raise RuntimeError("FCU telemetry is disconnected or stale")
+            if not state.armed or state.mode != "OFFBOARD":
+                raise RuntimeError(f"FCU left armed OFFBOARD (mode: {state.mode})")
+            if _valid_position(telemetry) and telemetry.armed and telemetry.mode == "OFFBOARD":
+                yield telemetry
+            time.sleep(min(0.025, max(0.0, deadline - time.monotonic())))
 
     def land(self, use_leds: bool = True) -> None:
         self._landing = True
@@ -537,20 +549,29 @@ class CloverShowNode(Node):
             if self.runner.cancelled:
                 return
             state = self.connected_state()
-            if not state or not state.armed:
+            if not state:
+                raise RuntimeError("FCU telemetry is disconnected or stale before landing")
+            if not state.armed:
                 return
+            landing_seen = state.mode == "AUTO.LAND"
             if state.mode != "AUTO.LAND":
                 response = self.control.trigger("land")
-                if response is None or not response.success:
-                    raise RuntimeError("The /land service did not accept the request")
+                _require_service_success(response, "/land")
             deadline = time.monotonic() + self.config.flight_land_timeout
             while not self.runner.cancelled:
-                state = self.connected_state()
-                if state and not state.armed:
-                    return
-                if not state or time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
                     raise RuntimeError("PX4 landing has not been confirmed")
-                time.sleep(0.1)
+                state = self.connected_state()
+                if not state:
+                    raise RuntimeError("FCU telemetry is disconnected or stale during landing")
+                if not state.armed:
+                    return
+                if state.mode == "AUTO.LAND":
+                    landing_seen = True
+                elif landing_seen or state.mode != "OFFBOARD":
+                    raise RuntimeError(f"FCU left AUTO.LAND while armed (mode: {state.mode})")
+                time.sleep(min(0.1, remaining))
         finally:
             if use_leds and not self.runner.cancelled:
                 self.control.set_led("fill", 0, 0, 0)

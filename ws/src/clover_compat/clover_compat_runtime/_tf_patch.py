@@ -142,6 +142,8 @@ def patch_tf2_geometry_msgs() -> None:
     except ImportError:
         return
 
+    if _TF2_GEOM_PATCHED:
+        return
     orig_do_pose = getattr(tf2_geometry_msgs, "do_transform_pose", None)
 
     def _compat_do_transform_pose(pose: Any, transform: Any) -> Any:
@@ -173,6 +175,8 @@ def patch_tf2_ros() -> None:
     patch_common_geometry_msgs()
     patch_tf2_geometry_msgs()
 
+    if _TF2_PATCHED:
+        return
     orig_listener_init = tf2_ros.TransformListener.__init__
 
     def _compat_listener_init(self, buffer, node=None, *args, **kwargs):
