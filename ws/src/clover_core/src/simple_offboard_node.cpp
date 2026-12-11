@@ -221,10 +221,14 @@ public:
           [this](mavros_msgs::msg::Altitude::ConstSharedPtr msg) { handle_altitude(*msg); },
           subscription_options);
       } else if (terrain_frame_mode_ == "range") {
+        // A range sample can wait for future TF data. Keep that wait off the telemetry group.
+        range_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+        auto range_options = subscription_options;
+        range_options.callback_group = range_group_;
         range_sub_ = create_subscription<sensor_msgs::msg::Range>(
           range_topic_, rclcpp::SensorDataQoS(),
           [this](sensor_msgs::msg::Range::ConstSharedPtr msg) { handle_range(*msg); },
-          subscription_options);
+          range_options);
       } else {
         throw std::invalid_argument("terrain_frame_mode must be altitude or range");
       }
@@ -376,13 +380,10 @@ private:
     return timed_out(message.header, timeout);
   }
 
-  bool state_timed_out(const rclcpp::Time & received, const rclcpp::Duration & timeout) const
+  static double receipt_age(const std::optional<SteadyClock::time_point> & received)
   {
-    if (received.nanoseconds() == 0) {
-      return true;
-    }
-    const auto age = now() - received;
-    return age.nanoseconds() < 0 || age > timeout;
+    return received ? std::chrono::duration<double>(SteadyClock::now() - *received).count() :
+           std::numeric_limits<double>::infinity();
   }
 
   bool wait_transform(
@@ -401,7 +402,11 @@ private:
       was_armed = state_.armed;
       was_offboard = state_.mode == "OFFBOARD";
       state_ = state;
-      state_received_ = now();
+      state_received_ = SteadyClock::now();
+    }
+    // Once in OFFBOARD, a heartbeat with the same arm state only refreshes telemetry.
+    if (state.connected && was_offboard && state.mode == "OFFBOARD" && was_armed == state.armed) {
+      return;
     }
     {
       std::unique_lock<std::recursive_mutex> lock(control_mutex_);
@@ -429,6 +434,7 @@ private:
     {
       std::lock_guard<std::mutex> lock(telemetry_mutex_);
       local_position_ = pose;
+      local_position_received_ = SteadyClock::now();
     }
     if (body_frame_.empty()) {
       return;
@@ -516,22 +522,19 @@ private:
     response.voltage = response.cell_voltage = NAN;
 
     mavros_msgs::msg::State state;
+    std::optional<SteadyClock::time_point> state_received;
     geometry_msgs::msg::TwistStamped velocity;
     sensor_msgs::msg::NavSatFix global_position;
     sensor_msgs::msg::BatteryState battery;
     {
       std::lock_guard<std::mutex> lock(telemetry_mutex_);
       state = state_;
+      state_received = state_received_;
       velocity = velocity_;
       global_position = global_position_;
       battery = battery_;
     }
-    rclcpp::Time state_received;
-    {
-      std::lock_guard<std::mutex> lock(telemetry_mutex_);
-      state_received = state_received_;
-    }
-    if (!state_timed_out(state_received, state_timeout_)) {
+    if (receipt_age(state_received) <= state_timeout_.seconds()) {
       response.connected = state.connected;
       response.armed = state.armed;
       response.mode = state.mode;
@@ -597,14 +600,18 @@ private:
 
   mavros_msgs::msg::State check_state()
   {
-    rclcpp::Time received;
+    std::optional<SteadyClock::time_point> received;
     mavros_msgs::msg::State state;
     {
       std::lock_guard<std::mutex> lock(telemetry_mutex_);
       received = state_received_;
       state = state_;
     }
-    if (state_timed_out(received, state_timeout_)) {
+    const auto age = receipt_age(received);
+    if (age > state_timeout_.seconds()) {
+      RCLCPP_WARN(get_logger(),
+        "MAVROS state callback age %.3f s (limit %.3f s, matched publishers %zu)",
+        age, state_timeout_.seconds(), state_sub_->get_publisher_count());
       throw std::runtime_error("State timeout, check mavros settings");
     }
     if (!state.connected) {
@@ -1169,12 +1176,22 @@ private:
       if (request_type == NAVIGATE || request_type == NAVIGATE_GLOBAL) {
         sensor_msgs::msg::NavSatFix global;
         PoseStamped local;
+        std::optional<SteadyClock::time_point> local_received;
         {
           std::lock_guard<std::mutex> lock(telemetry_mutex_);
           global = global_position_;
           local = local_position_;
+          local_received = local_position_received_;
         }
-        if (timed_out(local, local_position_timeout_)) {
+        const auto receive_age = receipt_age(local_received);
+        if (receive_age > local_position_timeout_.seconds() ||
+          timed_out(local, local_position_timeout_))
+        {
+          const auto stamp_age = (now() -
+            rclcpp::Time(local.header.stamp, get_clock()->get_clock_type())).seconds();
+          RCLCPP_WARN(get_logger(),
+            "MAVROS local pose callback age %.3f s, source stamp age %.3f s (limit %.3f s)",
+            receive_age, stamp_age, local_position_timeout_.seconds());
           throw std::runtime_error("No local position, check settings");
         }
         if (speed < 0.0F) {
@@ -1554,7 +1571,7 @@ private:
   mutable std::mutex telemetry_mutex_;
   std::recursive_mutex control_mutex_;
   mavros_msgs::msg::State state_;
-  rclcpp::Time state_received_;
+  std::optional<SteadyClock::time_point> state_received_, local_position_received_;
   mavros_msgs::msg::StatusText status_text_;
   mavros_msgs::msg::ManualControl manual_control_;
   PoseStamped local_position_, nav_start_;
@@ -1585,7 +1602,7 @@ private:
   int32_t active_target_marker_id_{-1};
   SetpointType setpoint_type_{NONE};
   YawType yaw_type_{YAW_ANGLE};
-  rclcpp::CallbackGroup::SharedPtr service_group_, timer_group_, telemetry_group_, tf_group_;
+  rclcpp::CallbackGroup::SharedPtr service_group_, timer_group_, telemetry_group_, range_group_, tf_group_;
   rclcpp::Client<mavros_msgs::srv::CommandBool>::SharedPtr arming_client_;
   rclcpp::Client<mavros_msgs::srv::SetMode>::SharedPtr set_mode_client_;
   rclcpp::Publisher<PoseStamped>::SharedPtr position_pub_, attitude_pub_;

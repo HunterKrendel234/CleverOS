@@ -27,6 +27,7 @@ from rclpy.parameter import parameter_value_to_python
 from rclpy.qos import (DurabilityPolicy, LivelinessPolicy, QoSCompatibility, QoSProfile, ReliabilityPolicy,
                        qos_check_compatible, qos_profile_sensor_data)
 from rcl_interfaces.srv import GetParameters
+from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, Range
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
@@ -409,8 +410,18 @@ def check_flow_frames(node, reliable):
 def check_offboard_stop(node, state_pub, reliable):
     received = []
     sub = node.create_subscription(PositionTarget, "/mavros/setpoint_raw/local", received.append, reliable)
+    clock = node.create_publisher(Clock, "/clock", qos_profile_sensor_data)
     client = node.create_client(SetVelocity, "/set_velocity")
     assert client.wait_for_service(timeout_sec=5.0)
+    spin_until(node, clock.get_subscription_count, "Offboard ROS clock endpoint did not match")
+
+    def publish_clock(seconds):
+        message = Clock()
+        message.clock.sec = seconds
+        clock.publish(message)
+
+    publish_clock(1000)
+    spin_for(node, 0.1)
     for terminal_mode in ("POSCTL", None):
         state = State(connected=True, armed=True, mode="OFFBOARD")
         state.header.stamp = node.get_clock().now().to_msg()
@@ -422,6 +433,9 @@ def check_offboard_stop(node, state_pub, reliable):
         assert future.result().success, future.result().message
         spin_until(node, lambda: bool(received), "No OFFBOARD setpoint")
         if terminal_mode:
+            publish_clock(1010)
+            spin_until(node, lambda: received[-1].header.stamp.sec == 1010,
+                       "A ROS clock jump stopped setpoints despite a fresh FCU heartbeat")
             state.mode = terminal_mode
             state.header.stamp = node.get_clock().now().to_msg()
             state_pub.publish(state)
@@ -431,6 +445,7 @@ def check_offboard_stop(node, state_pub, reliable):
         assert len(received) == count, "Setpoints continued after pilot takeover or heartbeat loss"
         received.clear()
     node.destroy_client(client)
+    node.destroy_publisher(clock)
     node.destroy_subscription(sub)
 
 
@@ -483,7 +498,7 @@ def main():
                                  f"config_file:={config}"])
             else:
                 commands.append(["ros2", "run", "clover_core", "simple_offboard", "--ros-args",
-                                 "-p", "state_timeout:=0.5"])
+                                 "-p", "state_timeout:=0.5", "-p", "use_sim_time:=true"])
             children = []
             for command in commands:
                 child = subprocess.Popen(command, start_new_session=True)
