@@ -64,9 +64,9 @@ optical_flow:
   roi: 128
   roi_rad: 0.8
   min_stddev: 2.0
-  allow_tf_gyro_fallback: false
+  allow_tf_gyro_fallback: true  # Use stamped TF when IMU rates do not cover the image pair.
   calc_flow_gyro: true   # PX4 v1.13 LPE gyro compensation requires finite samples.
-  disable_on_vpe: true
+  disable_on_vpe: false  # A ROS pose does not establish that LPE fused the measurement.
   local_frame: map
   fcu_frame: base_link
 
@@ -143,7 +143,7 @@ rangefinder:
   timing_budget_ms: 100
   min_signal: 0.4  # MCPS
   pass_statuses: [0, 6, 11]
-  min_range: 0.05
+  min_range: 0.0  # Advertised to PX4. The driver still rejects readings below 5 cm.
   max_range: 4.0
   field_of_view: 0.471239
 

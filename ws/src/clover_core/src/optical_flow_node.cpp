@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -232,13 +233,14 @@ private:
     }
     try {
       const auto previous = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, *previous_stamp_);
-      const auto current = tf_buffer_.lookupTransform(camera_frame, local_frame_id_, stamp);
+      const auto current = tf_buffer_.lookupTransform(
+        camera_frame, local_frame_id_, stamp, std::chrono::milliseconds(20));
       tf2::Quaternion previous_rotation, current_rotation, fcu_rotation;
       tf2::fromMsg(previous.transform.rotation, previous_rotation);
       tf2::fromMsg(current.transform.rotation, current_rotation);
       tf2::fromMsg(camera_to_fcu.transform.rotation, fcu_rotation);
       const auto delta = current_rotation * previous_rotation.inverse();
-      // Clover v0.25 uses -2 times the vector part of the world-to-camera delta.
+      // Match Clover v0.24: -2 times the vector part of the world-to-camera delta.
       // Select the shorter arc so quaternion sign changes leave the result invariant.
       const double scale = delta.w() < 0.0 ? 2.0 : -2.0;
       return tf2::quatRotate(fcu_rotation, tf2::Vector3(delta.x(), delta.y(), delta.z()) * scale);

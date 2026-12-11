@@ -542,7 +542,7 @@ class PeripheralTests(unittest.TestCase):
             self.assertEqual(message.header.frame_id, "rangefinder")
             self.assertEqual(message.radiation_type, Range.INFRARED)
             self.assertAlmostEqual(message.field_of_view, 0.471239)
-            self.assertEqual((message.min_range, message.max_range), (0.05, 4.0))
+            self.assertEqual((message.min_range, message.max_range), (0.0, 4.0))
         stamps = [(msg.header.stamp.sec, msg.header.stamp.nanosec) for msg in messages]
         self.assertEqual(stamps, sorted(set(stamps)))
 
@@ -552,7 +552,7 @@ class PeripheralTests(unittest.TestCase):
         node._publish_sample()
         node._pass_statuses.add(7)  # Older YAML files may still request wrap failures.
         for distance, status in (
-            (1.2, 3), (1.2, 2), (1.2, 7), (math.nan, 0), (math.inf, 0), (0.04, 0), (4.1, 0)
+            (1.2, 3), (1.2, 2), (1.2, 7), (math.nan, 0), (math.inf, 0), (0.0, 0), (0.04, 0), (4.1, 0)
         ):
             node._queue_sample(time.monotonic(), distance, status)
             node._publish_sample()

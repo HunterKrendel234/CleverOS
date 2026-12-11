@@ -65,6 +65,10 @@ class LaunchTests(unittest.TestCase):
         self.assertTrue(include.args[0].args[0].endswith("node.launch"))
         self.assertEqual(dict(include.launch_arguments)["gcs_url"], "tcp-l://0.0.0.0:5760")
 
+    def test_mavros_respawn_is_enabled(self):
+        include = self.mavros_arguments({})
+        self.assertEqual(dict(include.launch_arguments)["respawn_mavros"], "true")
+
     def test_bridge_modes_and_explicit_override(self):
         for settings, expected in (
             ({}, "udp-pb://0.0.0.0:14555@:14550"),

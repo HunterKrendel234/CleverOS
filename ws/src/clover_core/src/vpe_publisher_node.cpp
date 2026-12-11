@@ -2,6 +2,9 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -12,6 +15,7 @@
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <mavros_msgs/msg/state.hpp>
+#include <mavros_msgs/msg/timesync_status.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -52,7 +56,7 @@ public:
     }
     force_init_window_ = std::chrono::duration_cast<SteadyClock::duration>(
       std::chrono::duration<double>(std::min(timeout, duration)));
-    force_init_state_timeout_ = rclcpp::Duration::from_seconds(state_timeout);
+    fcu_state_timeout_ = rclcpp::Duration::from_seconds(state_timeout);
     max_jump_m_ = declare_parameter<double>("max_jump_m", 1.5);
     if (!std::isfinite(max_jump_m_) || max_jump_m_ < 0.0) {
       throw std::invalid_argument("max_jump_m must be finite and nonnegative");
@@ -132,22 +136,46 @@ public:
             return;
           }
           std::lock_guard<std::mutex> lock(mutex_);
-          if (stamp > local_pose_stamp_) {
-            local_pose_ = tf2::Transform(rotation, tf2::Vector3(p.x, p.y, p.z));
-            local_pose_stamp_ = stamp;
+          if (!fcu_connection_fresh(now()) || stamp <= fcu_epoch_start_ ||
+            (!local_poses_.empty() && stamp <= local_poses_.back().stamp))
+          {
+            return;
+          }
+          local_poses_.push_back({stamp, tf2::Transform(rotation, tf2::Vector3(p.x, p.y, p.z))});
+          if (local_poses_.size() > 32) {
+            local_poses_.pop_front();
           }
         });
+      timesync_sub_ = create_subscription<mavros_msgs::msg::TimesyncStatus>(
+        "/mavros/timesync_status", qos,
+        [this](mavros_msgs::msg::TimesyncStatus::ConstSharedPtr message) {
+          receive_fcu_time(*message);
+        });
     }
-    if (force_init_) {
+    if (force_init_ || !offset_frame_id_.empty()) {
       state_sub_ = create_subscription<mavros_msgs::msg::State>(
         "/mavros/state", rclcpp::SensorDataQoS(),
         [this](mavros_msgs::msg::State::ConstSharedPtr message) {
           std::lock_guard<std::mutex> lock(mutex_);
+          const rclcpp::Time stamp(message->header.stamp, get_clock()->get_clock_type());
+          const rclcpp::Time previous(fcu_state_.header.stamp, get_clock()->get_clock_type());
+          if (stamp <= previous) {
+            return;
+          }
+          if (!offset_frame_id_.empty() &&
+            (message->connected != fcu_state_.connected ||
+            (message->connected && stamp - previous > fcu_state_timeout_)))
+          {
+            reset_fcu_alignment(now());
+            last_fcu_time_ns_ = 0;
+          }
           fcu_state_ = *message;
-          if (message->armed) {
+          if (message->armed && zero_timer_) {
             zero_timer_->cancel();
           }
         });
+    }
+    if (force_init_) {
       zero_timer_ = create_wall_timer(100ms, [this]() { publish_zero_if_needed(); });
     }
     RCLCPP_INFO(get_logger(), "VPE publisher ready (source frame: '%s')", frame_id_.c_str());
@@ -161,7 +189,12 @@ private:
   {
     tf2::Vector3 position;
     tf2::Quaternion rotation;
-    bool align_offset;
+  };
+
+  struct LocalPose
+  {
+    rclcpp::Time stamp;
+    tf2::Transform transform;
   };
 
   static bool normalize_rotation(tf2::Quaternion & rotation)
@@ -187,34 +220,85 @@ private:
     }
   }
 
-  std::optional<tf2::Transform> fresh_local_pose(const rclcpp::Time & stamp)
+  bool fcu_connection_fresh(const rclcpp::Time & current) const
   {
-    const auto usable = [&](const builtin_interfaces::msg::Time & sample_stamp,
-        tf2::Transform transform) -> std::optional<tf2::Transform> {
-        const rclcpp::Time local_stamp(sample_stamp, stamp.get_clock_type());
-        auto rotation = transform.getRotation();
-        if (local_stamp.nanoseconds() != 0 && std::abs((stamp - local_stamp).seconds()) <= 0.1 &&
-          normalize_rotation(rotation) && std::isfinite(transform.getOrigin().length2()))
-        {
-          transform.setRotation(rotation);
-          return transform;
-        }
-        return std::nullopt;
-      };
-    try {
+    const rclcpp::Time stamp(fcu_state_.header.stamp, current.get_clock_type());
+    return fcu_state_.connected && stamp.nanoseconds() != 0 && stamp <= current &&
+           current - stamp <= fcu_state_timeout_;
+  }
+
+  void reset_fcu_alignment(const rclcpp::Time & stamp)
+  {
+    // Only anchor to poses collected in the new FCU session.
+    fcu_epoch_start_ = stamp;
+    local_poses_.clear();
+    last_seen_stamp_ = stamp;
+    candidate_.reset();
+    offset_.setIdentity();
+    offset_initialized_ = false;
+    reset_offset_ = true;
+    have_vpe_ = false;
+  }
+
+  void receive_fcu_time(const mavros_msgs::msg::TimesyncStatus & status)
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto current = now();
+    const rclcpp::Time stamp(status.header.stamp, current.get_clock_type());
+    const auto remote_ns = status.remote_timestamp_ns;
+    if (remote_ns == 0 || !fcu_connection_fresh(current) || stamp <= fcu_epoch_start_ ||
+      stamp > current || (current - stamp).seconds() > max_pose_age_sec)
+    {
+      return;
+    }
+    constexpr uint64_t reordering_tolerance_ns = 100'000'000;
+    // A short PX4 reboot can roll back boot time without a disconnected heartbeat.
+    if (remote_ns < last_fcu_time_ns_ && last_fcu_time_ns_ - remote_ns > reordering_tolerance_ns) {
+      reset_fcu_alignment(current);
+      RCLCPP_INFO(get_logger(), "FCU clock restarted, waiting for a new VPE offset");
+      last_fcu_time_ns_ = remote_ns;
+    } else {
+      last_fcu_time_ns_ = std::max(last_fcu_time_ns_, remote_ns);
+    }
+  }
+
+  std::optional<tf2::Transform> fresh_local_pose(const rclcpp::Time & stamp) const
+  {
+    if (offset_frame_id_.empty()) {
+      // Preserve the TF check for jumps in poses that are already in the local frame.
       const auto local = tf_buffer_.canTransform(local_frame_id_, child_frame_id_, stamp) ?
         tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, stamp) :
         tf_buffer_.lookupTransform(local_frame_id_, child_frame_id_, tf2::TimePointZero);
+      const rclcpp::Time local_stamp(local.header.stamp, stamp.get_clock_type());
       tf2::Transform transform;
       tf2::fromMsg(local.transform, transform);
-      if (const auto pose = usable(local.header.stamp, transform)) {
-        return pose;
+      auto rotation = transform.getRotation();
+      if (local_stamp.nanoseconds() != 0 && std::abs((stamp - local_stamp).seconds()) <= 0.1 &&
+        normalize_rotation(rotation) && std::isfinite(transform.getOrigin().length2()))
+      {
+        transform.setRotation(rotation);
+        return transform;
       }
-    } catch (const tf2::TransformException & error) {
-      RCLCPP_DEBUG(get_logger(), "Local pose unavailable for VPE offset: %s", error.what());
+      return std::nullopt;
     }
-    if (local_pose_ && std::abs((stamp - local_pose_stamp_).seconds()) <= 0.1) {
-      return local_pose_;
+    const auto next = std::lower_bound(local_poses_.begin(), local_poses_.end(), stamp,
+      [](const LocalPose & sample, const rclcpp::Time & time) {return sample.stamp < time;});
+    const auto previous = next == local_poses_.begin() ? local_poses_.end() : std::prev(next);
+    if (previous != local_poses_.end() && next != local_poses_.end()) {
+      const auto span = (next->stamp - previous->stamp).seconds();
+      if (span <= 0.05) {
+        const auto fraction = (stamp - previous->stamp).seconds() / span;
+        return tf2::Transform(
+          previous->transform.getRotation().slerp(next->transform.getRotation(), fraction),
+          previous->transform.getOrigin().lerp(next->transform.getOrigin(), fraction));
+      }
+    }
+    constexpr double max_anchor_skew_sec = 0.02;
+    if (next != local_poses_.end() && (next->stamp - stamp).seconds() <= max_anchor_skew_sec) {
+      return next->transform;
+    }
+    if (previous != local_poses_.end() && (stamp - previous->stamp).seconds() <= max_anchor_skew_sec) {
+      return previous->transform;
     }
     return std::nullopt;
   }
@@ -237,7 +321,7 @@ private:
   {
     const rclcpp::Time stamp(header.stamp, get_clock()->get_clock_type());
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!accept_timestamp(stamp)) {
+    if ((!offset_frame_id_.empty() && !fcu_connection_fresh(now())) || !accept_timestamp(stamp)) {
       return;
     }
     try {
@@ -296,14 +380,12 @@ private:
         (reset_offset_ || !offset_initialized_ || expired);
       const auto local = reset || position_jump || attitude_jump ? fresh_local_pose(stamp) :
         std::nullopt;
-      const bool align_offset = reset && local.has_value();
-      if (reset && !offset_initialized_ && !align_offset) {
-        // Force-init supplies the FCU's startup samples. Only a measured local
-        // position may anchor the map, including its vertical origin.
+      if (reset && !local) {
+        // Wait for a measured anchor for startup, manual reset, and reacquisition.
         candidate_.reset();
         return;
       }
-      if ((position_jump || attitude_jump) && !align_offset) {
+      if ((position_jump || attitude_jump) && !reset) {
         const tf2::Transform corrected = offset_ * vpe_transform;
         if (!local || corrected.getOrigin().distance2(local->getOrigin()) > 0.5625 ||
           corrected.getRotation().angleShortestPath(local->getRotation()) > max_attitude_jump)
@@ -312,41 +394,35 @@ private:
           return;
         }
       }
-      if (align_offset || (expired && !offset_frame_id_.empty())) {
-        tf2::Transform candidate_offset = offset_;
-        tf2::Quaternion candidate_rotation = raw_rotation;
-        if (align_offset) {
-          // Reconstruct the same local <- detected-map transform as the v0.25 TF lookup.
-          candidate_offset = *local * vpe_transform.inverse();
-          candidate_rotation = candidate_offset.getRotation();
-          if (offset_initialized_ && !reset_offset_ &&
-            candidate_rotation.angleShortestPath(offset_.getRotation()) > max_attitude_jump)
-          {
-            candidate_.reset();
-            return;
-          }
+      if (reset) {
+        // Reconstruct the same local <- detected-map transform as the v0.24 TF lookup.
+        const auto candidate_offset = *local * vpe_transform.inverse();
+        const auto candidate_rotation = candidate_offset.getRotation();
+        if (offset_initialized_ && !reset_offset_ &&
+          candidate_rotation.angleShortestPath(offset_.getRotation()) > max_attitude_jump)
+        {
+          candidate_.reset();
+          return;
         }
         // Confirm tracking before applying a startup, reset, or expired offset.
-        const double max_candidate_angle = align_offset ? 0.087266463 : 0.261799388;
-        if (!candidate_ || candidate_->align_offset != align_offset ||
+        constexpr double max_candidate_angle = 0.087266463;  // 5 degrees
+        if (!candidate_ ||
           raw_position.distance2(candidate_->position) > 0.25 ||
           candidate_rotation.angleShortestPath(candidate_->rotation) > max_candidate_angle)
         {
-          candidate_ = OffsetCandidate{raw_position, candidate_rotation, align_offset};
+          candidate_ = OffsetCandidate{raw_position, candidate_rotation};
           return;
         }
-        if (align_offset) {
-          offset_ = candidate_offset;
-          geometry_msgs::msg::TransformStamped offset_tf;
-          offset_tf.header.frame_id = local_frame_id_;
-          offset_tf.header.stamp = header.stamp;
-          offset_tf.child_frame_id = offset_frame_id_;
-          offset_tf.transform = tf2::toMsg(offset_);
-          static_transform_broadcaster_->sendTransform(offset_tf);
-          offset_initialized_ = true;
-          reset_offset_ = false;
-          RCLCPP_INFO(get_logger(), "VPE offset reset");
-        }
+        offset_ = candidate_offset;
+        geometry_msgs::msg::TransformStamped offset_tf;
+        offset_tf.header.frame_id = local_frame_id_;
+        offset_tf.header.stamp = header.stamp;
+        offset_tf.child_frame_id = offset_frame_id_;
+        offset_tf.transform = tf2::toMsg(offset_);
+        static_transform_broadcaster_->sendTransform(offset_tf);
+        offset_initialized_ = true;
+        reset_offset_ = false;
+        RCLCPP_INFO(get_logger(), "VPE offset reset");
       }
       candidate_.reset();
       if (!offset_frame_id_.empty()) {
@@ -385,10 +461,7 @@ private:
       zero_timer_->cancel();
       return;
     }
-    const rclcpp::Time stamp(fcu_state_.header.stamp, get_clock()->get_clock_type());
-    if (!fcu_state_.connected || stamp.nanoseconds() == 0 || stamp > current ||
-      current - stamp > force_init_state_timeout_)
-    {
+    if (!fcu_connection_fresh(current)) {
       return;
     }
     if (!force_init_deadline_) {
@@ -405,7 +478,7 @@ private:
   rclcpp::Duration offset_timeout_{0, 0};
   SteadyClock::duration force_init_window_{};
   std::optional<SteadyClock::time_point> force_init_deadline_;
-  rclcpp::Duration force_init_state_timeout_{0, 0};
+  rclcpp::Duration fcu_state_timeout_{0, 0};
   mavros_msgs::msg::State fcu_state_;
   bool reset_offset_{true};
   bool offset_initialized_{false};
@@ -418,9 +491,10 @@ private:
   tf2::Vector3 last_raw_position_{0.0, 0.0, 0.0};
   tf2::Quaternion last_raw_rotation_{0.0, 0.0, 0.0, 1.0};
   rclcpp::Time last_vpe_stamp_{0, 0, RCL_ROS_TIME};
-  rclcpp::Time local_pose_stamp_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time fcu_epoch_start_{0, 0, RCL_ROS_TIME};
+  uint64_t last_fcu_time_ns_{0};
   tf2::Transform offset_{tf2::Transform::getIdentity()};
-  std::optional<tf2::Transform> local_pose_;
+  std::deque<LocalPose> local_poses_;
   std::mutex mutex_;
   tf2_ros::Buffer tf_buffer_;
   rclcpp::CallbackGroup::SharedPtr tf_callback_group_;
@@ -432,6 +506,7 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_cov_sub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
   rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr state_sub_;
+  rclcpp::Subscription<mavros_msgs::msg::TimesyncStatus>::SharedPtr timesync_sub_;
   rclcpp::TimerBase::SharedPtr zero_timer_;
 };
 

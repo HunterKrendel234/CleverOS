@@ -105,15 +105,15 @@ class VL53L1XNode(Node):
         self._budget_ms = int(self.declare_parameter("timing_budget_ms", 100).value)
         self._min_signal = float(self.declare_parameter("min_signal", 0.4).value)
         self._pass_statuses = set(self.declare_parameter("pass_statuses", [0, 6, 11]).value)
-        configured_min_range = float(self.declare_parameter("min_range", 0.05).value)
-        self._min_range = max(configured_min_range, 0.05)
+        self._min_range = float(self.declare_parameter("min_range", 0.0).value)
+        self._min_valid_range = max(self._min_range, 0.05)
         self._max_range = float(self.declare_parameter("max_range", 4.0).value)
         self._fov = float(self.declare_parameter("field_of_view", 0.471239).value)
         if not 20 <= self._budget_ms <= 1000:
             raise ValueError("timing_budget_ms must be between 20 and 1000")
         if not 0.0 <= self._min_signal < 65536.0:
             raise ValueError("min_signal must be a nonnegative ST 16.16 value")
-        if not 0.0 <= configured_min_range <= self._min_range < self._max_range <= 655.35:
+        if not 0.0 <= self._min_range <= self._min_valid_range < self._max_range <= 655.35:
             raise ValueError("range limits must fit in the MAVLink centimetre fields")
         if not 0.0 < self._fov <= math.pi:
             raise ValueError("field_of_view must be positive and no greater than pi")
@@ -233,7 +233,7 @@ class VL53L1XNode(Node):
         if (
             range_status == 7  # VL53L1_RANGESTATUS_WRAP_TARGET_FAIL
             or range_status not in self._pass_statuses
-            or not self._min_range <= distance <= self._max_range
+            or not self._min_valid_range <= distance <= self._max_range
         ):
             return
         with self._sample_lock:

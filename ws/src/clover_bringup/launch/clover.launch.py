@@ -162,6 +162,7 @@ def _launch_camera(context, *args, **kwargs):
                 "gcs_url": _resolve_gcs_url(mavros_config),
                 "tgt_system": str(mavros_config.get("tgt_system", "1")),
                 "tgt_component": str(mavros_config.get("tgt_component", "1")),
+                "respawn_mavros": "true",
             }.items(),
         )
         actions.append(mavros)
