@@ -37,6 +37,8 @@ _POSE_FRAMES = {
     "map", "odom", "base_link", "body", "main_camera_optical", "rangefinder",
     "aruco_map", "aruco_map_detected", "navigate_target",
 }
+_CAMERA_INFO_TOPIC = "/main_camera/camera_info"
+_PREVIEW_LEASE_SEC = 3.0
 
 
 class DashboardNode(Node):
@@ -96,11 +98,15 @@ class DashboardNode(Node):
             "last_completed_ts": None,
         }
         self._last_camera_frame: float | None = None
+        self._camera_frame_watch_since: float | None = None
+        self._camera_publisher_present = False
+        self._camera_stalled = False
         self._map_image: Image | None = None
         self._map_markers: MarkerArray | None = None
         self._parsed_map_markers: tuple[MarkerArray, list[Marker]] | None = None
         self._topics: list[dict[str, str]] = []
         self._previews: dict[str, dict[str, Any]] = {}
+        self._retired_previews = []
         self._topic_refresh_lock = threading.Lock()
         self._next_topic_refresh = 0.0
 
@@ -110,14 +116,9 @@ class DashboardNode(Node):
                                  self._on_manual_control, latest_qos)
         self.create_subscription(StatusText, "/mavros/statustext/recv", self._on_statustext, qos_profile_sensor_data)
         self.create_subscription(BatteryState, "/mavros/battery", self._on_battery, qos_profile_sensor_data)
-        self.create_subscription(PoseStamped, "/mavros/local_position/pose", self._on_pose, qos_profile_sensor_data)
-        self.create_subscription(Imu, "/mavros/imu/data", self._on_imu, qos_profile_sensor_data)
-        self.create_subscription(TwistStamped, "/mavros/local_position/velocity_local", self._on_velocity,
-                                 qos_profile_sensor_data)
         self.create_subscription(Range, range_topic, self._on_range, qos_profile_sensor_data)
         self.create_subscription(Range, range_topic.rstrip("/") + "/ground",
                                  self._on_ground_range, qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, "/main_camera/camera_info", self._on_camera, latest_qos)
         led_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
@@ -141,10 +142,98 @@ class DashboardNode(Node):
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
-        self.create_subscription(TFMessage, "/tf", self._on_tf, tf_qos)
+        self._view_topics = {
+            "pose": (PoseStamped, "/mavros/local_position/pose", self._on_pose, qos_profile_sensor_data),
+            "imu": (Imu, "/mavros/imu/data", self._on_imu, qos_profile_sensor_data),
+            "velocity": (TwistStamped, "/mavros/local_position/velocity_local",
+                         self._on_velocity, qos_profile_sensor_data),
+            "tf": (TFMessage, "/tf", self._on_tf, tf_qos),
+        }
+        if camera_enabled:
+            self._view_topics["camera"] = (CameraInfo, _CAMERA_INFO_TOPIC, self._on_camera, latest_qos)
+        self._view_clients: dict[object, frozenset[str]] = {}
+        self._view_subscriptions = {}
+        self._subscription_guard = self.create_guard_condition(self._sync_subscriptions)
         self.create_subscription(TFMessage, "/tf_static", self._on_static_tf, static_tf_qos)
         self._calibration_trigger_client = self.create_client(Trigger, "/autocalib/trigger")
         self._calibration_pause_client = self.create_client(SetBool, "/autocalib/set_paused")
+        self.create_timer(1.0, self._monitor_health)
+
+    def set_view_topics(self, client: object, topics: frozenset[str]) -> None:
+        """Update one HTTP client's demand and wake the ROS executor."""
+        with self._lock:
+            if self._view_clients.get(client, frozenset()) == topics:
+                return
+            if topics:
+                self._view_clients[client] = topics
+            else:
+                self._view_clients.pop(client, None)
+            self._subscription_guard.trigger()
+
+    def _sync_subscriptions(self) -> None:
+        # Mutate ROS handles on the executor thread, outside its middleware wait.
+        with self._lock:
+            wanted = set().union(*self._view_clients.values()) & self._view_topics.keys()
+            for name in self._view_subscriptions.keys() - wanted:
+                self.destroy_subscription(self._view_subscriptions.pop(name))
+                if name == "camera":
+                    self._camera_status(time.monotonic())
+                    self._camera_frame_watch_since = None
+                elif name == "tf":
+                    self._tf.clear()
+                else:
+                    setattr(self, {"pose": "_pose", "imu": "_imu_attitude", "velocity": "_velocity"}[name], None)
+            for name in wanted - self._view_subscriptions.keys():
+                self._view_subscriptions[name] = self.create_subscription(*self._view_topics[name])
+                if name == "camera":
+                    self._last_camera_frame = None
+                    self._camera_frame_watch_since = time.monotonic()
+            self._sync_topic_previews()
+
+    def _monitor_health(self) -> None:
+        camera_present = self._camera_enabled and self.count_publishers(_CAMERA_INFO_TOPIC) > 0
+        with self._lock:
+            self._camera_publisher_present = camera_present
+            self._update_sensor_alerts(time.monotonic())
+            self._sync_topic_previews()
+
+    def _camera_status(self, now: float) -> tuple[bool, float]:
+        if self._camera_frame_watch_since is not None:
+            age = now - (self._last_camera_frame or self._camera_frame_watch_since)
+            self._camera_stalled |= age > self._stale_timeout_sec
+            ready = self._last_camera_frame is not None and not self._camera_stalled
+        else:
+            # With no frame consumer, discovery still detects a missing publisher.
+            age = 0.0 if self._camera_publisher_present else now - self._started_at
+            ready = self._camera_publisher_present and not self._camera_stalled
+        if self._camera_stalled:
+            age = max(age, self._stale_timeout_sec + 1.0)
+        return ready, age
+
+    def _update_sensor_alerts(self, now: float) -> tuple[list[dict[str, object]], float]:
+        fcu = self._fcu
+        rangefinder = self._rangefinder
+        camera_ready, camera_age = self._camera_status(now)
+        fcu_age = now - (fcu["last_received"] or self._started_at)
+        persistent = sensor_timeout_alerts(
+            fcu_age=fcu_age,
+            fcu_received=fcu["last_received"] is not None,
+            fcu_connected=fcu["connected"],
+            camera_age=camera_age,
+            camera_enabled=self._camera_enabled,
+            range_age=now - (rangefinder["last_healthy"] or self._started_at),
+            range_message_age=now - (rangefinder["last_received"] or self._started_at),
+            range_enabled=self._rangefinder_enabled,
+            timeout_sec=self._stale_timeout_sec,
+        )
+        ready = (fcu["connected"] and fcu["last_received"] is not None
+                 and fcu_age <= self._stale_timeout_sec
+                 and (camera_ready or not self._camera_enabled)
+                 and (rangefinder["last_healthy"] is not None or not self._rangefinder_enabled))
+        alerts = self._sensor_alerts.update(
+            persistent, now, ready=ready and not persistent, armed=self._last_known_armed,
+        )
+        return alerts, camera_age
 
     def _on_map_image(self, message: Image) -> None:
         with self._lock:
@@ -268,6 +357,7 @@ class DashboardNode(Node):
     def _on_camera(self, _message: Any) -> None:
         with self._lock:
             self._last_camera_frame = time.monotonic()
+            self._camera_stalled = False
 
     def _on_led(self, message: LedState) -> None:
         with self._lock:
@@ -375,15 +465,6 @@ class DashboardNode(Node):
             return
         with self._lock:
             self._topics = sorted(topics, key=lambda topic: topic["name"])
-            active = {topic["name"] for topic in topics}
-            stale = [
-                topic
-                for topic, preview in self._previews.items()
-                if topic not in active or time.monotonic() - preview["requested_at"] > 30.0
-            ]
-            subscriptions = [self._previews.pop(topic)["subscription"] for topic in stale]
-        for subscription in subscriptions:
-            self.destroy_subscription(subscription)
 
     def _refresh_topics_if_due(self) -> None:
         # This runs in the HTTP worker, outside the single-threaded ROS executor.
@@ -427,6 +508,8 @@ class DashboardNode(Node):
                     existing["message"], existing["received_at"], existing["type"],
                 )
         if existing is not None:
+            if existing.get("error"):
+                return {"name": topic, "type": type_name, "error": existing["error"]}
             return {
                 "name": topic, "type": type_name, "received_at": received_at,
                 "message": self._decode_preview(message) if message is not None else None,
@@ -434,10 +517,6 @@ class DashboardNode(Node):
         with self._lock:
             if topic in self._previews:
                 return {"name": topic, "type": self._previews[topic]["type"], "message": None}
-            if len(self._previews) >= 16:
-                oldest = min(self._previews, key=lambda key: self._previews[key]["requested_at"])
-                removed = self._previews.pop(oldest)
-                self.destroy_subscription(removed["subscription"])
             type_names = dict(self.get_topic_names_and_types()).get(topic)
             if not type_names:
                 return None
@@ -446,29 +525,53 @@ class DashboardNode(Node):
                 message_type = get_message(type_name)
             except (AttributeError, ImportError, ValueError) as exc:
                 return {"name": topic, "type": type_name, "error": f"Message type unavailable: {exc}"}
+            if len(self._previews) >= 16:
+                oldest = min(self._previews, key=lambda name: self._previews[name]["requested_at"])
+                retired = self._previews.pop(oldest)["subscription"]
+                if retired is not None:
+                    self._retired_previews.append(retired)
             preview: dict[str, Any] = {
                 "type": type_name,
+                "message_type": message_type,
                 "message": None,
                 "received_at": None,
                 "requested_at": now,
                 "subscription": None,
             }
 
-            def receive(message: Any, topic_name: str = topic) -> None:
-                with self._lock:
-                    current = self._previews.get(topic_name)
-                    if current is preview:
-                        current["message"] = message
-                        current["received_at"] = time.time()
+            self._previews[topic] = preview
+            self._subscription_guard.trigger()
+            return {"name": topic, "type": type_name, "message": None, "received_at": None}
+
+    def _sync_topic_previews(self) -> None:
+        now = time.monotonic()
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        while self._retired_previews:
+            self.destroy_subscription(self._retired_previews.pop())
+        for topic, preview in list(self._previews.items()):
+            subscription = preview["subscription"]
+            if now - preview["requested_at"] >= _PREVIEW_LEASE_SEC:
+                del self._previews[topic]
+                if subscription is not None:
+                    self.destroy_subscription(subscription)
+                continue
+            if subscription is not None or "error" in preview:
+                continue
 
             try:
                 preview["subscription"] = self.create_subscription(
-                    message_type, topic, receive, QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+                    preview["message_type"], topic, self._preview_callback(preview), qos,
                 )
             except Exception as exc:
-                return {"name": topic, "type": type_name, "error": f"Unable to subscribe: {exc}"}
-            self._previews[topic] = preview
-            return {"name": topic, "type": type_name, "message": None, "received_at": None}
+                preview["error"] = f"Unable to subscribe: {exc}"
+
+    def _preview_callback(self, preview: dict[str, Any]):
+        def receive(message: Any) -> None:
+            with self._lock:
+                preview["message"] = message
+                preview["received_at"] = time.time()
+
+        return receive
 
     def _decode_preview(self, message: Any) -> Any:
         try:
@@ -539,41 +642,21 @@ class DashboardNode(Node):
             battery = {**self._battery, "cell_voltage": list(self._battery.get("cell_voltage", ()))}
             rangefinder = dict(self._rangefinder)
             calibration = dict(self._calibration)
-            last_camera = self._last_camera_frame
             topics = [dict(item) for item in self._topics] if include_topics else []
             map_stamp = self._map_image.header.stamp if self._map_image is not None else None
             px4_alerts = self._critical_errors.snapshot()
             manual = self._manual_control
-            last_known_armed = self._last_known_armed
+            persistent, camera_age = self._update_sensor_alerts(now)
+            starting = self._sensor_alerts.starting
 
         fcu_age = now - (fcu["last_received"] or self._started_at)
-        camera_age = now - (last_camera or self._started_at)
-        range_age = now - (rangefinder["last_healthy"] or self._started_at)
         range_message_age = now - (rangefinder["last_received"] or self._started_at)
         if range_message_age > self._stale_timeout_sec:
             rangefinder.update(status="offline", valid=False, range_m=None)
 
-        persistent = sensor_timeout_alerts(
-            fcu_age=fcu_age,
-            fcu_received=fcu["last_received"] is not None,
-            fcu_connected=bool(fcu["connected"]),
-            camera_age=camera_age,
-            camera_enabled=self._camera_enabled,
-            range_age=range_age,
-            range_message_age=range_message_age,
-            range_enabled=self._rangefinder_enabled,
-            timeout_sec=self._stale_timeout_sec,
-        )
-
         fcu_fresh = fcu["last_received"] is not None and fcu_age <= self._stale_timeout_sec
         fcu_connected = bool(fcu["connected"] and fcu_fresh)
         fcu_armed = bool(fcu["armed"] and fcu_fresh)
-        with self._lock:
-            ready = fcu_connected and (last_camera is not None or not self._camera_enabled) and (
-                rangefinder["last_healthy"] is not None or not self._rangefinder_enabled)
-            persistent = self._sensor_alerts.update(persistent, now, ready=ready and not persistent,
-                                                    armed=last_known_armed)
-            starting = self._sensor_alerts.starting
         if fcu_fresh:
             calibration["connected"] = fcu_connected
             calibration["armed"] = fcu_armed

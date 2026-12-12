@@ -21,6 +21,7 @@
     status: null,
     telemetry: null,
     topicTimer: null,
+    topicRequest: null,
     topicSignature: null,
     topics: [],
     page: null,
@@ -136,6 +137,10 @@
     if (page === "visualization") requestAnimationFrame(resizeScene);
     if (page === "calibration") requestAnimationFrame(resizeCalibrationScene);
     if (page === "topics") refreshTopics();
+    else {
+      stopTopicPreview();
+      state.topicSignature = null;
+    }
     syncPoseView();
     if (page === "logs") startLogsStream();
     else stopLogsStream();
@@ -418,8 +423,7 @@
     const signature = JSON.stringify([byId("hide-mavlink").checked, topics]);
     if (signature === state.topicSignature) return;
     state.topicSignature = signature;
-    if (state.topicTimer) clearInterval(state.topicTimer);
-    state.topicTimer = null;
+    stopTopicPreview();
     const container = byId("topic-list");
     const hideMavlink = byId("hide-mavlink").checked;
     const visible = topics.filter((topic) => !hideMavlink || !topic.name.startsWith("/mavros/"));
@@ -457,26 +461,37 @@
     }
   }
 
-  async function toggleTopicPreview(button, panel, name) {
+  function stopTopicPreview() {
+    clearInterval(state.topicTimer);
+    state.topicTimer = null;
+    state.topicRequest?.abort();
+    state.topicRequest = null;
+  }
+
+  function toggleTopicPreview(button, panel, name) {
     const opening = panel.hidden;
     panel.hidden = !opening;
     button.setAttribute("aria-expanded", String(opening));
     button.textContent = opening ? "Скрыть" : "Показать";
-    if (state.topicTimer) clearInterval(state.topicTimer);
-    state.topicTimer = null;
+    stopTopicPreview();
     if (!opening) return;
+    const request = new AbortController();
+    state.topicRequest = request;
     const refresh = async () => {
+      if (state.page !== "topics" || document.hidden || request.signal.aborted) return;
       try {
-        const response = await fetch(`/api/topic-preview?name=${encodeURIComponent(name)}`);
+        const response = await fetch(`/api/topic-preview?name=${encodeURIComponent(name)}`, { signal: request.signal });
         const data = await response.json();
+        if (request.signal.aborted) return;
         panel.textContent = data.error || (data.message ? `${data.type}
 ${JSON.stringify(data.message, null, 2)}` : `${data.type}
 Ожидание сообщения…`);
       } catch (_error) {
+        if (request.signal.aborted) return;
         panel.textContent = "Предпросмотр недоступен";
       }
     };
-    await refresh();
+    refresh();
     state.topicTimer = setInterval(refresh, 1000);
   }
 
@@ -492,14 +507,24 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   byId("hide-mavlink").addEventListener("change", () => { state.topicSignature = null; renderTopics(state.topics); });
   window.setInterval(refreshTopics, 3000);
 
-  function connectSocket(path, onData) {
+  let statusSocket;
+
+  function reportStatusVisibility() {
+    if (statusSocket?.readyState === WebSocket.OPEN) {
+      statusSocket.send(document.hidden ? "hidden" : "visible");
+    }
+  }
+
+  function connectStatusSocket() {
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${scheme}://${location.host}${path}`);
+    const socket = new WebSocket(`${scheme}://${location.host}/api/ws/status?topics=0&visibility=1`);
+    statusSocket = socket;
+    socket.addEventListener("open", reportStatusVisibility);
     socket.addEventListener("message", (event) => {
-      try { onData(JSON.parse(event.data)); } catch (error) { console.warn("Invalid dashboard payload", error); }
+      try { renderStatus(JSON.parse(event.data)); } catch (error) { console.warn("Invalid dashboard payload", error); }
     });
     socket.addEventListener("close", () => {
-      window.setTimeout(() => connectSocket(path, onData), 1800);
+      window.setTimeout(connectStatusSocket, 1800);
     });
     socket.addEventListener("error", () => socket.close());
   }
@@ -508,7 +533,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   window.setInterval(() => {
     if (performance.now() - lastStatusAt > 8000) setConnection(false);
   }, 1000);
-  connectSocket("/api/ws/status?topics=0", renderStatus);
+  connectStatusSocket();
   window.setInterval(() => { byId("clock").textContent = new Date().toLocaleTimeString("ru-RU", { hour12: false }); }, 1000);
 
   /* Session logs */
@@ -1430,6 +1455,15 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     byId("scene-message").textContent = "Не удалось запустить 3D визуализацию";
   }
   applyTheme(themeRoot.dataset.theme);
-  document.addEventListener("visibilitychange", syncPoseView);
+  document.addEventListener("visibilitychange", () => {
+    reportStatusVisibility();
+    syncPoseView();
+    if (document.hidden) {
+      stopTopicPreview();
+      state.topicSignature = null;
+    } else {
+      refreshTopics();
+    }
+  });
   routeFromHash();
 })();

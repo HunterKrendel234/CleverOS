@@ -24,7 +24,7 @@ except ModuleNotFoundError as exc:
 
 if rclpy is not None:
     from geometry_msgs.msg import PoseStamped, TransformStamped
-    from mavros_msgs.msg import ManualControl
+    from mavros_msgs.msg import ManualControl, StatusText
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import Imu, Range
     from tf2_msgs.msg import TFMessage
@@ -75,6 +75,74 @@ class AttitudeTests(unittest.TestCase):
         telemetry = self.telemetry()
         self.assert_imu_attitude(telemetry)
         self.assertEqual(telemetry["position"], (0.0, 0.0, 0.0))
+
+    def test_view_cleanup_keeps_safety_subscriptions_and_discards_old_attitude(self) -> None:
+        topics = {"pose", "imu", "velocity", "tf", "camera"}
+        visualization, calibration = object(), object()
+        self.assertFalse(self.node._view_subscriptions)
+        self.node.set_view_topics(visualization, frozenset(topics))
+        self.node.set_view_topics(calibration, frozenset({"pose", "imu"}))
+        self.node._sync_subscriptions()
+        self.assertEqual(set(self.node._view_subscriptions), topics)
+
+        self.node._on_fcu_state(SimpleNamespace(connected=True, armed=False))
+        self.node._on_manual_control(ManualControl(buttons=1 << 12))
+        self.node._on_statustext(StatusText(severity=3, text="Preflight Fail: Compass"))
+        self.publish_imu_attitude()
+        self.node.set_view_topics(visualization, frozenset())
+        self.node._sync_subscriptions()
+        self.assertEqual(set(self.node._view_subscriptions), {"pose", "imu"})
+        self.assert_imu_attitude(self.telemetry())
+
+        self.node.set_view_topics(calibration, frozenset())
+        self.node._sync_subscriptions()
+        self.assertFalse(self.node._view_subscriptions)
+        self.assertIsNone(self.telemetry()["quaternion"])
+        snapshot = self.node.snapshot(include_topics=False)
+        self.assertTrue(snapshot["fcu"]["kill_switch"])
+        self.assertEqual(len(snapshot["transient_errors"]), 1)
+
+    def test_camera_fault_survives_view_exit_and_clears_after_frames_return(self) -> None:
+        client = object()
+        self.node._camera_publisher_present = True
+        self.node._on_fcu_state(SimpleNamespace(connected=True, armed=False))
+        self.node._on_range(Range(range=0.75, min_range=0.0, max_range=4.0))
+        self.assertFalse(self.node.snapshot(include_topics=False)["starting"])
+        self.node.set_view_topics(client, frozenset({"camera"}))
+        self.node._sync_subscriptions()
+        self.node._on_camera(None)
+        self.now += 3.1
+        self.node.snapshot(include_topics=False)
+        self.now += 3.1
+        self.node.set_view_topics(client, frozenset())
+        self.node._sync_subscriptions()
+
+        def camera_fault():
+            return any(alert["code"] == "camera_lost"
+                       for alert in self.node.snapshot(include_topics=False)["persistent_errors"])
+
+        self.assertTrue(camera_fault())
+        self.node.set_view_topics(client, frozenset({"camera"}))
+        self.node._sync_subscriptions()
+        self.node._on_camera(None)
+        self.assertTrue(camera_fault())
+        self.now += 1.1
+        self.assertFalse(camera_fault())
+
+    def test_topic_preview_expires_without_another_http_request(self) -> None:
+        topic = "/preview_test"
+        with patch.object(self.node, "get_topic_names_and_types", return_value=[(topic, ["std_msgs/msg/String"])]):
+            self.assertEqual(self.node.topic_preview(topic)["type"], "std_msgs/msg/String")
+            self.node._sync_subscriptions()
+            self.assertIn(topic, [sub.topic_name for sub in self.node.subscriptions])
+            self.now += 2.0
+            self.node.topic_preview(topic)
+            self.now += 2.0
+            self.node._monitor_health()
+            self.assertIn(topic, [sub.topic_name for sub in self.node.subscriptions])
+            self.now += 1.1
+            self.node._monitor_health()
+            self.assertNotIn(topic, [sub.topic_name for sub in self.node.subscriptions])
 
     def test_live_fcu_armed_updates_calibration_snapshot(self) -> None:
         self.node._on_fcu_state(SimpleNamespace(connected=True, armed=True))
@@ -416,6 +484,33 @@ class CalibrationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["calibration"]["connected"])
         await socket.close()
 
+    async def test_hidden_status_client_keeps_alerts_and_releases_camera(self) -> None:
+        async with self.client.ws_connect("/api/ws/status?topics=0&visibility=1") as socket:
+            await socket.receive_json(timeout=2.0)
+            self.assertFalse(self.node.view_clients)
+            await socket.send_str("visible")
+            await socket.receive_json(timeout=2.0)
+            self.assertEqual(list(self.node.view_clients.values()), [frozenset({"camera"})])
+            async with self.client.ws_connect("/api/ws/status") as other:
+                await other.receive_json(timeout=2.0)
+                await socket.send_str("hidden")
+                payload = await socket.receive_json(timeout=2.0)
+                self.assertTrue(payload["fcu"]["connected"])
+                self.assertIn("critical_errors", payload)
+                self.assertEqual(list(self.node.view_clients.values()), [frozenset({"camera"})])
+            await socket.receive_json(timeout=2.0)
+            self.assertFalse(self.node.view_clients)
+
+    async def test_pose_websocket_requests_topics_for_its_view(self) -> None:
+        self.node.pose_snapshot = lambda **kwargs: {}
+        async with self.client.ws_connect("/api/ws/3d?raw=1&view=calibration") as calibration:
+            await calibration.receive_json(timeout=2.0)
+            self.assertEqual(list(self.node.view_clients.values()), [frozenset({"pose", "imu"})])
+            async with self.client.ws_connect("/api/ws/3d?raw=1&view=visualization") as visualization:
+                await visualization.receive_json(timeout=2.0)
+                self.assertEqual(set().union(*self.node.view_clients.values()), {"pose", "imu", "velocity", "tf"})
+        self.assertFalse(self.node.view_clients)
+
     async def test_pose_websocket_waits_for_delayed_ack_then_sends_latest_sample(self) -> None:
         sample = 1
         enabled_flags = []
@@ -608,6 +703,13 @@ class _FakeDashboardNode:
         self.topics: list[dict[str, str]] = []
         self.markers = None
         self.map_image_revision = None
+        self.view_clients = {}
+
+    def set_view_topics(self, client, topics):
+        if topics:
+            self.view_clients[client] = topics
+        else:
+            self.view_clients.pop(client, None)
 
     def snapshot(self, *, include_topics: bool = True) -> dict:
         return {

@@ -212,14 +212,17 @@ async def send_periodic(socket, payload, period):
         await asyncio.sleep(period)
 
 
-async def stream_periodic(request, payload, period):
+async def stream_periodic(request, payload, period, watch_camera):
     socket = web.WebSocketResponse(heartbeat=10.0, max_msg_size=4096)
     await socket.prepare(request)
 
     async def receive():
-        async for _message in socket:
-            pass  # Processing incoming control frames keeps the heartbeat alive.
+        async for message in socket:
+            if message.type == WSMsgType.TEXT and message.data in {"visible", "hidden"}:
+                watch_camera(message.data == "visible")
 
+    # Older status clients watch frames for the lifetime of their connection.
+    watch_camera(request.query.get("visibility") != "1")
     tasks = (asyncio.create_task(receive()), asyncio.create_task(send_periodic(socket, payload, period)))
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -228,6 +231,7 @@ async def stream_periodic(request, payload, period):
     except ConnectionError:
         pass
     finally:
+        watch_camera(False)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -235,13 +239,14 @@ async def stream_periodic(request, payload, period):
     return socket
 
 
-async def stream_latest_pose(request, snapshot, period):
+async def stream_latest_pose(request, snapshot, period, watch_pose):
     """Grant one frame at a time, including through TCP and nginx buffers."""
     socket = web.WebSocketResponse(heartbeat=10.0, timeout=1.0, max_msg_size=64)
     await socket.prepare(request)
     clock = asyncio.get_running_loop().time
     sequence = 0
     try:
+        watch_pose(True)
         while not socket.closed:
             sequence += 1
             payload = await snapshot()
@@ -256,6 +261,7 @@ async def stream_latest_pose(request, snapshot, period):
     except (ConnectionError, asyncio.TimeoutError):
         pass
     finally:
+        watch_pose(False)
         await socket.close()
     return socket
 
@@ -652,9 +658,15 @@ def create_app(
 
     async def status_ws(request: web.Request) -> web.WebSocketResponse:
         include_topics = request.query.get("topics") != "0"
+        client = object()
+
+        def watch_camera(visible):
+            node.set_view_topics(client, frozenset({"camera"}) if visible else frozenset())
+
         async def payload():
             return await asyncio.to_thread(status_snapshot, include_topics)
-        return await stream_periodic(request, payload, status_period)
+
+        return await stream_periodic(request, payload, status_period, watch_camera)
 
     async def topics_json(_request: web.Request) -> web.Response:
         snapshot = await asyncio.to_thread(read_status)
@@ -665,6 +677,11 @@ def create_app(
         refresh_at = 0.0
         raw = request.query.get("raw") == "1"
         attitude_only = raw and request.query.get("view") == "calibration"
+        client = object()
+        topics = frozenset({"pose", "imu"} if attitude_only else {"pose", "imu", "velocity", "tf"})
+
+        def watch_pose(active):
+            node.set_view_topics(client, topics if active else frozenset())
 
         async def snapshot():
             nonlocal refresh_at
@@ -676,7 +693,8 @@ def create_app(
                                           raw=True, attitude_only=attitude_only)
             return node.pose_snapshot(aruco_map_enabled=features["aruco_map"])
 
-        return await stream_latest_pose(request, snapshot, max(telemetry_period, 1 / 12) if raw else telemetry_period)
+        period = max(telemetry_period, 1 / 12) if raw else telemetry_period
+        return await stream_latest_pose(request, snapshot, period, watch_pose)
 
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/status", status)

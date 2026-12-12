@@ -22,6 +22,8 @@ copy_unit() {
 install -d "$ROOTFS/etc/clover" "$ROOTFS/usr/share/clover" "$ROOTFS/usr/local/sbin" \
     "$ROOTFS/usr/local/bin" "$ROOTFS/home/clover/clever-show" "$ROOTFS/var/www/clover"
 install -D -m 0644 "$REPO_ROOT/system/etc/clover/autocalib.yaml" "$ROOTFS/etc/clover/autocalib.yaml"
+install -D -m 0644 "$REPO_ROOT/system/etc/apt/apt.conf.d/99clover-no-periodic-updates" \
+    "$ROOTFS/etc/apt/apt.conf.d/99clover-no-periodic-updates"
 install -D -m 0644 "$REPO_ROOT/system/clover-wifi.ini" "$ROOTFS/boot/firmware/clover-wifi.ini"
 install -D -m 0644 "$REPO_ROOT/system/clover-wifi.ini" "$ROOTFS/usr/share/clover/clover-wifi.ini"
 install -D -m 0755 "$REPO_ROOT/system/clover-wifi-manager.py" "$ROOTFS/usr/local/sbin/clover-wifi-manager.py"
@@ -121,6 +123,10 @@ systemctl --root="$ROOTFS" enable clover-growroot.service avahi-daemon.service N
     clover-wifi.service clover.service clover-led.service clover-web-backend.service clover-web.service clover-ttyd.service clover-autocalib.service
 systemctl --root="$ROOTFS" disable clover-show.service nginx.service 2>/dev/null || true
 systemctl --root="$ROOTFS" mask ttyd.service serial-getty@ttyAMA0.service serial-getty@ttyS0.service
+# Keep package maintenance manual so it cannot compete with the flight stack.
+systemctl --root="$ROOTFS" disable apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service 2>/dev/null || true
+systemctl --root="$ROOTFS" mask apt-daily.timer apt-daily-upgrade.timer \
+    apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
 chroot "$ROOTFS" /usr/sbin/nginx -t
 # Use the installed routes on a temporary loopback listener for the HTTP smoke test.
 sed -e 's/listen 80 default_server;/listen 127.0.0.1:18080 default_server;/' \
