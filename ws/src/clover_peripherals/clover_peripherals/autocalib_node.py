@@ -116,6 +116,9 @@ class AutoCalibNode(Node):
         self._range_sub = self.create_subscription(
             Range, range_topic, self._on_range, qos_profile_sensor_data
         )
+        self._ground_range_sub = self.create_subscription(
+            Range, range_topic.rstrip("/") + "/ground", self._on_ground_range, qos_profile_sensor_data
+        )
         self._status_sub = None
         self._imu_sub = None
         self._led_state_sub = self.create_subscription(LedState, "/led/state", self._on_led_state, latched)
@@ -249,6 +252,10 @@ class AutoCalibNode(Node):
         ):
             self._reset_stationary()
         self._abort_if_range_changed(now)
+
+    def _on_ground_range(self, message: Range) -> None:
+        if 0.0 < message.range <= 0.05 and message.min_range <= message.range <= message.max_range:
+            self._on_range(message)
 
     def _ground_range(self, now: float, *, manual: bool = False) -> float | None:
         distance = 0.0 if manual and self._range == -math.inf else self._range

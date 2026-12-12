@@ -250,6 +250,12 @@ body {
 
 .page { display: none; }
 .page.active { display: block; }
+.kill-switch-pill {
+  color: var(--red-text);
+  border-color: var(--red-border);
+  background: var(--red-bg);
+}
+.kill-switch-pill[hidden] { display: none; }
 
 /* Panels */
 .panel {

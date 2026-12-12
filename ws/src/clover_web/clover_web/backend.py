@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 import yaml
 
+from .archive import LOG_DIRECTORY, log_page, session_files
 from .critical import hardware_alert
 from .logs import (
     build_journal_command,
@@ -291,6 +292,7 @@ def create_app(
     maps_dir: Path | None = None,
     cpu_metrics: CpuMetrics | None = None,
     wifi_reader: WifiStatusReader | None = None,
+    log_directory: Path = LOG_DIRECTORY,
     image_version: str | None = None,
 ) -> web.Application:
     """Create the dashboard API. Supply config_path and maps_dir to watch the files."""
@@ -333,12 +335,9 @@ def create_app(
                         last_reload_error = str(exc)
             return map_info, features, loaded_revision
 
-    def current_map_state(snapshot):
+    def current_map_state():
         info, features, revision = current_configuration()
-        topics = snapshot.get("topics")
-        enabled = features["aruco_map"] and info.get("enabled", False) and (
-            topics is None or any(topic["name"] == "/aruco_map/map" for topic in topics)
-        )
+        enabled = features["aruco_map"] and info.get("enabled", False)
         if not enabled:
             return {
                 **info, "enabled": False, "markers": [], "marker_count": 0,
@@ -354,12 +353,12 @@ def create_app(
         return getattr(node, "status_snapshot", node.snapshot)(**kwargs)
 
     def current_map_info() -> dict[str, Any]:
-        info, _features = current_map_state(read_status())
+        info, _features = current_map_state()
         return info
 
-    def status_snapshot():
-        snapshot = read_status()
-        info, features = current_map_state(snapshot)
+    def status_snapshot(include_topics=True):
+        snapshot = read_status() if include_topics else read_status(include_topics=False)
+        info, features = current_map_state()
         return build_status_payload(
             snapshot,
             wifi=app["wifi_reader"].snapshot(),
@@ -522,7 +521,46 @@ def create_app(
             await socket.close()
         return socket
 
-    async def logs_download(request: web.Request) -> web.Response:
+    async def logs_files(_request: web.Request) -> web.Response:
+        def list_files():
+            result = []
+            for path in reversed(session_files(log_directory)):
+                try:
+                    result.append({"id": path.name, "size": path.stat().st_size})
+                except FileNotFoundError:
+                    continue
+            return result
+        return web.json_response(await asyncio.to_thread(list_files))
+
+    def archived_path(request: web.Request) -> Path:
+        name = request.query.get("file")
+        path = next((item for item in session_files(log_directory) if item.name == name), None)
+        if path is None:
+            raise web.HTTPNotFound(text="Log session not found")
+        return path
+
+    async def logs_page(request: web.Request) -> web.Response:
+        try:
+            path = await asyncio.to_thread(archived_path, request)
+            before, after = request.query.get("before"), request.query.get("after")
+            page = await asyncio.to_thread(
+                log_page, path, before=None if before is None else int(before),
+                after=None if after is None else int(after), source=request.query.get("source", "all"),
+                level=request.query.get("level", "ALL").upper(), query=request.query.get("q", ""),
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise web.HTTPNotFound(text="Log session was rotated") from exc
+        return web.json_response(page)
+
+    async def logs_download(request: web.Request) -> web.StreamResponse:
+        if "file" in request.query:
+            path = await asyncio.to_thread(archived_path, request)
+            return web.FileResponse(path, headers={
+                "Content-Disposition": f'attachment; filename="{path.name}"',
+                "Content-Type": "text/plain; charset=utf-8",
+            })
         try:
             source = validate_log_source(request.query.get("source", "all"))
         except ValueError as exc:
@@ -613,22 +651,32 @@ def create_app(
             )
 
     async def status_ws(request: web.Request) -> web.WebSocketResponse:
+        include_topics = request.query.get("topics") != "0"
         async def payload():
-            return await asyncio.to_thread(status_snapshot)
+            return await asyncio.to_thread(status_snapshot, include_topics)
         return await stream_periodic(request, payload, status_period)
+
+    async def topics_json(_request: web.Request) -> web.Response:
+        snapshot = await asyncio.to_thread(read_status)
+        return web.json_response(snapshot.get("topics", []))
 
     async def telemetry_ws(request: web.Request) -> web.WebSocketResponse:
         clock = asyncio.get_running_loop().time
         refresh_at = 0.0
+        raw = request.query.get("raw") == "1"
+        attitude_only = raw and request.query.get("view") == "calibration"
 
         async def snapshot():
             nonlocal refresh_at
             if config_path is not None and clock() >= refresh_at:
                 await asyncio.to_thread(current_configuration)
                 refresh_at = clock() + 0.5
+            if raw:
+                return node.pose_snapshot(aruco_map_enabled=features["aruco_map"],
+                                          raw=True, attitude_only=attitude_only)
             return node.pose_snapshot(aruco_map_enabled=features["aruco_map"])
 
-        return await stream_latest_pose(request, snapshot, telemetry_period)
+        return await stream_latest_pose(request, snapshot, max(telemetry_period, 1 / 12) if raw else telemetry_period)
 
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/status", status)
@@ -639,8 +687,11 @@ def create_app(
     app.router.add_post("/api/calibration/trigger", calibration_trigger)
     app.router.add_post("/api/calibration/pause", calibration_pause)
     app.router.add_get("/api/ws/logs", logs_ws)
+    app.router.add_get("/api/logs/files", logs_files)
+    app.router.add_get("/api/logs/page", logs_page)
     app.router.add_get("/api/logs/download", logs_download)
     app.router.add_get("/api/topic-preview", topic_preview)
+    app.router.add_get("/api/topics", topics_json)
     app.router.add_get("/api/ws/status", status_ws)
     app.router.add_get("/api/ws/3d", telemetry_ws)
     return app
@@ -675,6 +726,8 @@ def main(argv: list[str] | None = None) -> int:
         rangefinder_enabled=bool(features.get("rangefinder", True)),
         camera_enabled=bool(features.get("camera", True)),
         stale_timeout_sec=float(web_config.get("stale_timeout_sec", 3.0)),
+        startup_grace_sec=float(web_config.get("startup_grace_sec", 35.0)),
+        range_topic=str((config.get("rangefinder") or {}).get("topic", "/rangefinder/range")),
     )
     executor = SingleThreadedExecutor()
     executor.add_node(node)
@@ -684,7 +737,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         host = args.host or str(web_config.get("host", "127.0.0.1"))
         port = args.port or int(web_config.get("port", 8000))
-        web.run_app(app, host=host, port=port, print=None, shutdown_timeout=3.0)
+        web.run_app(app, host=host, port=port, print=None, shutdown_timeout=3.0, access_log=None)
     except OSError as exc:
         LOG.error("Unable to bind dashboard API: %s", exc)
         return 1

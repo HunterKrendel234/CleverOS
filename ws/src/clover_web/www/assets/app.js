@@ -22,6 +22,8 @@
     telemetry: null,
     topicTimer: null,
     topicSignature: null,
+    topics: [],
+    page: null,
     three: null,
     calibrationThree: null,
     mapMarkers: [],
@@ -31,9 +33,10 @@
     mapGeometrySignature: null,
     mapTextureRevision: null,
     mapTextureRequest: null,
-    logs: { socket: null, paused: false, records: [], reconnectTimer: null },
+    logs: { paused: false, rows: [], timer: 0, generation: 0, running: false },
   };
-  const poseStream = { socket: null, pending: null, reconnect: 0, animation: 0, page: null };
+  const poseStream = { socket: null, pending: null, reconnect: 0, animation: 0, page: null,
+    socketPage: null, lastFrame: 0, lastSample: 0, lastReadout: 0 };
   const attitudeReadout = window.THREE ? new THREE.Euler(0, 0, 0, "ZYX") : null;
   const readoutQuaternion = window.THREE ? new THREE.Quaternion() : null;
 
@@ -98,7 +101,14 @@
   }
 
   function navigate(page) {
-    document.querySelectorAll(".nav-item[data-page]").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
+    if (state.page === page) return;
+    state.page = page;
+    document.querySelectorAll(".nav-item[data-page]").forEach((item) => {
+      const active = item.dataset.page === page;
+      item.classList.toggle("active", active);
+      if (active) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    });
     document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `page-${page}`));
     const titles = {
       overview: "Обзор",
@@ -123,15 +133,20 @@
     }
     const terminal = document.querySelector("#page-terminal iframe");
     if (page === "terminal" && !terminal.hasAttribute("src")) terminal.src = terminalUrl(terminal.dataset.src);
-    else if (page !== "terminal" && terminal.hasAttribute("src")) terminal.removeAttribute("src");
     if (page === "visualization") requestAnimationFrame(resizeScene);
     if (page === "calibration") requestAnimationFrame(resizeCalibrationScene);
+    if (page === "topics") refreshTopics();
     syncPoseView();
     if (page === "logs") startLogsStream();
     else stopLogsStream();
   }
 
-  document.querySelectorAll(".nav-item[data-page]").forEach((item) => item.addEventListener("click", () => navigate(item.dataset.page)));
+  function routeFromHash() {
+    const page = location.hash.slice(1);
+    const valid = [...document.querySelectorAll(".nav-item[data-page]")].some((item) => item.dataset.page === page);
+    navigate(valid ? page : "overview");
+  }
+  window.addEventListener("hashchange", routeFromHash);
 
   function setStream(group, topic) {
     const isOverview = group === "overview";
@@ -142,7 +157,7 @@
     const label = topicLabels[topic] || topic;
     const url = streamUrl(topic);
     document.querySelectorAll(`[data-stream-group="${group}"] .stream-tab`).forEach((tab) => tab.classList.toggle("active", tab.dataset.topic === topic));
-    name.textContent = label;
+    if (name) name.textContent = label;
     open.href = url;
     empty.textContent = `Ожидание ${label}`;
     image.onerror = () => { empty.textContent = `Поток ${label} недоступен`; };
@@ -156,7 +171,6 @@
   document.querySelectorAll("[data-stream-group]").forEach((group) => {
     group.querySelectorAll(".stream-tab").forEach((tab) => tab.addEventListener("click", () => { if (!tab.disabled) setStream(group.dataset.streamGroup, tab.dataset.topic); }));
     const first = group.querySelector(".stream-tab");
-    if (first && group.dataset.streamGroup === "overview") setStream(group.dataset.streamGroup, first.dataset.topic);
     if (first && group.dataset.streamGroup === "images") {
       byId("images-stream-name").textContent = topicLabels[first.dataset.topic] || first.dataset.topic;
       byId("images-open").href = streamUrl(first.dataset.topic);
@@ -165,6 +179,7 @@
   });
 
   function setConnection(online, label, fcuConnected = null) {
+    if (!online) byId("kill-switch-badge").hidden = true;
     byId("backend-dot").className = `live-dot ${online ? "online" : "offline"}`;
     const fcuOnline = online && fcuConnected !== false;
     byId("status-dot").className = `live-dot ${fcuOnline ? "online" : "offline"}`;
@@ -218,7 +233,9 @@
     }
 
     const fcu = data.fcu || {};
-    setConnection(true, fcu.connected ? (fcu.armed ? "FCU · armed" : "FCU · disarmed") : "FCU · нет связи", Boolean(fcu.connected));
+    setConnection(true, fcu.connected ? (fcu.armed ? "FCU · armed" : "FCU · disarmed") :
+      (data.starting ? "FCU · запуск" : "FCU · нет связи"), Boolean(fcu.connected));
+    byId("kill-switch-badge").hidden = !fcu.kill_switch;
     renderWifi(data.wifi);
 
     const map = data.aruco_map || {};
@@ -245,13 +262,12 @@
       : "Нет данных";
     const range = data.rangefinder || {};
     byId("range-main").textContent = range.enabled ? (range.formatted || "—") : "—";
-    const rangeDetails = { offline: "Нет данных", invalid: "Некорректное измерение" };
+    const rangeDetails = { offline: "Нет данных", invalid: "Некорректное измерение", ground: "На земле" };
     byId("range-detail").textContent = range.enabled ? (rangeDetails[range.status] || "Лазерный дальномер") : "Отключён";
     const cpu = data.cpu || {};
     byId("cpu-main").textContent = Number.isFinite(cpu.temperature_c) ? `${cpu.temperature_c.toFixed(1)} °C` : "—";
     byId("cpu-detail").textContent = Number.isFinite(cpu.load_pct) ? `CPU ${cpu.load_pct.toFixed(0)}%` : "CPU —";
     renderCritical(data.critical_errors || []);
-    renderTopics(data.topics || []);
     renderStreamAvailability(data.features || {});
     renderCalibrationStatus(data.calibration || {}, fcu);
   }
@@ -270,23 +286,27 @@
         if (!enabled && tab.classList.contains("active")) {
           const groupEl = tab.closest("[data-stream-group]");
           const fallbackTab = groupEl?.querySelector(".stream-tab:not(:disabled)");
-          if (groupEl && fallbackTab) setStream(groupEl.dataset.streamGroup, fallbackTab.dataset.topic);
+          if (groupEl && fallbackTab) {
+            tab.classList.remove("active");
+            fallbackTab.classList.add("active");
+            if (state.page === groupEl.dataset.streamGroup) setStream(groupEl.dataset.streamGroup, fallbackTab.dataset.topic);
+          }
         }
       });
     }
   }
 
   function renderCalibrationStatus(calibration = {}, fcu = {}) {
-    const hasLiveFcu = typeof fcu.connected === "boolean" && fcu.connected;
-    const connected = Boolean(hasLiveFcu ? fcu.connected : (calibration.connected ?? fcu.connected));
-    const armed = Boolean(hasLiveFcu ? fcu.armed : (calibration.armed ?? fcu.armed));
+    const connected = Boolean(fcu.connected ?? calibration.connected);
+    const armed = Boolean(connected ? (fcu.armed ?? calibration.armed) : calibration.armed);
     const calibrating = calibration.state === "calibrating";
     const paused = Boolean(calibration.paused) || calibration.state === "paused";
     const fcuBadge = byId("calibration-fcu-badge");
-    fcuBadge.replaceChildren();
-    const dot = document.createElement("i");
-    dot.className = `live-dot ${connected ? "online" : "offline"}`;
-    fcuBadge.append(dot, document.createTextNode(connected ? "FCU подключён" : "Нет связи с FCU"));
+    if (fcuBadge.dataset.connected !== String(connected)) {
+      fcuBadge.dataset.connected = String(connected);
+      fcuBadge.firstElementChild.className = `live-dot ${connected ? "online" : "offline"}`;
+      fcuBadge.lastChild.textContent = connected ? "FCU подключён" : "Нет связи с FCU";
+    }
 
     const armBadge = byId("calibration-arm-badge");
     armBadge.textContent = armed ? "ARMED" : "DISARMED";
@@ -460,7 +480,17 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     state.topicTimer = setInterval(refresh, 1000);
   }
 
-  byId("hide-mavlink").addEventListener("change", () => { state.topicSignature = null; renderTopics(state.status?.topics || []); });
+  async function refreshTopics() {
+    if (state.page !== "topics" || document.hidden) return;
+    try {
+      const response = await fetch("/api/topics");
+      if (!response.ok) return;
+      state.topics = await response.json();
+      if (state.page === "topics") renderTopics(state.topics);
+    } catch (_) { /* Retry while the Topics page is visible. */ }
+  }
+  byId("hide-mavlink").addEventListener("change", () => { state.topicSignature = null; renderTopics(state.topics); });
+  window.setInterval(refreshTopics, 3000);
 
   function connectSocket(path, onData) {
     const scheme = location.protocol === "https:" ? "wss" : "ws";
@@ -478,165 +508,208 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   window.setInterval(() => {
     if (performance.now() - lastStatusAt > 8000) setConnection(false);
   }, 1000);
-  connectSocket("/api/ws/status", renderStatus);
+  connectSocket("/api/ws/status?topics=0", renderStatus);
   window.setInterval(() => { byId("clock").textContent = new Date().toLocaleTimeString("ru-RU", { hour12: false }); }, 1000);
 
-  /* Logs */
-  function setLogsConnection(connected, label) {
+  /* Session logs */
+  const logs = state.logs;
+  const logViewer = byId("log-viewer");
+  const logFile = byId("log-file");
+  const logWindow = 400;
+  let searchTimer;
+
+  function logStatus(label, ok = true) {
     const status = byId("logs-connection");
-    const dot = status.querySelector(".live-dot");
-    dot.className = `live-dot ${connected ? "online" : "offline"}`;
+    status.querySelector(".live-dot").className = "live-dot " + (ok ? "online" : "offline");
     status.lastChild.textContent = label;
   }
 
-  function closeLogsSocket() {
-    if (state.logs.reconnectTimer) clearTimeout(state.logs.reconnectTimer);
-    state.logs.reconnectTimer = null;
-    const socket = state.logs.socket;
-    state.logs.socket = null;
-    if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "Logs view stopped");
+  async function getLogJson(url) {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return response.json();
   }
 
-  function stopLogsStream() {
-    closeLogsSocket();
-    if (!state.logs.paused) setLogsConnection(false, "Не подключено");
-  }
-
-  function startLogsStream() {
-    if (state.logs.paused || state.logs.socket || !byId("page-logs").classList.contains("active")) return;
-    const source = byId("log-source").value;
-    const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${scheme}://${location.host}/api/ws/logs?source=${encodeURIComponent(source)}`);
-    state.logs.socket = socket;
-    setLogsConnection(false, "Подключение…");
-    socket.addEventListener("open", () => {
-      if (state.logs.socket !== socket) return;
-      setLogsConnection(true, "Поток активен");
-      if (!state.logs.records.length) renderLogs();
-    });
-    socket.addEventListener("message", (event) => {
-      try { appendLogRecord(JSON.parse(event.data)); }
-      catch (_error) { appendLogRecord({ severity: "ERROR", name: "WebSocket", message: "Получена некорректная запись лога" }); }
-    });
-    socket.addEventListener("close", () => {
-      if (state.logs.socket !== socket) return;
-      state.logs.socket = null;
-      if (state.logs.paused || !byId("page-logs").classList.contains("active")) {
-        setLogsConnection(false, state.logs.paused ? "Пауза" : "Не подключено");
-        return;
+  async function refreshLogFiles() {
+    const files = await getLogJson("/api/logs/files");
+    if (!logs.running) return;
+    const signature = files.map((file) => file.id).join();
+    if (signature !== logs.fileSignature) {
+      const selected = logFile.value;
+      logs.fileSignature = signature;
+      logFile.replaceChildren(new Option("Текущий сеанс", ""));
+      for (const { id } of files) {
+        const stamp = id.match(/(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/);
+        const date = stamp && new Date(stamp[1] + "-" + stamp[2] + "-" + stamp[3] + "T" +
+          stamp[4] + ":" + stamp[5] + ":" + stamp[6] + "Z");
+        logFile.add(new Option(date ? date.toLocaleString("ru-RU") : id, id));
       }
-      setLogsConnection(false, "Переподключение…");
-      state.logs.reconnectTimer = window.setTimeout(startLogsStream, 1500);
-    });
-    socket.addEventListener("error", () => socket.close());
-  }
-
-  function logPassesFilters(record) {
-    const selected = byId("log-level").value;
-    const order = { DEBUG: 10, INFO: 20, WARN: 30, ERROR: 40, FATAL: 50 };
-    const severity = String(record.severity || "INFO").toUpperCase();
-    if (selected !== "ALL" && (order[severity] || 20) < order[selected]) return false;
-    const query = byId("log-search").value.trim().toLocaleLowerCase();
-    if (!query) return true;
-    return `${record.timestamp || ""} ${record.severity || ""} ${record.name || ""} ${record.unit || ""} ${record.message || ""}`
-      .toLocaleLowerCase().includes(query);
-  }
-
-  function makeLogElement(record) {
-    const severity = String(record.severity || "INFO").toUpperCase();
-    const row = document.createElement("div");
-    row.className = `log-line severity-${severity.toLowerCase()}`;
-    const parts = [];
-    if (record.timestamp) parts.push(String(record.timestamp));
-    parts.push(`[${severity}]`);
-    const name = record.name || record.unit || record.source;
-    if (name) parts.push(`[${name}]`);
-    parts.push(String(record.message || ""));
-    row.textContent = parts.join(" ");
-    return row;
-  }
-
-  function appendLogRecord(record) {
-    if (!record || typeof record !== "object") return;
-    if (state.logs.records.length >= 2000) {
-      const removed = state.logs.records.shift();
-      removed?._element?.remove();
+      if (files.some((file) => file.id === selected)) logFile.value = selected;
     }
-    state.logs.records.push(record);
-    const viewer = byId("log-viewer");
-    if (viewer.querySelector(".log-placeholder")) viewer.replaceChildren();
-    if (logPassesFilters(record)) {
-      record._element = makeLogElement(record);
-      viewer.append(record._element);
-      if (byId("log-autoscroll").checked) viewer.scrollTop = viewer.scrollHeight;
-    }
-    byId("logs-count").textContent = `${state.logs.records.length} строк`;
+    const selected = logFile.value || files[0]?.id;
+    if (selected !== logs.file) {
+      logs.file = selected;
+      resetLogWindow();
+    } else if (!selected) renderLogWindow();
   }
 
-  function renderLogs() {
-    const viewer = byId("log-viewer");
-    viewer.replaceChildren();
-    let visible = 0;
-    for (const record of state.logs.records) {
-      record._element = null;
-      if (!logPassesFilters(record)) continue;
-      record._element = makeLogElement(record);
-      viewer.append(record._element);
-      visible += 1;
+  function resetLogWindow() {
+    logs.generation++;
+    logs.loading = null;
+    logs.rows = [];
+    logs.before = logs.after = null;
+    logs.moreBefore = true;
+    logs.moreAfter = false;
+    renderLogWindow();
+    if (logs.file && logs.running) loadLogPage("initial");
+  }
+
+  function renderLogWindow({ tail = false, anchor } = {}) {
+    const fragment = document.createDocumentFragment();
+    for (const record of logs.rows) {
+      const row = document.createElement("div");
+      row.className = "log-line severity-" + record.severity.toLowerCase();
+      row.dataset.offset = record.offset;
+      const stamp = Number(record.timestamp) / 1000;
+      const clock = Number.isFinite(stamp) && stamp > 0
+        ? new Date(stamp).toLocaleTimeString("ru-RU", { hour12: false }) : "—";
+      row.textContent = clock + " [" + record.severity + "] [" + record.name + "] " + record.message;
+      row.title = row.textContent;
+      fragment.append(row);
     }
-    if (!visible) {
+    if (!logs.rows.length) {
       const empty = document.createElement("div");
       empty.className = "log-placeholder";
-      if (state.logs.records.length) empty.textContent = "Нет строк, подходящих под фильтр";
-      else if (state.logs.paused) empty.textContent = "Поток приостановлен. Нажмите «Продолжить», чтобы снова подключиться.";
-      else if (state.logs.socket?.readyState === WebSocket.OPEN) empty.textContent = "Ожидание новых записей…";
-      else empty.textContent = "Выберите источник — поток запускается только при открытой вкладке «Логи».";
-      viewer.append(empty);
+      empty.textContent = logs.file ? "Строки не найдены" : "Сохранённых логов пока нет";
+      fragment.append(empty);
     }
-    if (byId("log-autoscroll").checked) viewer.scrollTop = viewer.scrollHeight;
-    byId("logs-count").textContent = `${state.logs.records.length} строк`;
+    logViewer.replaceChildren(fragment);
+    if (tail) logViewer.scrollTop = logViewer.scrollHeight;
+    else if (anchor) {
+      const row = logViewer.querySelector('[data-offset="' + anchor.offset + '"]');
+      if (row) logViewer.scrollTop = row.offsetTop + anchor.delta;
+    }
+    byId("logs-count").textContent = logs.rows.length + " строк в окне";
   }
 
-  byId("log-source").addEventListener("change", () => {
-    state.logs.records = [];
-    renderLogs();
-    closeLogsSocket();
-    if (!state.logs.paused && byId("page-logs").classList.contains("active")) startLogsStream();
-  });
-  byId("log-level").addEventListener("change", renderLogs);
-  byId("log-search").addEventListener("input", renderLogs);
-  byId("logs-clear").addEventListener("click", () => { state.logs.records = []; renderLogs(); });
-  byId("logs-pause").addEventListener("click", () => {
-    state.logs.paused = !state.logs.paused;
-    byId("logs-pause").textContent = state.logs.paused ? "Продолжить" : "Пауза";
-    if (state.logs.paused) {
-      closeLogsSocket();
-      setLogsConnection(false, "Пауза");
-      renderLogs();
-    } else startLogsStream();
-  });
-  byId("logs-download").addEventListener("click", async () => {
-    const source = byId("log-source").value;
-    const button = byId("logs-download");
-    button.disabled = true;
+  function currentLogAnchor() {
+    const rows = [...logViewer.querySelectorAll(".log-line")];
+    const row = rows.find((item) => item.offsetTop + item.offsetHeight > logViewer.scrollTop);
+    return row ? { offset: row.dataset.offset, delta: logViewer.scrollTop - row.offsetTop } : null;
+  }
+
+  async function loadLogPage(direction) {
+    if (!logs.file || !logs.running || logs.loading) return;
+    const generation = logs.generation;
+    const anchor = currentLogAnchor();
+    const params = new URLSearchParams({
+      file: logs.file, source: byId("log-source").value, level: byId("log-level").value,
+      q: byId("log-search").value,
+    });
+    if (direction === "older" && logs.before !== null) params.set("before", logs.before);
+    if (direction === "newer" && logs.after !== null) params.set("after", logs.after);
+    const request = Symbol();
+    logs.loading = request;
     try {
-      const response = await fetch(`/api/logs/download?source=${encodeURIComponent(source)}&lines=2000`);
-      if (!response.ok) throw new Error("download failed");
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `clover-logs-${source}.txt`;
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch (_error) {
-      setLogsConnection(false, "Ошибка скачивания");
+      const page = await getLogJson("/api/logs/page?" + params);
+      if (!logs.running || logs.generation !== generation) return;
+      if (direction !== "newer") {
+        logs.before = page.cursor;
+        logs.moreBefore = page.more;
+        if (direction === "initial") logs.after = page.size;
+        logs.rows.unshift(...page.rows);
+        if (logs.rows.length > logWindow) {
+          logs.rows.length = logWindow;
+          logs.after = logs.rows.at(-1).end;
+          logs.moreAfter = true;
+        }
+      } else {
+        logs.rows.push(...page.rows);
+        logs.after = page.cursor;
+        logs.moreAfter = page.more;
+        if (logs.rows.length > logWindow) {
+          logs.rows.splice(0, logs.rows.length - logWindow);
+          logs.before = logs.rows[0].offset;
+          logs.moreBefore = true;
+        }
+      }
+      if (page.rows.length || direction === "initial") {
+        renderLogWindow({ tail: direction === "initial" ||
+          (direction === "newer" && byId("log-autoscroll").checked), anchor });
+      }
+      logStatus(logFile.value ? "Архив" : (logs.paused ? "Пауза" : "Текущий сеанс"));
+    } catch (_) {
+      if (logs.running && logs.generation === generation) logStatus("Журнал недоступен", false);
     } finally {
-      button.disabled = false;
+      if (logs.loading === request) logs.loading = null;
     }
+    if (logs.running && logs.generation === generation && logs.rows.length < 100 && logs.moreBefore &&
+        logs.before !== null && direction !== "newer") loadLogPage("older");
+  }
+
+  function nearLogBottom() {
+    return logViewer.scrollHeight - logViewer.clientHeight - logViewer.scrollTop < 140;
+  }
+  async function pollLogs() {
+    if (!logs.running || logs.paused || document.hidden || logs.polling) return;
+    logs.polling = true;
+    try {
+      await refreshLogFiles();
+      if (logs.after !== null && nearLogBottom() && (!logFile.value || logs.moreAfter)) {
+        loadLogPage("newer");
+      }
+    } catch (_) {
+      if (logs.running) logStatus("Журнал недоступен", false);
+    } finally {
+      logs.polling = false;
+    }
+  }
+  function startLogsStream() {
+    logs.running = true;
+    logs.file = undefined;
+    logs.timer = setInterval(pollLogs, 2000);
+    if (logs.paused) {
+      refreshLogFiles().catch(() => logStatus("Журнал недоступен", false));
+    } else pollLogs();
+  }
+  function stopLogsStream() {
+    logs.running = false;
+    logs.generation++;
+    logs.loading = null;
+    clearInterval(logs.timer);
+  }
+
+  logViewer.addEventListener("scroll", () => {
+    if (!logs.running || logs.loading) return;
+    if (logViewer.scrollTop < 140 && logs.moreBefore) loadLogPage("older");
+    else if (nearLogBottom() && logs.moreAfter) loadLogPage("newer");
+  }, { passive: true });
+  logFile.addEventListener("change", () => {
+    const latest = logFile.options[1]?.value;
+    logs.file = logFile.value || latest;
+    resetLogWindow();
+  });
+  for (const id of ["log-source", "log-level"]) byId(id).addEventListener("change", resetLogWindow);
+  byId("log-search").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(resetLogWindow, 220);
+  });
+  byId("logs-pause").addEventListener("click", () => {
+    logs.paused = !logs.paused;
+    byId("logs-pause").textContent = logs.paused ? "Продолжить" : "Пауза";
+    if (logs.paused) logStatus("Пауза");
+    else pollLogs();
+  });
+  byId("logs-clear").addEventListener("click", () => {
+    logs.rows = [];
+    logs.moreBefore = false;
+    renderLogWindow();
+  });
+  byId("logs-download").addEventListener("click", () => {
+    if (logs.file) location.assign("/api/logs/download?file=" + encodeURIComponent(logs.file));
   });
 
-  /* Minimalist 3D helpers */
+
   function makeMarkerLabel(text, color = "#f4f4f5") {
     const canvas = document.createElement("canvas");
     canvas.width = 96;
@@ -933,6 +1006,12 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     );
     targetDot.visible = false;
     root.add(targetDot);
+    const targetGround = new THREE.Mesh(
+      new THREE.CircleGeometry(0.06, 20),
+      new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide }),
+    );
+    targetGround.visible = false;
+    root.add(targetGround);
     const targetDrop = line([[0, 0, 0], [0, 0, 1]], 0xef4444, true, 0.65);
     targetDrop.visible = false;
     root.add(targetDrop);
@@ -950,6 +1029,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       velocityArrow,
       velocityDirection: new THREE.Vector3(),
       targetDot,
+      targetGround,
       targetDrop,
       markerGroup,
       floorMapGroup,
@@ -1096,6 +1176,7 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       });
     }
     state.mapMarkers = markers;
+    state.markerFrame = map.markers_parent_frame || map.frame_id || "aruco_map";
     state.mapBounds = markers.length ? (map.image_bounds || computeFallbackBounds(markers)) : null;
 
     for (const marker of state.mapMarkers) {
@@ -1138,6 +1219,12 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
       socket?.close();
       return;
     }
+    if (poseStream.socket && poseStream.socketPage !== page) {
+      const socket = poseStream.socket;
+      poseStream.socket = poseStream.pending = null;
+      state.telemetry = null;
+      socket.close();
+    }
     if (page === "visualization") refreshSceneMap(state.status?.aruco_map);
     if (!poseStream.animation) poseStream.animation = requestAnimationFrame(drawPoseView);
     if (!poseStream.socket && !poseStream.reconnect) connectPoseSocket();
@@ -1145,9 +1232,9 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
 
   function connectPoseSocket() {
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${scheme}://${location.host}/api/ws/3d`);
+    poseStream.socketPage = activePosePage();
+    const socket = new WebSocket(`${scheme}://${location.host}/api/ws/3d?raw=1&view=${poseStream.socketPage}`);
     poseStream.socket = socket;
-    state.telemetry = null;
     let lastSequence = 0;
     const acknowledge = (sequence) => {
       if (poseStream.socket === socket && socket.readyState === WebSocket.OPEN) {
@@ -1168,7 +1255,6 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     socket.addEventListener("close", () => {
       if (poseStream.socket !== socket) return;
       poseStream.socket = poseStream.pending = null;
-      state.telemetry = null;
       if (state.three) {
         const message = byId("scene-message");
         message.textContent = "Переподключение к 3D телеметрии…";
@@ -1184,28 +1270,53 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     socket.addEventListener("error", () => socket.close());
   }
 
-  function drawPoseView() {
+  function drawPoseView(now) {
     poseStream.animation = 0;
     const page = activePosePage();
     if (!page) return;
 
     const pending = poseStream.pending;
     poseStream.pending = null;
-    if (pending) state.telemetry = pending.data;
+    if (pending) {
+      state.telemetry = pending.data;
+      poseStream.lastSample = now;
+    }
     const viewChanged = page !== poseStream.page;
     poseStream.page = page;
-    if (state.telemetry && (pending || viewChanged)) updateScene(state.telemetry, page);
+    if (state.telemetry && (pending || viewChanged)) {
+      updateScene(resolveSceneSample(state.telemetry, THREE, state.markerFrame), page);
+    }
+    const alpha = 1 - Math.exp(-Math.min(60, now - poseStream.lastFrame) / 130);
+    poseStream.lastFrame = now;
 
     if (page === "visualization" && state.three) {
       const { controls, renderer, scene, camera } = state.three;
+      smoothDrone(state.three, alpha);
       controls.update();
       renderer.render(scene, camera);
     } else if (page === "calibration" && state.calibrationThree) {
-      const { renderer, scene, camera } = state.calibrationThree;
+      const model = state.calibrationThree;
+      const { renderer, scene, camera } = model;
+      smoothDrone(model, alpha);
+      if (now - poseStream.lastReadout >= 120) {
+        poseStream.lastReadout = now;
+        const fresh = now - poseStream.lastSample < 2400 && model.attitudeValid;
+        byId("calibration-scene-message").classList.toggle("hidden", !!fresh);
+        if (fresh) attitudeReadout.setFromQuaternion(model.drone.quaternion);
+        for (const [index, id] of ["calibration-roll", "calibration-pitch", "calibration-yaw"].entries()) {
+          const value = [attitudeReadout.x, attitudeReadout.y, attitudeReadout.z][index];
+          byId(id).textContent = fresh ? `${THREE.MathUtils.radToDeg(value).toFixed(1)}°` : "—";
+        }
+      }
       renderer.render(scene, camera);
     }
     if (pending) pending.acknowledge(pending.data.sequence);
     poseStream.animation = requestAnimationFrame(drawPoseView);
+  }
+
+  function smoothDrone(model, alpha) {
+    if (model.goalPosition) model.drone.position.lerp(model.goalPosition, alpha);
+    if (model.goalRotation) model.drone.quaternion.slerp(model.goalRotation, alpha);
   }
 
   function setVerticalLine(line, point) {
@@ -1219,40 +1330,52 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   function updateScene(data, page) {
     const degrees = (angle) => `${THREE.MathUtils.radToDeg(angle).toFixed(1)}°`;
     if (page === "calibration") {
-      const drone = state.calibrationThree?.drone;
-      if (drone) drone.visible = Boolean(data.local_attitude);
-      if (data.local_attitude) {
-        attitudeReadout.setFromQuaternion(readoutQuaternion.fromArray(data.local_attitude));
-        drone?.quaternion.copy(readoutQuaternion);
+      const model = state.calibrationThree;
+      if (!model) return;
+      model.attitudeValid = Boolean(data.local_attitude);
+      if (model.attitudeValid) {
+        if (!model.goalRotation) {
+          model.goalRotation = new THREE.Quaternion().fromArray(data.local_attitude);
+          model.drone.quaternion.copy(model.goalRotation);
+        } else model.goalRotation.fromArray(data.local_attitude);
       }
-      byId("calibration-roll").textContent = data.local_attitude ? degrees(attitudeReadout.x) : "—";
-      byId("calibration-pitch").textContent = data.local_attitude ? degrees(attitudeReadout.y) : "—";
-      byId("calibration-yaw").textContent = data.local_attitude ? degrees(attitudeReadout.z) : "—";
       return;
     }
 
     const { mode, position, quaternion, velocity, range_m, range_ray, target, led } = data;
     const aruco = mode === "aruco";
     byId("scene-mode").textContent = aruco ? "ArUco Map" : "Optical Flow (XY зафиксирован)";
-    byId("scene-position").textContent = position.map((value) => value.toFixed(2)).join(" / ");
+    byId("scene-position").textContent = position ? position.map((value) => value.toFixed(2)).join(" / ") : "—";
     byId("scene-range").textContent = range_m === null ? "—" : `${range_m.toFixed(2)} м`;
     byId("scene-velocity").textContent = velocity ? `${velocity[0].toFixed(2)} / ${velocity[1].toFixed(2)}` : "—";
     if (quaternion) attitudeReadout.setFromQuaternion(readoutQuaternion.fromArray(quaternion));
     byId("scene-rpy").textContent = quaternion
       ? `${degrees(attitudeReadout.x)} / ${degrees(attitudeReadout.y)} / ${degrees(attitudeReadout.z)}` : "—";
     if (!state.three) return;
-    byId("scene-message").classList.add("hidden");
-    const { drone, halo, rangeRay, velocityArrow, velocityDirection, targetDot, targetDrop,
+    const message = byId("scene-message");
+    message.textContent = aruco ? "Ожидание позы относительно карты ArUco" : "Ожидание телеметрии";
+    message.classList.toggle("hidden", Boolean(position));
+    const { drone, halo, rangeRay, velocityArrow, velocityDirection, targetDot, targetGround, targetDrop,
       markerGroup, floorMapGroup } = state.three;
     if (state.three.mode !== mode) {
       state.three.mode = mode;
+      state.three.goalPosition = state.three.goalRotation = null;
       frameSceneCamera(mode);
     }
     markerGroup.visible = floorMapGroup.visible = aruco;
-    drone.visible = true;
-    drone.position.fromArray(position);
-    if (quaternion) drone.quaternion.copy(readoutQuaternion);
-    else drone.quaternion.identity();
+    if (position) {
+      if (!state.three.goalPosition) {
+        state.three.goalPosition = new THREE.Vector3().fromArray(position);
+        drone.position.copy(state.three.goalPosition);
+      } else state.three.goalPosition.fromArray(position);
+    }
+    drone.visible = Boolean(state.three.goalPosition);
+    if (quaternion) {
+      if (!state.three.goalRotation) {
+        state.three.goalRotation = readoutQuaternion.clone();
+        drone.quaternion.copy(state.three.goalRotation);
+      } else state.three.goalRotation.copy(readoutQuaternion);
+    }
 
     if (led.active) halo.material.color.setRGB(led.r / 255, led.g / 255, led.b / 255);
     else halo.material.color.set(0x52525b);
@@ -1276,20 +1399,20 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
     }
 
     if (!aruco) {
-      targetDot.visible = targetDrop.visible = false;
+      targetDot.visible = targetGround.visible = targetDrop.visible = false;
       return;
     }
     const point = target?.position;
-    targetDot.visible = targetDrop.visible = Boolean(point);
+    targetDot.visible = targetGround.visible = targetDrop.visible = Boolean(point);
     if (point) {
       targetDot.position.fromArray(point);
+      targetGround.position.set(point[0], point[1], 0.015);
       setVerticalLine(targetDrop, targetDot.position);
     }
     const markerId = target?.marker_id;
     for (const markerObject of markerGroup.children) {
       const marker = markerObject.userData.marker;
-      const isActive = marker.id === markerId || Boolean(point &&
-        Math.hypot(marker.x - point[0], marker.y - point[1], marker.z - point[2]) < 0.12);
+      const isActive = marker.id === markerId;
       if (markerObject.userData.highlighted === isActive) continue;
       markerObject.userData.highlighted = isActive;
       const [outline, label] = markerObject.children;
@@ -1308,5 +1431,5 @@ ${JSON.stringify(data.message, null, 2)}` : `${data.type}
   }
   applyTheme(themeRoot.dataset.theme);
   document.addEventListener("visibilitychange", syncPoseView);
-  syncPoseView();
+  routeFromHash();
 })();

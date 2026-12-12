@@ -11,14 +11,19 @@ SYSTEMD_UNITS = {
     "clover": "clover.service",
     "led": "clover-led.service",
     "web": "clover-web.service",
+    "backend": "clover-web-backend.service",
+    "terminal": "clover-ttyd.service",
     "wifi": "clover-wifi.service",
     "autocalib": "clover-autocalib.service",
     "show": "clover-show.service",
 }
-ALL_UNITS = ("clover", "led", "web", "wifi", "autocalib", "show")
-LOG_SOURCES = frozenset(("all", "clover", "rosout", "autocalib", "wifi", "web", "show", "system"))
+ALL_UNITS = tuple(SYSTEMD_UNITS)
+LOG_SOURCES = frozenset(("all", "clover", "rosout", "led", "terminal", "autocalib", "wifi", "web", "show", "system"))
 SEVERITIES = frozenset(("DEBUG", "INFO", "WARN", "ERROR", "FATAL"))
 _TEXT_SEVERITY = re.compile(r"\b(EMERG|ALERT|CRIT(?:ICAL)?|FATAL|ERROR|ERR|WARN(?:ING)?|NOTICE|INFO|DEBUG)\b", re.I)
+_WRAPPED_LEVEL = re.compile(r"\[(DEBUG|INFO|NOTICE|WARN(?:ING)?|ERROR|FATAL|CRIT(?:ICAL)?)\](?=\s|$)", re.I)
+_UNIT_SOURCE = {unit: name for name, unit in SYSTEMD_UNITS.items()}
+_UNIT_SOURCE[SYSTEMD_UNITS["backend"]] = "web"
 
 _PRIORITY_TO_SEVERITY = {
     0: "FATAL",
@@ -69,6 +74,8 @@ def build_journal_command(
             command.extend(("-u", SYSTEMD_UNITS[key]))
     elif source != "system":
         command.extend(("-u", SYSTEMD_UNITS[source]))
+        if source == "web":
+            command.extend(("-u", SYSTEMD_UNITS["backend"]))
     return command
 
 
@@ -100,13 +107,19 @@ def parse_journal_line(line: str, *, source: str) -> dict[str, Any]:
             priority = int(entry.get("PRIORITY", 6))
         except (TypeError, ValueError):
             priority = 6
+        unit = str(entry.get("_SYSTEMD_UNIT", ""))
+        message = str(entry.get("MESSAGE", ""))
+        # ROS launch wraps node output with its own level and process label.
+        levels = list(_WRAPPED_LEVEL.finditer(message))
+        level = _severity_from_text(levels[-1][1]) if levels else _PRIORITY_TO_SEVERITY.get(priority, "INFO")
         return {
-            "source": source,
+            "source": _UNIT_SOURCE.get(unit, "system") if source == "all" else source,
             "timestamp": str(entry.get("__REALTIME_TIMESTAMP", "")),
-            "severity": _PRIORITY_TO_SEVERITY.get(priority, "INFO"),
+            "severity": level,
             "name": str(entry.get("SYSLOG_IDENTIFIER") or entry.get("_SYSTEMD_UNIT") or "journal"),
-            "unit": str(entry.get("_SYSTEMD_UNIT", "")),
-            "message": str(entry.get("MESSAGE", "")),
+            "unit": unit,
+            "message": _WRAPPED_LEVEL.sub("", message).strip() if levels else message,
+            "ros": bool(levels and re.search(r"\[\d+\.\d+\]\s+\[[^\]]+\]:", message)),
         }
     return {
         "source": source,

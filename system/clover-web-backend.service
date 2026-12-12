@@ -11,6 +11,7 @@ User=clover
 WorkingDirectory=/home/clover/clover_ws
 Environment=ROS_DOMAIN_ID=0
 Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+Environment=CLOVER_DISABLE_COMPAT=1
 ExecStart=/usr/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/clover/clover_ws/install/setup.bash && exec ros2 run clover_web clover_web_backend'
 Restart=on-failure
 RestartSec=3

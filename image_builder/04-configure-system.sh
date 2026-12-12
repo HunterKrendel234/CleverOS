@@ -43,7 +43,7 @@ ln -sfn /boot/firmware/clover-wifi.ini "$ROOTFS/etc/clover/wifi.ini"
 ln -sfn /etc/nginx/sites-available/clover "$ROOTFS/etc/nginx/sites-enabled/clover"
 rm -f "$ROOTFS/etc/nginx/sites-enabled/default"
 install -D -m 0755 "$REPO_ROOT/system/clover-growroot" "$ROOTFS/usr/local/sbin/clover-growroot"
-for unit in clover-led clover-growroot clover-wifi clover clover-web-backend clover-web clover-ttyd clover-autocalib clover-show; do
+for unit in clover-led clover-growroot clover-wifi clover clover-log-archive clover-web-backend clover-web clover-ttyd clover-autocalib clover-show; do
     copy_unit "$unit"
 done
 

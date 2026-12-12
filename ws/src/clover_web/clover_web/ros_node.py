@@ -11,7 +11,7 @@ from typing import Any
 
 from clover_msgs.msg import LedState, MarkerArray, NavTarget
 from geometry_msgs.msg import PoseStamped, TwistStamped
-from mavros_msgs.msg import State, StatusText
+from mavros_msgs.msg import ManualControl, State, StatusText
 from rcl_interfaces.msg import Log as RosLog
 from rclpy.node import Node
 from rclpy.qos import (
@@ -28,7 +28,7 @@ from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 from tf2_msgs.msg import TFMessage
 
-from .critical import CriticalErrorStore, sensor_timeout_alerts
+from .critical import CriticalErrorStore, SensorAlertGate, sensor_timeout_alerts
 from .map_data import Marker, markers_from_ros_msg
 from .telemetry import range_reading_status, telemetry_3d_payload
 
@@ -46,6 +46,8 @@ class DashboardNode(Node):
         rangefinder_enabled: bool = True,
         camera_enabled: bool = True,
         stale_timeout_sec: float = 3.0,
+        startup_grace_sec: float = 35.0,
+        range_topic: str = "/rangefinder/range",
     ) -> None:
         super().__init__("clover_web_backend")
         self._lock = threading.RLock()
@@ -54,6 +56,9 @@ class DashboardNode(Node):
         self._camera_enabled = camera_enabled
         self._stale_timeout_sec = max(0.1, float(stale_timeout_sec))
         self._critical_errors = CriticalErrorStore()
+        self._sensor_alerts = SensorAlertGate(self._started_at, max(0.0, startup_grace_sec))
+        self._last_known_armed = False
+        self._manual_control: tuple[bool, float] | None = None
         self._tf: dict[str, tuple] = {}
         self._static_tf: dict[str, tuple] = {}
         self._fcu: dict[str, Any] = {"connected": False, "armed": False, "last_received": None}
@@ -101,13 +106,17 @@ class DashboardNode(Node):
 
         latest_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(State, "/mavros/state", self._on_fcu_state, qos_profile_sensor_data)
+        self.create_subscription(ManualControl, "/mavros/manual_control/control",
+                                 self._on_manual_control, latest_qos)
         self.create_subscription(StatusText, "/mavros/statustext/recv", self._on_statustext, qos_profile_sensor_data)
         self.create_subscription(BatteryState, "/mavros/battery", self._on_battery, qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "/mavros/local_position/pose", self._on_pose, qos_profile_sensor_data)
         self.create_subscription(Imu, "/mavros/imu/data", self._on_imu, qos_profile_sensor_data)
         self.create_subscription(TwistStamped, "/mavros/local_position/velocity_local", self._on_velocity,
                                  qos_profile_sensor_data)
-        self.create_subscription(Range, "/rangefinder/range", self._on_range, qos_profile_sensor_data)
+        self.create_subscription(Range, range_topic, self._on_range, qos_profile_sensor_data)
+        self.create_subscription(Range, range_topic.rstrip("/") + "/ground",
+                                 self._on_ground_range, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, "/main_camera/camera_info", self._on_camera, latest_qos)
         led_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -165,11 +174,17 @@ class DashboardNode(Node):
 
     def _on_fcu_state(self, message: State) -> None:
         with self._lock:
+            if message.connected:
+                self._last_known_armed = bool(message.armed)
             self._fcu = {
                 "connected": bool(message.connected),
                 "armed": bool(message.armed),
                 "last_received": time.monotonic(),
             }
+
+    def _on_manual_control(self, message: ManualControl) -> None:
+        with self._lock:
+            self._manual_control = ((int(message.buttons) >> 12) & 0b11 == 1, time.monotonic())
 
     def _on_statustext(self, message: StatusText) -> None:
         with self._lock:
@@ -185,23 +200,31 @@ class DashboardNode(Node):
             }
 
     def _on_range(self, message: Range) -> None:
+        self._record_range(message, ground=False)
+
+    def _on_ground_range(self, message: Range) -> None:
+        if 0.0 < message.range <= 0.05 and message.min_range <= message.range <= message.max_range:
+            self._record_range(message, ground=True)
+
+    def _record_range(self, message: Range, *, ground: bool) -> None:
         now = time.monotonic()
         value = float(message.range)
         minimum, maximum = float(message.min_range), float(message.max_range)
-        status = range_reading_status(value, minimum, maximum)
+        status = "ground" if ground else range_reading_status(value, minimum, maximum)
+        valid = status in {"valid", "ground"}
         with self._lock:
             self._rangefinder.update(
                 {
                     "frame_id": message.header.frame_id.lstrip("/") or "rangefinder",
-                    "valid": status == "valid",
+                    "valid": valid,
                     "status": status,
-                    "range_m": value if status == "valid" else None,
+                    "range_m": value if valid else None,
                     "last_received": now,
                     "min_range": minimum,
                     "max_range": maximum,
                 }
             )
-            if not math.isnan(value):
+            if status != "invalid":
                 self._rangefinder["last_healthy"] = now
 
     def _on_imu(self, message: Imu) -> None:
@@ -224,6 +247,7 @@ class DashboardNode(Node):
             self._pose = {
                 "frame_id": message.header.frame_id.lstrip("/") or "map",
                 "z": float(p.z),
+                "position": (p.x, p.y, p.z),
                 "quaternion": quaternion if 1e-12 <= math.hypot(*quaternion) < math.inf else None,
                 "received_at": time.monotonic(),
             }
@@ -352,11 +376,6 @@ class DashboardNode(Node):
         with self._lock:
             self._topics = sorted(topics, key=lambda topic: topic["name"])
             active = {topic["name"] for topic in topics}
-            if "/aruco_map/image" not in active:
-                self._map_image = None
-            if "/aruco_map/map" not in active:
-                self._map_markers = None
-                self._parsed_map_markers = None
             stale = [
                 topic
                 for topic, preview in self._previews.items()
@@ -474,7 +493,8 @@ class DashboardNode(Node):
         with self._lock:
             return self._critical_errors.dismiss(code)
 
-    def pose_snapshot(self, *, aruco_map_enabled: bool) -> dict[str, Any]:
+    def pose_snapshot(self, *, aruco_map_enabled: bool, raw: bool = False,
+                      attitude_only: bool = False) -> dict[str, Any]:
         """Copy the latest samples and resolve the scene outside the ROS callback lock."""
         with self._lock:
             now = time.monotonic()
@@ -488,8 +508,21 @@ class DashboardNode(Node):
                 "led": self._led,
                 "target": self._target if self._target_received else None,
                 "armed": fcu["armed"] and now - (fcu["last_received"] or 0) <= self._stale_timeout_sec,
-                "tf": (*self._static_tf.values(), *self._tf.values()),
+                "tf": () if attitude_only else (*self._static_tf.values(), *self._tf.values()),
             }
+        if raw:
+            result = {"sample_time": now, "pose": sample["pose"], "imu": sample["imu"]}
+            if not attitude_only:
+                result.update(
+                    velocity=sample["velocity"], rangefinder={
+                        key: sample["rangefinder"][key] for key in
+                        ("range_m", "valid", "frame_id", "last_received", "enabled")
+                    },
+                    range_timeout=self._stale_timeout_sec, led=sample["led"],
+                    target=sample["target"], tf=sample["tf"], armed=sample["armed"],
+                    aruco_enabled=aruco_map_enabled,
+                )
+            return result
         return telemetry_3d_payload(
             sample, aruco_map_enabled=aruco_map_enabled, range_timeout_sec=self._stale_timeout_sec,
         )
@@ -510,6 +543,8 @@ class DashboardNode(Node):
             topics = [dict(item) for item in self._topics] if include_topics else []
             map_stamp = self._map_image.header.stamp if self._map_image is not None else None
             px4_alerts = self._critical_errors.snapshot()
+            manual = self._manual_control
+            last_known_armed = self._last_known_armed
 
         fcu_age = now - (fcu["last_received"] or self._started_at)
         camera_age = now - (last_camera or self._started_at)
@@ -533,6 +568,12 @@ class DashboardNode(Node):
         fcu_fresh = fcu["last_received"] is not None and fcu_age <= self._stale_timeout_sec
         fcu_connected = bool(fcu["connected"] and fcu_fresh)
         fcu_armed = bool(fcu["armed"] and fcu_fresh)
+        with self._lock:
+            ready = fcu_connected and (last_camera is not None or not self._camera_enabled) and (
+                rangefinder["last_healthy"] is not None or not self._rangefinder_enabled)
+            persistent = self._sensor_alerts.update(persistent, now, ready=ready and not persistent,
+                                                    armed=last_known_armed)
+            starting = self._sensor_alerts.starting
         if fcu_fresh:
             calibration["connected"] = fcu_connected
             calibration["armed"] = fcu_armed
@@ -546,8 +587,11 @@ class DashboardNode(Node):
             "fcu": {
                 "connected": fcu_connected,
                 "armed": fcu_armed,
+                "kill_switch": bool(fcu_connected and manual and manual[0] and
+                                    now - manual[1] <= self._stale_timeout_sec),
                 "age_sec": fcu_age,
             },
+            "starting": starting,
             "map_image_revision": f"{map_stamp.sec}-{map_stamp.nanosec}" if map_stamp else None,
             "battery": battery,
             "rangefinder": rangefinder,

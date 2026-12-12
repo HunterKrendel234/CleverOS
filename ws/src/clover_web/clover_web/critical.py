@@ -24,7 +24,9 @@ PREFLIGHT_TITLE = "Полёт невозможен: сбита калибров�
 def is_critical_statustext(severity: int, text: str) -> bool:
     """Return true for MAVLink ERROR-or-higher and known preflight failures."""
     normalized = text.casefold()
-    return int(severity) <= 3 or any(word in normalized for word in CRITICAL_STATUS_KEYWORDS)
+    return int(severity) <= 3 or (int(severity) <= 4 and any(
+        word in normalized for word in CRITICAL_STATUS_KEYWORDS
+    )) or normalized.startswith(("preflight fail", "arming denied"))
 
 
 def _status_code(text: str) -> str:
@@ -74,6 +76,37 @@ def hardware_alert(
         "severity": severity,
         "dismissible": False,
     }
+
+
+class SensorAlertGate:
+    """Keep discovery and short disarmed reconnects out of persistent alerts."""
+
+    def __init__(self, started_at: float, startup_grace_sec: float, confirm_sec: float = 3.0):
+        self._until = started_at + startup_grace_sec
+        self._confirm_sec = confirm_sec
+        self._pending: dict[str, float] = {}
+        self._active: dict[str, dict[str, object]] = {}
+        self._recovering: dict[str, float] = {}
+        self.starting = True
+
+    def update(self, alerts, now: float, *, ready: bool, armed: bool):
+        if self.starting:
+            self.starting = not (ready or armed or now >= self._until)
+            if self.starting:
+                return []
+        faults = {alert["code"]: alert for alert in alerts}
+        for code, alert in faults.items():
+            self._recovering.pop(code, None)
+            since = self._pending.setdefault(code, now)
+            if armed or code in self._active or now - since >= self._confirm_sec:
+                self._active[code] = alert
+        for code in self._pending.keys() - faults.keys():
+            self._pending.pop(code)
+        for code in self._active.keys() - faults.keys():
+            if now - self._recovering.setdefault(code, now) >= 1.0:
+                self._active.pop(code)
+                self._recovering.pop(code)
+        return list(self._active.values())
 
 
 def sensor_timeout_alerts(

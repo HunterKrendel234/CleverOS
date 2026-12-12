@@ -24,6 +24,7 @@ except ModuleNotFoundError as exc:
 
 if rclpy is not None:
     from geometry_msgs.msg import PoseStamped, TransformStamped
+    from mavros_msgs.msg import ManualControl
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import Imu, Range
     from tf2_msgs.msg import TFMessage
@@ -202,20 +203,31 @@ class MapTests(unittest.TestCase):
             load_map_info({"aruco_map": {"map_file": "../secret.txt"}}, Path("."))
 
     @unittest.skipIf(rclpy is None, "ROS 2 Jazzy required")
-    def test_graph_refresh_drops_markers_when_publisher_disappears(self) -> None:
+    def test_graph_refresh_retains_markers_when_publisher_disappears(self) -> None:
+        message = object()
+        markers = parse_map_text("1 0.3 0 0")
         node = SimpleNamespace(
             _lock=threading.Lock(),
             _previews={},
-            _map_markers=parse_map_text("1 0.3 0 0"),
+            _map_markers=message,
+            _parsed_map_markers=(message, markers),
             _map_image=None,
             get_topic_names_and_types=lambda: [("/aruco_map/map", ["clover_msgs/msg/MarkerArray"])],
             get_publishers_info_by_topic=lambda _topic: [],
         )
         DashboardNode._refresh_topics(node)
-        self.assertIsNone(DashboardNode.map_markers(node))
+        self.assertEqual(DashboardNode.map_markers(node), markers)
 
 
 class CriticalAlertTests(unittest.TestCase):
+    @unittest.skipIf(rclpy is None, "ROS 2 Jazzy required")
+    def test_kill_switch_matches_the_manual_control_bit_field(self) -> None:
+        node = SimpleNamespace(_lock=threading.Lock())
+        for buttons, active in ((0, False), (1, False), (1 << 12, True),
+                                ((1 << 12) | 4, True), (2 << 12, False), (3 << 12, False)):
+            DashboardNode._on_manual_control(node, ManualControl(buttons=buttons))
+            self.assertEqual(node._manual_control[0], active)
+
     def test_statustext_error_severity_and_keywords(self) -> None:
         self.assertTrue(is_critical_statustext(3, "generic failure"))
         self.assertTrue(is_critical_statustext(6, "Preflight Fail: EKF variance"))
@@ -571,7 +583,7 @@ class MapReloadTests(unittest.IsolatedAsyncioTestCase):
                     sample = await socket.receive_json()
             self.assertEqual(sample["mode"], "flow")
 
-    async def test_file_reload_and_loss_of_map_publisher(self) -> None:
+    async def test_file_reload_and_retained_map_during_rediscovery(self) -> None:
         first_status = await (await self.client.get("/api/status")).json()
         self.map_path.write_text("2 0.35 2 0\n", encoding="utf-8")
         new_status = await (await self.client.get("/api/status")).json()
@@ -582,11 +594,11 @@ class MapReloadTests(unittest.IsolatedAsyncioTestCase):
         self.node.markers = parse_map_text("7 0.3 0 0")
         self.node.topics = []
         status = await (await self.client.get("/api/status")).json()
-        self.assertFalse(status["aruco_map"]["enabled"])
-        self.assertFalse(status["features"]["aruco_map"])
+        self.assertTrue(status["aruco_map"]["enabled"])
+        self.assertTrue(status["features"]["aruco_map"])
         map_info = await (await self.client.get("/api/aruco_map.json")).json()
-        self.assertFalse(map_info["enabled"])
-        self.assertEqual(map_info["markers"], [])
+        self.assertTrue(map_info["enabled"])
+        self.assertEqual([marker["id"] for marker in map_info["markers"]], [7])
 
 
 class _FakeDashboardNode:

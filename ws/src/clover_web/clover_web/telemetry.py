@@ -23,11 +23,13 @@ def is_finite_number(value: Any) -> bool:
 
 
 def battery_is_critical(voltage: float, percentage: float, cells: list[float] | None = None) -> bool:
+    valid_cells = [float(value) for value in cells or () if is_finite_number(value) and float(value) > 0.0]
+    if not valid_cells and is_finite_number(voltage) and float(voltage) == 0.0:
+        return False
     if is_finite_number(percentage) and 0.0 <= float(percentage) < 0.15:
         return True
-    if cells:
-        valid_cells = [float(value) for value in cells if is_finite_number(value) and float(value) >= 0.0]
-        return bool(valid_cells) and min(valid_cells) < 3.3
+    if valid_cells:
+        return min(valid_cells) < 3.3
     if not is_finite_number(voltage) or float(voltage) < 0.0:
         return False
     cell_count = max(1, round(float(voltage) / 3.7))
@@ -73,6 +75,7 @@ def status_payload(
     percent_value = float(percent) * 100.0 if is_finite_number(percent) and float(percent) >= 0.0 else None
     return {
         "timestamp": snapshot.get("timestamp"),
+        "starting": bool(snapshot.get("starting")),
         "image_version": image_version,
         "fcu": snapshot.get("fcu", {"connected": False, "armed": False}),
         "wifi": wifi,

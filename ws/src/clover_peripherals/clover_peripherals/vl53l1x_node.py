@@ -127,6 +127,7 @@ class VL53L1XNode(Node):
         self._pending_sample = None
         self._worker: Thread | None = None
         self._publisher = self.create_publisher(Range, topic, qos_profile_sensor_data)
+        self._ground_publisher = self.create_publisher(Range, topic.rstrip("/") + "/ground", qos_profile_sensor_data)
         self._sample_ready = self.create_guard_condition(self._publish_sample)
 
         if not hardware_enabled:
@@ -229,18 +230,17 @@ class VL53L1XNode(Node):
             self._close_sensor()
 
     def _queue_sample(self, sampled_at: float, distance: float, range_status: int) -> None:
-        # MAVROS casts to unsigned centimetres. Publish only finite in-range values.
-        if (
-            range_status == 7  # VL53L1_RANGESTATUS_WRAP_TARGET_FAIL
-            or range_status not in self._pass_statuses
-            or not self._min_valid_range <= distance <= self._max_range
-        ):
+        # Only wrap-checked valid or explicitly near-clipped results confirm ground.
+        on_ground = range_status in {0, 3} and 0.0 < distance < min(self._min_valid_range, 0.05)
+        flight_valid = (range_status != 7 and range_status in self._pass_statuses and
+                        self._min_valid_range <= distance <= self._max_range)
+        if not (flight_valid or on_ground):
             return
         with self._sample_lock:
             if self._stop.is_set() or not rclpy.ok():
                 return
             stamp = self.get_clock().now().to_msg()
-            self._pending_sample = (sampled_at, distance, stamp)
+            self._pending_sample = (sampled_at, distance, stamp, on_ground)
             try:
                 self._sample_ready.trigger()
             except rclpy_implementation.RCLError:
@@ -252,7 +252,7 @@ class VL53L1XNode(Node):
             sample, self._pending_sample = self._pending_sample, None
         if sample is None or not rclpy.ok():
             return
-        sampled_at, distance, stamp = sample
+        sampled_at, distance, stamp, on_ground = sample
         max_age = self._measurement_period_ms / 1000.0 + 0.01  # One polling interval.
         if time.monotonic() - sampled_at > max_age:
             return
@@ -261,11 +261,11 @@ class VL53L1XNode(Node):
         message.header.frame_id = self._frame_id
         message.radiation_type = Range.INFRARED
         message.field_of_view = self._fov
-        message.min_range = self._min_range
-        message.max_range = self._max_range
+        message.min_range = 0.0 if on_ground else self._min_range
+        message.max_range = 0.05 if on_ground else self._max_range
         message.range = distance
         try:
-            self._publisher.publish(message)
+            (self._ground_publisher if on_ground else self._publisher).publish(message)
         except rclpy_implementation.RCLError:
             if rclpy.ok():
                 raise

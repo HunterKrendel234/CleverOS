@@ -6,12 +6,15 @@ const vm = require("node:vm");
 const root = path.join(__dirname, "../www");
 const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const urls = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((match) => match[1]);
-assert.equal(urls.length, 3);
+assert.equal(urls.length, 4);
+assert.match(html, /<a class="nav-item" data-page="terminal" href="#terminal">/);
 const browser = vm.createContext({ console });
 for (const url of urls) {
   assert.match(url, /^\/(vendor|assets)\//);
   const source = fs.readFileSync(path.join(root, url.split("?")[0]), "utf8");
-  if (url.startsWith("/vendor/")) vm.runInContext(source, browser, { filename: url });
+  if (url.startsWith("/vendor/") || url.includes("scene-telemetry.js")) {
+    vm.runInContext(source, browser, { filename: url });
+  }
 }
 assert.equal(typeof browser.THREE.WebGLRenderer, "function");
 assert.equal(typeof browser.THREE.OrbitControls, "function");
@@ -39,7 +42,7 @@ Object.assign(browser, {
     hidden: false,
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, {
-        classList: { contains: () => id === activePage, add: noop, remove: noop },
+        classList: { contains: () => id === activePage, add: noop, remove: noop, toggle: noop },
         append: noop,
         getBoundingClientRect: () => ({ width: 800, height: 600 }),
       });
@@ -62,14 +65,18 @@ THREE.WebGLRenderer = class {
   render(scene) { scene.updateMatrixWorld(true); }
 };
 const app = fs.readFileSync(path.join(root, "assets/app.js"), "utf8");
+assert.doesNotMatch(app, /terminal\.removeAttribute\("src"\)/);
 // Expose the private handlers before unrelated page initialization.
 const poseTestApp = app.replace("  const themeKey =", `
-  globalThis.poseTest = { state, rosSceneRoot, initScene, renderMap3d, connectPoseSocket, drawPoseView, syncPoseView };
+  globalThis.poseTest = { state, rosSceneRoot, initScene, initCalibrationScene,
+    renderMap3d, connectPoseSocket, drawPoseView, syncPoseView };
   return;
   const themeKey =`);
 vm.runInContext(poseTestApp, browser, { filename: "assets/app.js" });
-const { state, rosSceneRoot, initScene, renderMap3d, connectPoseSocket, drawPoseView, syncPoseView } = browser.poseTest;
+const { state, rosSceneRoot, initScene, initCalibrationScene,
+  renderMap3d, connectPoseSocket, drawPoseView, syncPoseView } = browser.poseTest;
 initScene();
+initCalibrationScene();
 const { drone, velocityArrow, rangeRay, markerGroup } = state.three;
 const vector = (value) => new THREE.Vector3(...value);
 function assertVector(actual, expected, message) {
@@ -90,15 +97,22 @@ const half = Math.SQRT1_2;
 
 function receivePose(sequence, extra = {}) {
   poseSocket.emit("message", { data: JSON.stringify({
-    sequence, interval_ms: 50, mode: "flow", position: [0, 0, 1], quaternion: identity,
-    velocity: null, range_m: 1, range_ray: null, target: null, led: { active: false },
+    sequence, interval_ms: 80, sample_time: 100, aruco_enabled: false, tf: [],
+    pose: { position: [0, 0, 1], frame_id: "map", quaternion: identity, received_at: 100 },
+    rangefinder: { range_m: 1, valid: true, enabled: true, last_received: 100, frame_id: "rangefinder" },
+    range_timeout: 3, velocity: null, target: null, led: { active: false },
     ...extra,
   }) });
 }
 
-receivePose(1, { velocity: [0, 1, 0.5] });
+let time = 1000;
+function draw(frames = 1) {
+  for (let i = 0; i < frames; i++) drawPoseView(time += 60);
+}
+const velocity = (x, y, z) => ({ vx: x, vy: y, vz: z, received_at: 100, frame_id: "map" });
+receivePose(1, { velocity: velocity(0, 1, 0.5) });
 assert.deepEqual(poseSocket.sent, [], "The delayed frame is acknowledged after drawing");
-drawPoseView();
+draw();
 assert.deepEqual(poseSocket.sent, ["1"]);
 assert.equal(elements.get("scene-mode").textContent, "Optical Flow (XY зафиксирован)");
 assert.equal(elements.get("scene-position").textContent, "0.00 / 0.00 / 1.00");
@@ -120,8 +134,8 @@ for (const [index, rotation, expectedNose, expectedLeft, motion] of [
   [3, [0, half, 0, half], [0, -1, 0], [0, 0, -1], "+pitch"],
   [4, [0, 0, half, half], [0, 0, -1], [-1, 0, 0], "+yaw"],
 ]) {
-  receivePose(index, { quaternion: rotation, velocity: [0.01, 0.02, 0] });
-  drawPoseView();
+  receivePose(index, { imu: { quaternion: rotation, received_at: 100 }, velocity: velocity(0.01, 0.02, 0) });
+  draw(40);
   assertVector(noseDirection(), expectedNose, `${motion}: nose direction`);
   assertVector(vector([0, 1, 0]).applyQuaternion(drone.getWorldQuaternion(new THREE.Quaternion())),
     expectedLeft, `${motion}: body +Y direction`);
@@ -131,27 +145,39 @@ for (const [index, rotation, expectedNose, expectedLeft, motion] of [
 renderMap3d({ enabled: true, filename: "map.txt", markers: [
   { id: 7, x: 1, y: 2, z: 3, length: 0.4, roll: 0, pitch: Math.PI / 2, yaw: 0, quaternion: [0, half, 0, half] },
 ] });
-receivePose(5, { mode: "aruco", position: [1, 2, 3], range_m: 0.6, range_ray: [[1, 2, 2.95], [1, 2, 2.35]] });
-drawPoseView();
+const mapped = {
+  aruco_enabled: true,
+  pose: { position: [3, 1, 3], frame_id: "map", quaternion: identity, received_at: 100 },
+  tf: [
+    ["map", "aruco_map", [2, -1, 0], identity, null],
+    ["base_link", "rangefinder", [0, 0, -0.05], [0, half, 0, half], null],
+  ],
+  rangefinder: { range_m: 0.6, valid: true, enabled: true, last_received: 100, frame_id: "rangefinder" },
+  target: { active: true, marker_id: 7, position_in_map: { x: 3, y: 1, z: 3 } },
+};
+receivePose(5, mapped);
+draw();
 assert.equal(elements.get("scene-mode").textContent, "ArUco Map");
 assert.equal(elements.get("scene-position").textContent, "1.00 / 2.00 / 3.00");
 assert.equal(markerGroup.visible, true);
 const [marker] = markerGroup.children;
 assertVector(marker.getWorldPosition(vector([0, 0, 0])), [1, 3, -2], "Marker center is exact");
+assert.equal(marker.children[0].material.color.getHex(), 0xef4444);
+assertVector(state.three.targetDot.getWorldPosition(vector([0, 0, 0])), [1, 3, -2], "The target is in marker coordinates");
 assertVector(vector([1, 0, 0]).applyQuaternion(marker.getWorldQuaternion(new THREE.Quaternion())),
   [0, -1, 0], "Live marker quaternion uses the same basis as the drone");
 assert.equal(rangeRay.visible, true);
 const rayEnd = vector([0, 0, 0]).fromBufferAttribute(rangeRay.geometry.getAttribute("position"), 1);
 assertVector(rangeRay.localToWorld(rayEnd), [1, 2.35, -2], "Laser ray endpoint uses the ROS-to-scene mapping");
 
-receivePose(6, { mode: "aruco", position: [1, 2, 3], range_m: null });
-drawPoseView();
+receivePose(6, { ...mapped, rangefinder: null });
+draw();
 assert.equal(rangeRay.visible, false);
 assert.equal(elements.get("scene-position").textContent, "1.00 / 2.00 / 3.00", "Missing range cannot change map Z");
 
 activePage = "page-calibration";
-receivePose(7, { local_attitude: [0.5, 0, 0, Math.sqrt(0.75)] });
-drawPoseView();
+receivePose(7, { imu: { quaternion: [0.5, 0, 0, Math.sqrt(0.75)], received_at: 100 } });
+draw();
 assert.equal(elements.get("calibration-roll").textContent, "60.0°");
 assert.deepEqual(poseSocket.sent, ["1", "2", "3", "4", "5", "6", "7"]);
 
@@ -162,7 +188,7 @@ assert.equal(poseSocket.sent.length, 7);
 activePage = "page-visualization";
 connectPoseSocket();
 receivePose(1);
-drawPoseView();
+draw();
 assert.deepEqual(poseSocket.sent, ["1"]);
 assert.equal(markerGroup.visible, false);
 browser.document.hidden = true;

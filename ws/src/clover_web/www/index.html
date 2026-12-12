@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0c0c0e">
   <title>v1.0.0</title>
-  <link rel="stylesheet" href="/assets/app.css?v=2">
-  <link rel="stylesheet" href="/assets/layout.css">
+  <link rel="stylesheet" href="/assets/app.css?v=20261211">
+  <link rel="stylesheet" href="/assets/layout.css?v=20261211">
   <script defer src="/vendor/three.min.js"></script>
   <script defer src="/vendor/OrbitControls.js"></script>
-  <script defer src="/assets/app.js?v=2"></script>
+  <script defer src="/assets/scene-telemetry.js?v=20261211"></script>
+  <script defer src="/assets/app.js?v=20261211b"></script>
 </head>
 <body>
   <div class="shell">
@@ -19,38 +20,38 @@
         <span class="version-meta">ROS 2 Jazzy</span>
       </a>
       <nav class="navigation" aria-label="Разделы">
-        <button class="nav-item active" data-page="overview">
+        <a class="nav-item active" data-page="overview" href="#overview">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.2"/><rect x="11" y="3" width="6" height="6" rx="1.2"/><rect x="3" y="11" width="6" height="6" rx="1.2"/><rect x="11" y="11" width="6" height="6" rx="1.2"/></svg>
           <span>Обзор</span>
-        </button>
-        <button class="nav-item" data-page="topics">
+        </a>
+        <a class="nav-item" data-page="topics" href="#topics">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h8" stroke-linecap="round"/></svg>
           <span>Топики</span>
-        </button>
-        <button class="nav-item" data-page="images">
+        </a>
+        <a class="nav-item" data-page="images" href="#images">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><circle cx="7.5" cy="8.5" r="1.2"/><path d="M4 14l4-3.5 3 2.5 2.5-2 2.5 3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Изображения</span>
-        </button>
-        <button class="nav-item" data-page="visualization">
+        </a>
+        <a class="nav-item" data-page="visualization" href="#visualization">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3l6.5 3.7v6.6L10 17l-6.5-3.7V6.7L10 3z" stroke-linejoin="round"/><path d="M10 10l6.5-3.3M10 10v7M10 10L3.5 6.7"/></svg>
           <span>3D визуализация</span>
-        </button>
-        <button class="nav-item" data-page="calibration">
+        </a>
+        <a class="nav-item" data-page="calibration" href="#calibration">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="2"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2" stroke-linecap="round"/></svg>
           <span>Калибровка</span>
-        </button>
-        <button class="nav-item" data-page="terminal">
+        </a>
+        <a class="nav-item" data-page="terminal" href="#terminal">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M6.5 8.5l2.5 2-2.5 2M10.5 12.5h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Терминал</span>
-        </button>
-        <button class="nav-item docs-link" data-page="docs">
+        </a>
+        <a class="nav-item docs-link" data-page="docs" href="#docs">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 3.5h7.5L16 7v9.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1z" stroke-linejoin="round"/><path d="M12 3.5V7h3.5M7 10.5h6M7 13.5h4" stroke-linecap="round"/></svg>
           <span>Документация</span>
-        </button>
-        <button class="nav-item logs-link" data-page="logs">
+        </a>
+        <a class="nav-item logs-link" data-page="logs" href="#logs">
           <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3.5" y="3.5" width="13" height="13" rx="1.5"/><path d="M6.5 7.5h7M6.5 10.5h7M6.5 13.5h4.5" stroke-linecap="round"/></svg>
           <span>Логи</span>
-        </button>
+        </a>
       </nav>
       <div class="sidebar-bottom">
         <span class="live-dot" id="backend-dot"></span>
@@ -64,6 +65,7 @@
         <div class="topbar-right">
           <button class="action-link theme-toggle" id="theme-toggle" type="button" aria-label="Светлая тема" aria-pressed="false">☀</button>
           <span class="connection-pill"><i class="live-dot" id="status-dot"></i><span id="fcu-label">Ожидание FCU</span></span>
+          <span class="connection-pill kill-switch-pill" id="kill-switch-badge" hidden>Kill switch</span>
           <span class="clock" id="clock">--:--:--</span>
         </div>
       </header>
@@ -105,7 +107,6 @@
           <article class="panel video-panel">
             <div class="panel-heading">
               <div class="panel-heading-left">
-                <h2 id="overview-stream-name">main</h2>
                 <div class="stream-tabs inline" data-stream-group="overview">
                   <button class="stream-tab active" data-topic="/main_camera/image_raw">main</button>
                   <button class="stream-tab" data-topic="/main_camera/image_raw_throttled">HD</button>
@@ -307,6 +308,7 @@
         </div>
         <article class="panel logs-panel">
           <div class="logs-toolbar">
+            <label class="log-select-label">&#x421;&#x435;&#x430;&#x43D;&#x441;<select id="log-file"></select></label>
             <label class="log-select-label">Источник
               <select id="log-source">
                 <option value="all">Все сервисы</option>
@@ -315,6 +317,8 @@
                 <option value="autocalib">Автокалибровка</option>
                 <option value="wifi">Wi-Fi</option>
                 <option value="web">Веб-сервер</option>
+                <option value="led">LED</option>
+                <option value="terminal">&#x422;&#x435;&#x440;&#x43C;&#x438;&#x43D;&#x430;&#x43B;</option>
                 <option value="show">Шоу дронов</option>
                 <option value="system">Ядро / Система</option>
               </select>
@@ -322,9 +326,11 @@
             <label class="log-select-label">Уровень
               <select id="log-level">
                 <option value="ALL">Все</option>
+                <option value="DEBUG">DEBUG</option>
                 <option value="INFO">INFO</option>
                 <option value="WARN">WARN</option>
                 <option value="ERROR">ERROR</option>
+                <option value="FATAL">FATAL</option>
               </select>
             </label>
             <label class="log-search-label"><span>Поиск</span><input id="log-search" type="search" placeholder="Фильтр по тексту…" autocomplete="off"></label>
@@ -335,8 +341,8 @@
               <button class="log-button download" id="logs-download" type="button">Скачать .txt</button>
             </div>
           </div>
-          <div class="log-viewer" id="log-viewer" role="log" aria-live="off" aria-label="Поток системных логов"><div class="log-placeholder">Выберите источник — поток запускается только при открытой вкладке «Логи».</div></div>
-          <div class="logs-footer"><span id="logs-count">0 строк</span><span>Буфер браузера ограничен 2000 строками</span></div>
+          <div class="log-viewer" id="log-viewer" role="log" aria-live="off" aria-label="Поток системных логов"><div class="log-placeholder">&#x417;&#x430;&#x433;&#x440;&#x443;&#x437;&#x43A;&#x430; &#x436;&#x443;&#x440;&#x43D;&#x430;&#x43B;&#x430;</div></div>
+          <div class="logs-footer"><span id="logs-count">0 строк</span></div>
         </article>
       </section>
 

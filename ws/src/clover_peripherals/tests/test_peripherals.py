@@ -156,6 +156,23 @@ class PeripheralTests(unittest.TestCase):
                 node._tick()
                 node._command_client.call_async.assert_called_once()
 
+    def test_autocalib_uses_near_ground_readings_with_stationary_precheck(self) -> None:
+        node, clock = self._calibration_node()
+        close = Range(min_range=0.0, max_range=0.05, range=0.018)
+        node._on_ground_range(close)
+        self.assertTrue(node._on_trigger(Trigger.Request(), Trigger.Response()).success)
+        sample = Imu()
+        sample.linear_acceleration.z = GRAVITY_M_S2
+        start = clock.monotonic.return_value
+        for step in range(22):
+            clock.monotonic.return_value = start + 0.1 * step
+            node._on_state(State(connected=True, system_status=3))
+            node._on_ground_range(close)
+            node._on_imu(sample)
+        node._tick()
+        self.assertEqual(node._phase, "starting_led")
+        self.assertAlmostEqual(node._range_baseline, 0.018)
+
     def test_autocalib_defaults_to_paused_with_no_idle_polling_or_imu(self) -> None:
         node, clock = self._calibration_node()
         self._advance_with_fcu_heartbeat(node, clock, 10.0 + 2.0 * node._interval)
@@ -563,6 +580,16 @@ class PeripheralTests(unittest.TestCase):
         node._publish_sample()
         self.assertEqual(node._publisher.publish.call_count, 2)
         self.assertEqual(node._publisher.publish.call_args.args[0].range, 0.5)
+
+    def test_wrap_checked_near_ground_has_separate_output(self) -> None:
+        node = self._rangefinder_node()
+        with patch.object(node, "_ground_publisher") as ground:
+            for status in (0, 3, 6, 7, 11):
+                node._queue_sample(time.monotonic(), 0.018, status)
+                node._publish_sample()
+            node._publisher.publish.assert_not_called()
+            self.assertEqual(ground.publish.call_count, 2)
+            self.assertAlmostEqual(ground.publish.call_args.args[0].range, 0.018)
 
     def test_selfcheck_rejects_duplicate_timestamps_on_range_topic(self) -> None:
         first = Range(min_range=0.0, max_range=4.0, range=0.5)

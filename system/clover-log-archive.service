@@ -1,0 +1,22 @@
+[Unit]
+Description=Clover session log archive
+After=systemd-journald.service
+Before=clover.service
+PartOf=clover.service
+
+[Service]
+Type=simple
+User=clover
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/home/clover/clover_ws
+LogsDirectory=clover
+LogsDirectoryMode=0750
+RuntimeDirectory=clover-logs
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0027
+Environment=CLOVER_DISABLE_COMPAT=1
+Environment=PYTHONPATH=/home/clover/clover_ws/install/clover_web/lib/python3.12/site-packages
+ExecStart=/usr/bin/python3 -m clover_web.archive
+Restart=on-failure
+RestartSec=3

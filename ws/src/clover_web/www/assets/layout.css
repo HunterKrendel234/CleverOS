@@ -303,6 +303,8 @@
 }
 
 .log-viewer {
+  position: relative;
+  overflow-anchor: none;
   height: calc(100vh - 305px);
   min-height: 360px;
   overflow: auto;
