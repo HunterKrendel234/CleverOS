@@ -38,6 +38,12 @@ jobs:
       - name: Build and verify offline HonKit documentation
         run: bash image_builder/build-docs.sh "${RUNNER_TEMP}/clover-image-builder/docs-site"
 
+      - name: Build Cyclone DDS backport
+        run: |
+          docker buildx build --platform linux/arm64 \
+            --output "type=local,dest=${RUNNER_TEMP}/clover-image-builder/rmw-cyclonedds-backport" \
+            tools/rmw-cyclonedds-backport
+
       - name: Install image build tools
         run: |
           host_arch="$(uname -m)"
@@ -73,7 +79,7 @@ jobs:
           if [[ "$host_arch" == x86_64 ]]; then
             sudo update-binfmts --enable qemu-aarch64 || true
           fi
-          shellcheck image_builder/*.sh
+          shellcheck image_builder/*.sh tools/rmw-cyclonedds-backport/*.sh
 
       - name: Download and mount Ubuntu image
         run: |

@@ -8,13 +8,39 @@ permissions:
   contents: read
 
 jobs:
+  build-rmw-backport:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build Cyclone DDS backport
+        run: |
+          docker buildx build --platform linux/arm64 \
+            --output "type=local,dest=${RUNNER_TEMP}/rmw-cyclonedds-backport" \
+            tools/rmw-cyclonedds-backport
+
+      - name: Upload Cyclone DDS backport
+        uses: actions/upload-artifact@v4
+        with:
+          name: jazzy-rmw-cyclonedds-arm64
+          path: ${{ runner.temp }}/rmw-cyclonedds-backport/
+          if-no-files-found: error
+
   build-and-test:
-    runs-on: ubuntu-latest
+    needs: build-rmw-backport
+    runs-on: ubuntu-24.04-arm
     container:
       image: ros:jazzy-ros-base
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Download Cyclone DDS backport
+        uses: actions/download-artifact@v4
+        with:
+          name: jazzy-rmw-cyclonedds-arm64
+          path: ${{ runner.temp }}/rmw-cyclonedds-backport/
 
       - name: Install build tools and dependencies
         shell: bash
@@ -35,10 +61,13 @@ jobs:
           rosdep update --rosdistro jazzy
           rosdep install --from-paths ws/src --ignore-src --rosdistro jazzy -y
 
+      - name: Install Cyclone DDS backport
+        run: bash tools/rmw-cyclonedds-backport/install-deb.sh "${RUNNER_TEMP}/rmw-cyclonedds-backport"
+
       - name: Check Python syntax
         run: |
-          for script in image_builder/*.sh system/clover-growroot system/clover-show system/bin/*; do bash -n "$script"; done
-          shellcheck image_builder/*.sh system/clover-growroot system/clover-show system/bin/*
+          for script in image_builder/*.sh system/clover-growroot system/clover-show system/bin/* tools/rmw-cyclonedds-backport/*.sh; do bash -n "$script"; done
+          shellcheck image_builder/*.sh system/clover-growroot system/clover-show system/bin/* tools/rmw-cyclonedds-backport/*.sh
           python3 -m compileall -q \
             ws/src/aruco_pose/scripts \
             ws/src/clover_peripherals/clover_peripherals \

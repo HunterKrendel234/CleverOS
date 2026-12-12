@@ -74,6 +74,27 @@ log 'Updating target apt indexes without translation catalogs, then installing R
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none update
 chroot "$target" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_packages[@]}"
 
+install_rmw_backport() (
+    local builder="$REPO_ROOT/tools/rmw-cyclonedds-backport"
+    local artifacts="$WORK_DIR/rmw-cyclonedds-backport"
+    local staging_dir
+    shopt -s nullglob
+    local files=("$artifacts"/*.deb "$artifacts"/*.deb.sha256)
+    if ((${#files[@]} < 2)); then
+        log 'Building the ARM64 Cyclone DDS backport on the host.'
+        docker buildx build --platform linux/arm64 --output "type=local,dest=$artifacts" "$builder"
+        files=("$artifacts"/*.deb "$artifacts"/*.deb.sha256)
+    fi
+
+    log 'Installing the ARM64 Cyclone DDS backport into the image.'
+    staging_dir=$(mktemp -d "$target/tmp/clover-rmw.XXXXXX")
+    trap 'rm -rf -- "$staging_dir"' EXIT
+    chmod 0755 "$staging_dir"
+    install -m 0644 -- "${files[@]}" "$staging_dir/"
+    chroot "$target" /bin/bash -s -- "${staging_dir#"$target"}" < "$builder/install-deb.sh"
+)
+install_rmw_backport
+
 # The ROS 0.8.0 package strips the VC4 IPA but its re-signing glob misses
 # lib/libcamera/ipa/. Install libcamera and its IPA from the same signed build.
 chroot "$target" /bin/bash -s <<'LIBCAMERA'
